@@ -1,8 +1,8 @@
 /* Looney Psychedelic: presentation only; the panel uses the existing APIs. */
 :root{color-scheme:dark;--c:#00f5d4;--m:#ff2a85;--y:#ffe600;--l:#39ff14;--v:#a78bfa;--k:#05020a;--paper:#0d071a;--surface:#180e2e;--raised:#241545;--text:#fffdf7;--muted:#cbbbe8;--line:#655080;font-family:"Segoe UI Variable","Segoe UI","Trebuchet MS",sans-serif}
 *{box-sizing:border-box}
-html{background:var(--paper)}
-body{margin:0;min-height:100vh;color:var(--text);background:radial-gradient(ellipse at 0 0,#291346,transparent 60%),var(--paper);font:15px/1.5 "Segoe UI Variable","Segoe UI","Trebuchet MS",sans-serif}
+html{background:radial-gradient(ellipse at 0 0,#291346,transparent 60%),var(--paper)}
+body{margin:0;min-height:100vh;color:var(--text);font:15px/1.5 "Segoe UI Variable","Segoe UI","Trebuchet MS",sans-serif}
 button,input,select{font:inherit}
 button,.btn{min-height:44px;padding:9px 16px;border:2px solid var(--k);border-radius:12px;background:var(--y);color:var(--k);font-weight:750;box-shadow:3px 3px 0 var(--k);cursor:pointer;transition:transform .12s,filter .12s}
 button:hover{filter:brightness(1.1);transform:translateY(-1px)}
@@ -11,7 +11,7 @@ button:disabled{opacity:.55;cursor:default;transform:none}
 button.c{background:var(--c)}button.m{background:var(--m);color:var(--k)}button.k{background:var(--raised);border-color:var(--line);color:var(--text)}
 button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--c);outline-offset:4px}
 a{color:var(--c)}
-header{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:18px 28px;background:var(--surface);border-bottom:4px solid transparent;border-image:linear-gradient(90deg,var(--c),var(--m),var(--y)) 1}
+header{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:18px 28px;background:rgba(24,14,46,.88);border-bottom:4px solid transparent;border-image:linear-gradient(90deg,var(--c),var(--m),var(--y)) 1}
 .brand-mark{width:54px;height:54px;flex:none;object-fit:contain}.logo{display:flex;font-size:34px;line-height:1.1;font-weight:900;letter-spacing:-1.5px;overflow-wrap:anywhere;min-width:0;max-width:100%}
 .logo span:first-child{color:var(--c)}.logo span:nth-child(2){color:var(--m)}.logo span:nth-child(3){color:var(--y)}
 header .sp{flex:1}header small{color:var(--muted);font:12px "Cascadia Code",Consolas,monospace}#blogo{object-fit:contain;max-width:180px}
@@ -65,7 +65,7 @@ dialog::backdrop{background:#05020acc}dialog h2{margin-top:0;font-size:24px}dial
 #sheetPreview{display:block;width:100%;height:420px;object-fit:contain;background:#eee;border:1px solid var(--line);border-radius:10px;margin-top:16px}#sheetPreview[hidden]{display:none}.sheet-actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 #uploadDlg{width:min(640px,94vw)}#uploadSelection{max-height:25vh;overflow:auto;padding-left:24px;font-size:14px;overflow-wrap:anywhere}#uploadSelection li{margin:7px 0}#uploadProgress{display:block;width:100%;height:18px;accent-color:var(--c)}#uploadProgress[hidden]{display:none}#uploadStatus{overflow-wrap:anywhere;font-size:14px;line-height:1.5;min-height:3em}.upload-note{font-size:13px;color:var(--muted)}#uploadDlg .row{flex-wrap:wrap}#uploadDlg[open]{max-height:92vh;overflow:auto}
 /* One short entrance; only active RIP progress animates continuously. */
-#intro{position:fixed;inset:0;z-index:99;display:grid;place-items:center;pointer-events:none;background:var(--paper);animation:introOut .35s .5s forwards}
+#intro{position:fixed;inset:0;z-index:99;display:grid;place-items:center;pointer-events:none;background:var(--paper) url(/backdrop.webp) center/cover;animation:introOut .35s .5s forwards}
 #intro .ring{position:absolute;border:18px solid;border-radius:50%}#intro .r1{width:90vmin;height:90vmin;border-color:var(--m)}#intro .r2{width:70vmin;height:70vmin;border-color:var(--c)}#intro .r3{width:50vmin;height:50vmin;border-color:var(--y)}#intro .r4{width:30vmin;height:30vmin;border-color:var(--paper)}#intro h1{position:relative;font-size:clamp(40px,10vw,100px);letter-spacing:-3px;text-shadow:4px 4px 0 var(--m)}
 @keyframes introOut{to{opacity:0;visibility:hidden}}#fim{display:none}
 body.tab-hidden,body.tab-hidden *,body.tab-hidden::before,body.tab-hidden::after,body.tab-hidden *::before,body.tab-hidden *::after{animation-play-state:paused!important}
@@ -73,4 +73,14 @@ body.tab-hidden,body.tab-hidden *,body.tab-hidden::before,body.tab-hidden::after
 @media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:560px){header{padding:12px;gap:8px}.logo{font-size:28px}header small{margin-left:auto}header button{font-size:12px;padding:7px 9px;min-height:40px}#off{font-size:12px!important;margin-right:0!important}main{padding:16px;gap:20px}.card{padding:16px;border-radius:14px}.card h2{font-size:19px}.hd{gap:8px}#connection{padding:9px 14px}#drop{font-size:16px;padding:20px 10px}.grid,.help-grid{grid-template-columns:minmax(0,1fr)}dialog{padding:18px 14px}.pq{flex-wrap:wrap;align-items:flex-start}.pq .bt{width:100%;justify-content:flex-end}.hot-file{flex-wrap:wrap}.hot-name{flex-basis:55%}.sheet-controls{grid-template-columns:repeat(2,minmax(0,1fr))}#sheetPreview{height:300px}
 .sheet-table table{display:block;min-width:0}.sheet-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.sheet-table tbody{display:block}.sheet-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-bottom:1px solid var(--line);padding:5px}.sheet-table td{display:block;min-width:0;border:0;padding:6px}.sheet-table td:first-child{grid-column:1/-1}.sheet-table td:nth-child(2)::before{content:"Quantidade";display:block;font-size:12px;margin-bottom:4px}.sheet-table td:nth-child(3)::before{content:"Largura (cm)";display:block;font-size:12px;margin-bottom:4px}.sheet-table input[type=number]{width:100%}.sheet-name{max-width:100%}}
-@media(prefers-reduced-motion:reduce){#intro{display:none}*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+/* Tinta CMYK + branco em retícula (arte gerada no Higgsfield). Só transform/opacity:
+   o compositor anima sem repintar e a CPU continua livre para o RIP. */
+#ink{position:fixed;inset:-8%;z-index:-1;pointer-events:none;background:url(/backdrop.webp) center/cover no-repeat;opacity:.3;transition:opacity .9s;will-change:transform;animation:inkDrift 46s ease-in-out infinite alternate}
+#ink::after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at 50% 45%,var(--paper) 12%,#0d071aaa 46%,transparent 80%)}
+@keyframes inkDrift{0%{transform:scale(1) rotate(0)}50%{transform:scale(1.08) rotate(2.5deg) translate3d(-1.5%,1%,0)}100%{transform:scale(1.14) rotate(-2deg) translate3d(1.5%,-1%,0)}}
+body.ripping #ink{opacity:.5}
+/* Carro de impressão: enquanto há RIP, uma passada CMYK+W percorre o topo. */
+#head{position:fixed;top:0;left:0;z-index:98;width:22vw;height:5px;pointer-events:none;opacity:0;background:linear-gradient(90deg,var(--c) 0 25%,var(--m) 25% 50%,var(--y) 50% 75%,#fff 75%);border-radius:0 0 4px 4px;box-shadow:0 0 14px var(--m);transform:translateX(-22vw);transition:opacity .4s}
+body.ripping #head{opacity:1;animation:headPass 1.6s cubic-bezier(.45,0,.55,1) infinite alternate}
+@keyframes headPass{to{transform:translateX(100vw)}}
+@media(prefers-reduced-motion:reduce){#intro,#head{display:none}*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

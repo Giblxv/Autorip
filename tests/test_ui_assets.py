@@ -1,0 +1,48 @@
+"""Ativos do painel: memória, revalidação por ETag e a arte de fundo."""
+from autorip import server
+from tests.test_server import panel, request  # noqa: F401  (fixture)
+
+
+def test_ativos_revalidam_com_304_sem_reenviar_corpo(panel):
+    for path in ("/", "/looney.css", "/planner.js", "/brand-mark.png", "/backdrop.webp"):
+        status, body, headers = request(panel, path)
+        assert status == 200 and body
+        assert headers["Cache-Control"] == "no-cache"
+        assert headers["X-Content-Type-Options"] == "nosniff"
+        etag = headers["ETag"]
+        status, body, headers = request(panel, path, headers={"If-None-Match": etag})
+        assert status == 304 and body == b""
+        assert headers["ETag"] == etag
+
+
+def test_arte_de_fundo_e_webp_e_cabe_no_limite(panel):
+    status, body, headers = request(panel, "/backdrop.webp")
+    assert status == 200
+    assert headers.get_content_type() == "image/webp"
+    assert body[:4] == b"RIFF" and body[8:12] == b"WEBP"
+    assert len(body) <= server.UI_ASSETS["/backdrop.webp"][2]
+
+
+def test_ativo_acima_do_limite_nao_e_servido(monkeypatch, tmp_path):
+    (tmp_path / "autorip" / "ui").mkdir(parents=True)
+    (tmp_path / "autorip" / "ui" / "brand-mark.png").write_bytes(b"x" * (256 * 1024 + 1))
+    monkeypatch.setattr(server, "res_path", lambda *p: str(tmp_path.joinpath("autorip", *p)))
+    monkeypatch.setattr(server, "_ui_asset_cache", {})
+    assert server._ui_asset("/brand-mark.png") is False
+    assert server._ui_asset("/server.py") is None
+
+
+def test_ativo_e_lido_do_disco_uma_unica_vez(monkeypatch):
+    monkeypatch.setattr(server, "_ui_asset_cache", {})
+    opened = []
+    real_open = open
+
+    def counting_open(path, *args, **kwargs):
+        opened.append(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", counting_open)
+    first = server._ui_asset("/looney.css")
+    second = server._ui_asset("/looney.css")
+    assert first == second and first[1].startswith("text/css")
+    assert len([p for p in opened if str(p).endswith("looney.css")]) == 1

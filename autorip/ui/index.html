@@ -4,6 +4,7 @@
 <meta name="theme-color" content="#0d071a">
 <link rel="icon" type="image/png" href="/brand-mark.png">
 <link rel="stylesheet" href="/looney.css"></head><body>
+<div id="ink" aria-hidden="true"></div><div id="head" aria-hidden="true"></div>
 <div id="intro" aria-hidden="true"><div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div><div class="ring r4"></div><h1>AutoRIP!</h1></div>
 <div id="fim" aria-hidden="true"><h1>É ISSO AÍ,<br>PESSOAL!</h1></div>
 <header><img class="brand-mark" src="/brand-mark.png" width="54" height="54" alt=""><img id="blogo" alt="" style="height:52px;display:none"><div class="logo" id="logo"></div><div class="sp"></div><span id="off" style="display:none;background:var(--y);border:3px solid #fff;border-radius:14px;padding:4px 12px;margin-right:12px;font-size:18px"></span><small id="ver"></small><button class="c" id="openUpload" onclick="openUpload()">📤 Enviar arquivos</button><button class="m" onclick="openHelp()">❔ Ajuda</button><button class="c" onclick="showMobileQR()">📱 Conectar celular</button><button class="m" onclick="openCfg()">⚙ Configurações</button><button class="k" onclick="shutdownApp()" title="Encerra o servidor local do AutoRIP">⏻ Encerrar</button></header>
@@ -107,7 +108,7 @@ function createPoller(task){let running=null,revision=0;return function run(forc
  if(appClosed||(!force&&document.hidden))return running||Promise.resolve();if(force)revision++;if(running)return running;
  running=(async()=>{try{let current;do{current=revision;await task(()=>current!==revision)}while(current!==revision&&!appClosed)}finally{running=null}})();return running;
 }}
-function lockPanel(){token="";jobsKey=printsKey=hotKey="";pollCache.clear();appliedState=appliedPrints=appliedHot=null;lastDone.clear();first=true;printRows.clear();hotRows.clear();jobRows.clear();resetThumbnails();
+function lockPanel(){document.body.classList.remove("ripping");token="";jobsKey=printsKey=hotKey="";pollCache.clear();appliedState=appliedPrints=appliedHot=null;lastDone.clear();first=true;printRows.clear();hotRows.clear();jobRows.clear();resetThumbnails();
  resetSheetPlanner();window.resetMobileConnect?.();window.resetAiAccounts?.();window.resetUploads?.();
  $("pqn").textContent="—";$("pq").textContent="Faça login para ver a fila";$("hotFiles").textContent="Faça login para listar os arquivos.";
  $("jobs").textContent="Faça login para ver seus trabalhos";$("ripCount").textContent="—";$("queuePreparing").textContent="";
@@ -198,6 +199,7 @@ const poll=createPoller(async obsolete=>{try{const {ok,d,stale}=await api("/api/
  $("pin").textContent=d.hot_folder;$("pout").textContent=d.output_folder;$("picc").textContent=d.icc;
  $("sw").setAttribute("aria-checked",String(Boolean(d.auto)));$("sw").classList.toggle("on",d.auto);$("autoTxt").textContent=d.auto?"LIGADO — vigiando a pasta":"Desligado";
  $("ripCount").textContent=d.queue_limit?`${d.queue_used} / ${d.queue_limit}`:String(d.jobs.filter(j=>["fila","processando","pausando","pausado","cancelando"].includes(j.status)).length);
+ document.body.classList.toggle("ripping",d.jobs.some(j=>j.status==="processando"));
  const preparing=Number(d.queue_preparing)||0,preparingText=preparing?`Preparando ${preparing} arquivo${preparing===1?"":"s"}…`:"";if($("queuePreparing").textContent!==preparingText)$("queuePreparing").textContent=preparingText;
  const key=JSON.stringify(d.jobs);if(key===jobsKey){renderLog(d.log);appliedState=d;return}jobsKey=key;
  renderJobs(d.jobs);first=false;renderLog(d.log);appliedState=d;}catch(e){if(!obsolete())connection(false)}});
