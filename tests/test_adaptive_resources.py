@@ -1,8 +1,12 @@
+from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from autorip import engine, resources
+from autorip.config import Settings
 
 
 def test_recursos_linux_com_quota_e_ram_do_container(monkeypatch):
@@ -77,7 +81,7 @@ def test_falta_de_ram_nao_altera_geometria_do_lanczos(monkeypatch):
     first=engine._render_plan(2880,6400,70)
     monkeypatch.setattr(engine,"_memory_budget",lambda:2*1024**3)
     second=engine._render_plan(2880,6400,70)
-    assert first[1] == second[1] == 345
+    assert first[1] == second[1] == 512
     assert second[0] > first[0]
 
 
@@ -95,3 +99,33 @@ def test_orcamento_nunca_passa_da_metade_da_ram_livre(monkeypatch):
     for free in (1 * 1024**3, 7 * 1024**3, 64 * 1024**3):
         monkeypatch.setattr(engine.resources, "available_memory", lambda free=free: free)
         assert engine._memory_budget() == free // 2
+
+
+@pytest.mark.parametrize("width,halo", [(2880, 70), (8504, 70), (8504, 300), (16441, 70)])
+def test_geometria_das_tiras_nao_depende_da_cpu(monkeypatch, width, halo):
+    """A altura da tira define os bytes do PRT: precisa ser a mesma em todo PC."""
+    monkeypatch.setattr(engine.resources, "available_memory", lambda: 64 * 1024**3)
+    heights = set()
+    for cpus in (1, 2, 3, 4, 8, 16, 64):
+        monkeypatch.setattr(engine, "_available_cpu_count", lambda c=cpus: c)
+        monkeypatch.setattr(engine, "_host_cpu_count", lambda c=cpus: c)
+        heights.add(engine._render_plan(width, 40000, halo)[1])
+    assert len(heights) == 1
+
+
+def test_prt_identico_com_um_e_quatro_nucleos(monkeypatch, tmp_path):
+    rng = np.random.default_rng(11)
+    art = rng.integers(0, 256, (90, 160, 4), dtype=np.uint8)
+    art[..., 3] = 0
+    art[10:80, 15:145, 3] = 255
+    source = tmp_path / "arte.png"
+    Image.fromarray(art, "RGBA").save(source, dpi=(150, 150))
+    outputs = []
+    for cpus in (1, 4):
+        monkeypatch.setattr(engine, "_available_cpu_count", lambda c=cpus: c)
+        monkeypatch.setattr(engine, "_host_cpu_count", lambda c=cpus: c)
+        # 8 cm a 720 dpi: largura em que a grade antiga mudava com a CPU.
+        info = engine.Rip(Settings(label_enabled=False)).process(
+            str(source), str(tmp_path / f"saida-{cpus}.PRT"), width_cm=8)
+        outputs.append(Path(info["output_path"]).read_bytes())
+    assert outputs[0] == outputs[1]
