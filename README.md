@@ -112,7 +112,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 ## Histórico recente
 
-- **0.8.45:** fundo psicodélico de tinta CMYK + branco em retícula (arte criada no Higgsfield), passada de "cabeçote" animada durante o RIP com custo mínimo de CPU, e ativos do painel em memória com revalidação ETag/304. [Notas](docs/releases/v0.8.45.md).
+- **0.8.45:** RIP usa todos os núcleos/threads (folha de 58 cm 1,8× mais rápida em 4 threads, PRT idêntico), instalador com uma única tela de configuração inicial e atualizações sem perguntas, fundo psicodélico de tinta CMYK + branco criado no Higgsfield e ativos do painel em cache. [Notas](docs/releases/v0.8.45.md).
 - **0.8.44:** listagem da hot folder com uma leitura de metadados por arte e consultas coordenadas reduz o trabalho do servidor com vários celulares, preservando os dados e a atualização dos arquivos. [Notas](docs/releases/v0.8.44.md).
 - **0.8.43:** atualizações de progresso preservam o cartão ativo da fila, seus controles e a prévia quando presente, reduzindo reconstruções no painel do computador e celular. [Notas](docs/releases/v0.8.43.md).
 - **0.8.42:** leitura direta do canal alfa das faixas RGBA reduz o buffer intermediário e o pico de RAM em casos grandes, preservando os cálculos float32 e bytes PRT. [Notas](docs/releases/v0.8.42.md).

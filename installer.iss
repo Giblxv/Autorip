@@ -9,12 +9,15 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=AutoRIP
 DefaultDirName={localappdata}\Programs\{#AppName}
-DisableDirPage=no
+DisableDirPage=yes
+DisableReadyPage=yes
+UsePreviousTasks=yes
 DirExistsWarning=yes
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 WizardStyle=modern
+WizardSizePercent=120
 WizardImageFile=installer_assets\side.bmp
 WizardSmallImageFile=installer_assets\small.bmp
 WizardImageBackColor=$1A070D
@@ -43,19 +46,14 @@ brazilianportuguese.TaskDesktop=Criar um atalho na área de trabalho
 brazilianportuguese.TaskAutoStart=Iniciar o AutoRIP junto com o Windows (modo automático sempre ligado)
 brazilianportuguese.TaskAgentAutoStart=Iniciar o agente de automação do PrintExp junto com o Windows
 brazilianportuguese.SelectDirLabel3=Escolha onde os arquivos do programa serão instalados. As pastas de entrada, saída, concluídos, erros e impressos são configuradas separadamente abaixo.
-brazilianportuguese.PgFoldersTitle=Pastas de trabalho
-brazilianportuguese.PgFoldersDesc=Onde o AutoRIP vai buscar as artes e guardar os arquivos .PRT?
-brazilianportuguese.PgFoldersSub=Você pode mudar isso depois, em Configurações dentro do programa.
+brazilianportuguese.PgFoldersTitle=Configuração inicial
+brazilianportuguese.PgFoldersDesc=Pastas de trabalho, perfil de cor e PrintExp em uma única etapa.
+brazilianportuguese.PgFoldersSub=As sugestões já funcionam; altere depois em Configurações se precisar.
 brazilianportuguese.PgIn=Pasta de ENTRADA (hot folder com artes PNG, TIFF ou JPEG):
 brazilianportuguese.PgOut=Pasta de SAÍDA (arquivos .PRT para o PrintExp):
-brazilianportuguese.PgIccTitle=Perfil de cor (ICC)
-brazilianportuguese.PgIccDesc=Escolha o perfil ICC CMYK da sua impressora (opcional).
-brazilianportuguese.PgIccSub=Selecione o perfil da sua impressora. Se pular, a conversão de cor será genérica; configure o ICC correto antes de produção.
-brazilianportuguese.PgIcc=Arquivo .icc:
-brazilianportuguese.PgPrintExpTitle=Automação do PrintExp
-brazilianportuguese.PgPrintExpDesc=Informe o executável do PrintExp usado pelo agente de automação.
-brazilianportuguese.PgPrintExpSub=Essa configuração é opcional. O instalador do PrintExp pode ser colocado em vendor\PrintExpSetup.exe para ser executado ao final.
-brazilianportuguese.PgPrintExp=Executável do PrintExp:
+brazilianportuguese.PgIcc=Perfil ICC da impressora (opcional):
+brazilianportuguese.PgPrintExp=PrintExp.exe para o agente (opcional):
+brazilianportuguese.PgBrowse=Procurar...
 brazilianportuguese.RunApp=Abrir o AutoRIP agora
 
 [Tasks]
@@ -87,11 +85,87 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:RunApp}"; Flags: postinstall nowa
 [Code]
 var
   FoldersPage: TInputDirWizardPage;
-  IccPage: TInputFileWizardPage;
-  PrintExpPage: TInputFileWizardPage;
+  IccEdit, PrintExpEdit: TNewEdit;
   MobileAppsPage: TWizardPage;
   AndroidQrImage, IosQrImage: TBitmapImage;
   AndroidQrLabel, IosQrLabel, MobileAppsNote: TNewStaticText;
+
+function IsUpgrade: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{userappdata}\AutoRIP\autorip.json'));
+end;
+
+function FindPrintExp: String;
+var
+  Candidates: array of String;
+  I: Integer;
+begin
+  Result := '';
+  SetArrayLength(Candidates, 5);
+  Candidates[0] := ExpandConstant('{commonpf64}\PrintExp\PrintExp.exe');
+  Candidates[1] := ExpandConstant('{commonpf32}\PrintExp\PrintExp.exe');
+  Candidates[2] := ExpandConstant('{sd}\PrintExp\PrintExp.exe');
+  Candidates[3] := ExpandConstant('{commonpf32}\PrintExp_V5\PrintExp.exe');
+  Candidates[4] := ExpandConstant('{sd}\PrintExp_V5\PrintExp.exe');
+  for I := 0 to GetArrayLength(Candidates) - 1 do
+    if FileExists(Candidates[I]) then
+    begin
+      Result := Candidates[I];
+      Exit;
+    end;
+end;
+
+procedure BrowseIcc(Sender: TObject);
+var
+  FileName: String;
+begin
+  FileName := IccEdit.Text;
+  if GetOpenFileName('', FileName, '', 'Perfis ICC (*.icc;*.icm)|*.icc;*.icm|Todos os arquivos|*.*', 'icc') then
+    IccEdit.Text := FileName;
+end;
+
+procedure BrowsePrintExp(Sender: TObject);
+var
+  FileName: String;
+begin
+  FileName := PrintExpEdit.Text;
+  if GetOpenFileName('', FileName, '', 'Executável (*.exe)|*.exe|Todos os arquivos|*.*', 'exe') then
+    PrintExpEdit.Text := FileName;
+end;
+
+function AddFileRow(Page: TInputDirWizardPage; Top: Integer; const Caption: String; Kind: Integer): TNewEdit;
+var
+  Lbl: TNewStaticText;
+  Button: TNewButton;
+begin
+  Lbl := TNewStaticText.Create(Page);
+  Lbl.Parent := Page.Surface;
+  Lbl.Caption := Caption;
+  Lbl.Left := 0;
+  Lbl.Top := Top;
+  Lbl.Width := Page.SurfaceWidth;
+  Lbl.AutoSize := False;
+  Lbl.WordWrap := True;
+  Lbl.Height := ScaleY(16);
+
+  Result := TNewEdit.Create(Page);
+  Result.Parent := Page.Surface;
+  Result.Left := 0;
+  Result.Top := Lbl.Top + Lbl.Height + ScaleY(3);
+  Result.Width := Page.Edits[0].Width;
+
+  Button := TNewButton.Create(Page);
+  Button.Parent := Page.Surface;
+  Button.Caption := CustomMessage('PgBrowse');
+  Button.Left := Page.Buttons[0].Left;
+  Button.Width := Page.Buttons[0].Width;
+  Button.Height := Page.Buttons[0].Height;
+  Button.Top := Result.Top - ((Button.Height - Result.Height) div 2);
+  if Kind = 1 then
+    Button.OnClick := @BrowseIcc
+  else
+    Button.OnClick := @BrowsePrintExp;
+end;
 
 procedure InitializeWizard;
 begin
@@ -113,15 +187,14 @@ begin
   FoldersPage.Values[0] := ExpandConstant('{userdocs}\AutoRIP\Entrada');
   FoldersPage.Values[1] := ExpandConstant('{userdocs}\AutoRIP\Saida');
 
-  IccPage := CreateInputFilePage(FoldersPage.ID, CustomMessage('PgIccTitle'), CustomMessage('PgIccDesc'), CustomMessage('PgIccSub'));
-  IccPage.Add(CustomMessage('PgIcc'), 'Perfis ICC|*.icc;*.icm|Todos os arquivos|*.*', '.icc');
-
-  PrintExpPage := CreateInputFilePage(IccPage.ID, CustomMessage('PgPrintExpTitle'), CustomMessage('PgPrintExpDesc'), CustomMessage('PgPrintExpSub'));
-  PrintExpPage.Add(CustomMessage('PgPrintExp'), 'Executavel|*.exe|Todos os arquivos|*.*', '.exe');
+  IccEdit := AddFileRow(FoldersPage, FoldersPage.Edits[1].Top + FoldersPage.Edits[1].Height + ScaleY(14),
+    CustomMessage('PgIcc'), 1);
+  PrintExpEdit := AddFileRow(FoldersPage, IccEdit.Top + IccEdit.Height + ScaleY(10), CustomMessage('PgPrintExp'), 2);
+  PrintExpEdit.Text := FindPrintExp();
 
   ExtractTemporaryFile('mobile-android.bmp');
   ExtractTemporaryFile('mobile-ios-guide.bmp');
-  MobileAppsPage := CreateCustomPage(PrintExpPage.ID, 'Aplicativos móveis', 'Escaneie um QR para baixar o APK Android ou consultar as instruções para iPhone/iPad.');
+  MobileAppsPage := CreateCustomPage(FoldersPage.ID, 'Aplicativos móveis', 'Escaneie um QR para baixar o APK Android ou consultar as instruções para iPhone/iPad.');
 
   AndroidQrLabel := TNewStaticText.Create(WizardForm);
   AndroidQrLabel.Parent := MobileAppsPage.Surface;
@@ -162,6 +235,12 @@ begin
   MobileAppsNote.Font.Color := $1A1A1A;
 end;
 
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  { Atualização: a configuração existente é preservada; não pergunte de novo. }
+  Result := IsUpgrade() and ((PageID = wpSelectTasks) or (PageID = FoldersPage.ID) or (PageID = MobileAppsPage.ID));
+end;
+
 function JsonEscape(const S: String): String;
 var R: String;
 begin
@@ -200,8 +279,8 @@ begin
       J := '{' + #13#10 +
            '  "hot_folder": "' + JsonEscape(FoldersPage.Values[0]) + '",' + #13#10 +
            '  "output_folder": "' + JsonEscape(FoldersPage.Values[1]) + '"';
-      if IccPage.Values[0] <> '' then
-        J := J + ',' + #13#10 + '  "icc_path": "' + JsonEscape(IccPage.Values[0]) + '"';
+      if Trim(IccEdit.Text) <> '' then
+        J := J + ',' + #13#10 + '  "icc_path": "' + JsonEscape(Trim(IccEdit.Text)) + '"';
       J := J + #13#10 + '}';
       SaveStringToFile(Cfg, J, False);
     end;
@@ -212,7 +291,7 @@ begin
       J := '{' + #13#10 +
            '  "program_dir": "' + JsonEscape(ExpandConstant('{app}')) + '",' + #13#10 +
            '  "agent_exe": "' + JsonEscape(ExpandConstant('{app}\PrintExpAgent.exe')) + '",' + #13#10 +
-           '  "printexp_exe": "' + JsonEscape(PrintExpPage.Values[0]) + '",' + #13#10 +
+           '  "printexp_exe": "' + JsonEscape(Trim(PrintExpEdit.Text)) + '",' + #13#10 +
            '  "auto_print": false,' + #13#10 +
            '  "uipi_guard": true,' + #13#10 +
            '  "dry_run": false,' + #13#10 +

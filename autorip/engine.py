@@ -42,9 +42,18 @@ def _available_cpu_count():
     return min(host, resources.cpu_quota() or host)
 
 
+# Fração da RAM livre que as tiras em paralelo podem reservar. A reserva por
+# pixel (_BYTES_PER_RENDER_PIXEL) é ~1,8x o pico medido por worker, então o uso
+# real fica perto de 28% da RAM livre. O teto antigo (2 GiB ou 1/8 da RAM)
+# deixava uma folha de 58 cm com 1-4 workers mesmo em CPUs de 16+ threads.
+RENDER_MEMORY_FRACTION = 0.5
+
+
 def _memory_budget():
     available = resources.available_memory()
-    return min(MAX_STRIP_MEMORY_BYTES, available // 8 if available is not None else 512 * 1024 * 1024)
+    if available is None:
+        return 512 * 1024 * 1024
+    return int(available * RENDER_MEMORY_FRACTION)
 
 
 def _source_transform_workers(image):

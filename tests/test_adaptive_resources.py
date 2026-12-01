@@ -79,3 +79,19 @@ def test_falta_de_ram_nao_altera_geometria_do_lanczos(monkeypatch):
     second=engine._render_plan(2880,6400,70)
     assert first[1] == second[1] == 345
     assert second[0] > first[0]
+
+
+def test_folha_de_58_cm_usa_todas_as_threads_com_ram_comum(monkeypatch):
+    # 16 GB com ~10 GB livres e 16 threads: o teto antigo permitia só 2 workers.
+    monkeypatch.setattr(engine, "_available_cpu_count", lambda: 16)
+    monkeypatch.setattr(engine, "_host_cpu_count", lambda: 16)
+    monkeypatch.setattr(engine.resources, "available_memory", lambda: 10 * 1024**3)
+    workers, rows = engine._render_plan(16441, 40000, 70)
+    assert workers >= 8
+    assert workers * (rows + 140) * 16441 * engine._BYTES_PER_RENDER_PIXEL <= 10 * 1024**3 // 2
+
+
+def test_orcamento_nunca_passa_da_metade_da_ram_livre(monkeypatch):
+    for free in (1 * 1024**3, 7 * 1024**3, 64 * 1024**3):
+        monkeypatch.setattr(engine.resources, "available_memory", lambda free=free: free)
+        assert engine._memory_budget() == free // 2
