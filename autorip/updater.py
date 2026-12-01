@@ -18,9 +18,13 @@ import urllib.parse
 import urllib.request
 
 REPOSITORY = "Giblxv/Autorip"
-API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+# Lista recente, não /latest: uma release publicada sem instalador (por
+# exemplo, quando o build falha) não pode travar as atualizações dos clientes.
+API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"
 MAX_JSON_BYTES = 2 * 1024 * 1024
-MAX_INSTALLER_BYTES = 100 * 1024 * 1024
+# O instalador passou de 100 MiB na v0.8.34; o teto antigo fazia todo
+# download abortar. O SHA-256 do manifesto continua obrigatório.
+MAX_INSTALLER_BYTES = 512 * 1024 * 1024
 CHECK_INTERVAL_SECONDS = 24 * 60 * 60
 _ALLOWED_DOWNLOAD_HOSTS = {
     "github.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com",
@@ -109,6 +113,13 @@ def _latest_release(timeout=15):
         if exc.code == 404:
             return None
         raise
+    releases = data if isinstance(data, list) else [data]
+    candidates = [release for release in map(_release_candidate, releases) if release]
+    return max(candidates, key=lambda release: release["version"], default=None)
+
+
+def _release_candidate(data):
+    """Release estável com instalador e manifesto do próprio repositório, ou None."""
     if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
         return None
     tag = data.get("tag_name")

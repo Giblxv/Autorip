@@ -74,13 +74,12 @@ def _render_plan(n_dots, n_rows, halo):
         cpus = min(cpus, max(1, RENDER_WORKERS_MAX))
     parallel = n_rows >= STRIP * 3 and n_dots * n_rows >= 1_000_000
     row_bytes = max(1, n_dots * _BYTES_PER_RENDER_PIXEL)
-    # A janela do Lanczos deve ser a mesma da main: alterar a altura de uma
-    # tira pode mudar arredondamentos. Escale a concorrência, não essa grade.
-    legacy_workers = min(4, _host_cpu_count()) if parallel else 1
+    # A altura da tira define a janela do Lanczos e, portanto, os bytes do PRT.
+    # Ela depende só da largura e do halo, nunca da CPU ou da RAM: o mesmo
+    # arquivo gera o mesmo PRT em qualquer computador. Tiras altas também
+    # diluem o halo recalculado (antes, 24 linhas úteis para 140 de halo).
     geometry_budget = min(MAX_STRIP_MEMORY_BYTES, 512 * 1024 * 1024)
-    available_rows = geometry_budget // legacy_workers // row_bytes - 2 * halo
-    if legacy_workers > 1 and available_rows < 1:
-        available_rows = geometry_budget // row_bytes - 2 * halo
+    available_rows = geometry_budget // row_bytes - 2 * halo
     if available_rows < 1:
         raise ValueError("A largura/DPI exigem mais memória do que o limite seguro de processamento por tira.")
     strip_rows = min(STRIP, available_rows)

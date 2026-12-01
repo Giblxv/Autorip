@@ -211,3 +211,55 @@ def test_stage_remove_download_parcial_apos_falha(tmp_path, monkeypatch, failure
     monkeypatch.setattr(updater, "_download", download)
     assert updater.stage_latest(str(tmp_path), "0.8.4") is None
     assert list((tmp_path / "updates").iterdir()) == []
+
+
+def _fake_release(tag, *, assets=True, **extra):
+    base = f"https://github.com/Giblxv/Autorip/releases/download/{tag}/"
+    data = {"tag_name": tag, "draft": False, "prerelease": False, "assets": []}
+    if assets:
+        data["assets"] = [
+            {"name": "AutoRIP_Setup.exe", "browser_download_url": base + "AutoRIP_Setup.exe"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": base + "SHA256SUMS.txt"},
+        ]
+    data.update(extra)
+    return data
+
+
+def _serve_releases(monkeypatch, releases):
+    import io
+    import json
+
+    class FakeResponse(io.BytesIO):
+        headers = {}
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            assert request.full_url == updater.API_URL
+            return FakeResponse(json.dumps(releases).encode())
+
+    monkeypatch.setattr(updater.urllib.request, "build_opener", lambda *_args: FakeOpener())
+
+
+def test_release_recente_sem_instalador_nao_trava_atualizacao(monkeypatch):
+    # Caso real: v0.8.46 publicada sem artefatos após falha do build.
+    _serve_releases(monkeypatch, [_fake_release("v0.8.46", assets=False),
+                                  _fake_release("v0.8.45"), _fake_release("v0.8.44")])
+    release = updater._latest_release()
+    assert release["tag"] == "v0.8.45" and release["version"] == (0, 8, 45)
+
+
+def test_lista_ignora_rascunho_e_prerelease_e_escolhe_maior_versao(monkeypatch):
+    _serve_releases(monkeypatch, [_fake_release("v0.9.0", draft=True),
+                                  _fake_release("v0.8.50-beta", prerelease=True),
+                                  _fake_release("v0.8.44"), _fake_release("v0.8.47")])
+    assert updater._latest_release()["tag"] == "v0.8.47"
+
+
+def test_lista_sem_release_valida_retorna_none(monkeypatch):
+    _serve_releases(monkeypatch, [_fake_release("v0.8.46", assets=False), {"tag_name": "../x"}])
+    assert updater._latest_release() is None
+
+
+def test_limite_aceita_o_instalador_publicado_atualmente():
+    # AutoRIP_Setup.exe da v0.8.45 tem 120.580.229 bytes.
+    assert updater.MAX_INSTALLER_BYTES >= 2 * 120_580_229

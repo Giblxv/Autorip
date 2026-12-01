@@ -125,6 +125,11 @@ jobs:
           if (-not (Test-Path 'Output\AutoRIP_Setup.exe')) { throw 'AutoRIP_Setup.exe não foi gerado' }
           Get-ChildItem 'dist\AutoRIP\AutoRIP.exe', 'Output\AutoRIP_Setup.exe' | Select-Object FullName, Length
           if (Test-Path 'dist\PrintExpAgent\PrintExpAgent.exe') { Get-Item 'dist\PrintExpAgent\PrintExpAgent.exe' | Select-Object FullName, Length }
+          # Clientes até a v0.8.45 abortam downloads acima de 100 MiB; manter o
+          # instalador abaixo disso permite que eles se atualizem sozinhos.
+          $setupBytes = (Get-Item 'Output\AutoRIP_Setup.exe').Length
+          Write-Host ("AutoRIP_Setup.exe: {0:N1} MiB" -f ($setupBytes / 1MB))
+          if ($setupBytes -ge 100MB) { throw "AutoRIP_Setup.exe tem $setupBytes bytes; precisa ficar abaixo de 100 MiB para clientes antigos atualizarem." }
 
       - name: Smoke test installed executable
         shell: pwsh
