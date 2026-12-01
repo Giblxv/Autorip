@@ -76,6 +76,7 @@ def test_orcamento_compartilhado_recua_para_uma_thread(tmp_path,monkeypatch):
     path=artwork(tmp_path)
     monkeypatch.setattr(engine.os,'cpu_count',lambda:4)
     monkeypatch.setattr(engine,'MAX_STRIP_MEMORY_BYTES',30*1024*1024)
+    monkeypatch.setattr(engine,'_memory_budget',lambda:30*1024*1024)
     names=set()
     original=Rip._render
     def recorded(*args,**kwargs):

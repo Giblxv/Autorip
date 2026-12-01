@@ -81,6 +81,43 @@ def res_path(*p):
     return os.path.join(base, "autorip", *p)
 
 
+# Ativos públicos do painel: caminho HTTP -> (arquivo em autorip/ui, tipo, limite).
+UI_ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8", None),
+    "/index.html": ("index.html", "text/html; charset=utf-8", None),
+    "/looney.css": ("looney.css", "text/css; charset=utf-8", None),
+    **{f"/{name}": (name, "application/javascript; charset=utf-8", None) for name in (
+        "planner.js", "printexp-network.js", "mobile-connect.js", "ai-accounts.js", "uploads.js")},
+    **{f"/{name}": (name, "image/png", 256 * 1024) for name in (
+        "brand-mark.png", "mobile-android-qr.png", "mobile-ios-guide-qr.png")},
+    "/backdrop.webp": ("backdrop.webp", "image/webp", 512 * 1024),
+}
+_ui_asset_cache = {}
+_ui_asset_lock = threading.Lock()
+
+
+def _ui_asset(path):
+    """Retorna (bytes, tipo, ETag), False se indisponível ou None se não é ativo."""
+    spec = UI_ASSETS.get(path)
+    if spec is None:
+        return None
+    name, ctype, limit = spec
+    with _ui_asset_lock:
+        cached = _ui_asset_cache.get(name)
+    if cached is not None:
+        return cached
+    try:
+        with open(res_path("ui", name), "rb") as source:
+            data = source.read() if limit is None else source.read(limit + 1)
+    except OSError:
+        return False
+    if limit is not None and len(data) > limit:
+        return False
+    entry = (data, ctype, '"' + hashlib.sha256(data).hexdigest()[:32] + '"')
+    with _ui_asset_lock:
+        return _ui_asset_cache.setdefault(name, entry)
+
+
 def home_dir():
     h = os.environ.get("AUTORIP_HOME")
     if not h:
@@ -1377,18 +1414,21 @@ class H(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(180)
 
-    def _send(self, code, body, ctype="application/json", *, conditional=False):
+    def _send(self, code, body, ctype="application/json", *, conditional=False,
+              etag=None, cache="no-store"):
         if not isinstance(body, (bytes, bytearray)):
             body = json.dumps(body, separators=(",", ":") if conditional else None).encode()
-        etag = None
-        if conditional and self.command == "GET" and code == 200:
+        if etag is not None and not (self.command == "GET" and code == 200):
+            etag = None
+        if etag is None and conditional and self.command == "GET" and code == 200:
             etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+        if etag is not None:
             if self.headers.get("If-None-Match", "").strip() == etag:
                 code = 304
         self.send_response(code); self.send_header("Content-Type", ctype)
         if code != 304:
             self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         if etag is not None:
             self.send_header("ETag", etag)
             self.send_header("Vary", "X-Token")
@@ -1519,29 +1559,14 @@ class H(BaseHTTPRequestHandler):
         if not self._host_allowed():
             return self._send(403, {"error": "host local nao autorizado"})
         u = urlparse(self.path)
-        if u.path in ("/", "/index.html"):
-            return self._send(200, open(res_path("ui", "index.html"), "rb").read(), "text/html; charset=utf-8")
-        if u.path in ("/planner.js", "/printexp-network.js", "/mobile-connect.js", "/ai-accounts.js", "/uploads.js"):
-            with open(res_path("ui", u.path[1:]), "rb") as source:
-                return self._send(200, source.read(), "application/javascript; charset=utf-8")
-        if u.path == "/looney.css":
-            with open(res_path("ui", "looney.css"), "rb") as source:
-                return self._send(200, source.read(), "text/css; charset=utf-8")
-        panel_images = {
-            "/brand-mark.png": "brand-mark.png",
-            "/mobile-android-qr.png": "mobile-android-qr.png",
-            "/mobile-ios-guide-qr.png": "mobile-ios-guide-qr.png",
-        }
-        if u.path in panel_images:
-            try:
-                path = res_path("ui", panel_images[u.path])
-                with open(path, "rb") as image:
-                    data = image.read(256 * 1024 + 1)
-                if len(data) > 256 * 1024:
-                    return self._send(404, {"error": "nao encontrado"})
-                return self._send(200, data, "image/png")
-            except OSError:
+        asset = _ui_asset(u.path)
+        if asset is not None:
+            if asset is False:
                 return self._send(404, {"error": "nao encontrado"})
+            data, ctype, etag = asset
+            # Ativos do pacote são imutáveis durante a execução: a memória evita
+            # reler o disco e o ETag permite ao navegador revalidar com 304.
+            return self._send(200, data, ctype, etag=etag, cache="no-cache")
         if u.path == "/api/state":
             global LAST_CLIENT_SEEN
             LAST_CLIENT_SEEN = time.monotonic()
