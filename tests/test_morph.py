@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 from scipy import ndimage as ndi
 from autorip import morph
@@ -72,3 +73,45 @@ def test_mascara_cheia_nao_precisa_de_edt_no_fechamento(monkeypatch):
     monkeypatch.setattr(morph.ndi, 'distance_transform_edt', unexpected)
     full = np.ones((120, 90), bool)
     assert np.array_equal(morph.close_holes(full, .6, DX, DY), full)
+
+
+def _edt_dilate(mask, mm, dpi_x, dpi_y):
+    mask, radius, sampling = morph._parameters(mask, mm, dpi_x, dpi_y)
+    if not radius or not mask.any():
+        return mask
+    return morph._distance(~mask, sampling=sampling) <= radius
+
+
+def _edt_erode(mask, mm, dpi_x, dpi_y):
+    mask, radius, sampling = morph._parameters(mask, mm, dpi_x, dpi_y)
+    if not radius or not mask.any():
+        return mask
+    padded = np.pad(mask, 1, constant_values=False)
+    return (morph._distance(padded, sampling=sampling) > radius)[1:-1, 1:-1]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_deslocamentos_equivalem_a_edt(seed, monkeypatch):
+    rng = np.random.default_rng(seed)
+    dpi_x, dpi_y = [(720, 2400), (720, 1200), (360, 720), (1440, 1440), (300, 600)][seed % 5]
+    mm = [0.02, 0.1, 0.3, 0.5, 0.8][(seed // 5) % 5]
+    shape = (int(rng.integers(1, 120)), int(rng.integers(1, 120)))
+    mask = rng.random(shape) < [0.01, 0.3, 0.7, 0.97][seed % 4]
+    if seed % 7 == 0:
+        mask[:] = False
+        mask[shape[0] // 3:, : max(1, shape[1] // 2)] = True
+    monkeypatch.setattr(morph, "MAX_SHIFT_PASSES", 10**6)
+    assert np.array_equal(morph.dilate(mask, mm, dpi_x, dpi_y), _edt_dilate(mask, mm, dpi_x, dpi_y))
+    assert np.array_equal(morph.erode(mask, mm, dpi_x, dpi_y), _edt_erode(mask, mm, dpi_x, dpi_y))
+
+
+def test_raio_grande_volta_para_edt(monkeypatch):
+    calls = []
+    real = morph._distance
+    monkeypatch.setattr(morph, "_distance", lambda *a, **k: calls.append(1) or real(*a, **k))
+    mask = np.zeros((40, 40), bool)
+    mask[10:30, 10:30] = True
+    morph.dilate(mask, 0.1, 720, 2400)
+    assert calls == []
+    morph.dilate(mask, 2.0, 9600, 9600)  # ~756 px: deslocamentos custariam mais que a EDT
+    assert calls

@@ -25,7 +25,7 @@ def dilate(mask, mm, dpi_x, dpi_y):
     if not radius or not mask.any():
         return mask
     # Sem primeiro plano, EDT(~mask) mediria uma borda virtual e criaria tinta.
-    return _distance(~mask, sampling=sampling) <= radius
+    return _within(mask, radius, sampling)
 
 
 def erode(mask, mm, dpi_x, dpi_y):
@@ -63,9 +63,80 @@ def _compact_bounds(mask):
 
 
 def _erode_region(mask, radius, sampling):
+    widths = _row_widths(radius, sampling)
+    if _use_shifts(widths):
+        # Fora da imagem é fundo: mantém o pixel sem fundo a até `radius`.
+        pad_y, pad_x = len(widths), widths[0] + 1
+        background = np.pad(~mask, ((pad_y, pad_y), (pad_x, pad_x)), constant_values=True)
+        return ~_dilate_by_shifts(background, widths)[pad_y:-pad_y, pad_x:-pad_x]
     padded = np.pad(mask, 1, constant_values=False)
     distance = _distance(padded, sampling=sampling)
     return (distance > radius)[1:-1, 1:-1]
+
+
+# Acima deste número de deslocamentos, a EDT (custo fixo) fica mais barata.
+MAX_SHIFT_PASSES = 160
+
+
+def _row_widths(radius, sampling):
+    """widths[dy]: maior |dx| com distância física <= radius no deslocamento dy.
+
+    Usa a mesma aritmética float64 de _distance(), de modo que o disco discreto
+    é exatamente o conjunto de deslocamentos que a EDT aceitaria.
+    """
+    sy, sx = sampling
+    widths = []
+    dx = int(math.floor(radius / sx)) + 1
+    while True:
+        dy = len(widths)
+        vertical = np.float64(dy) * sy
+        vertical *= vertical
+        while dx >= 0:
+            horizontal = np.float64(dx) * sx
+            horizontal *= horizontal
+            if np.sqrt(vertical + horizontal) <= radius:
+                break
+            dx -= 1
+        if dx < 0:
+            return widths
+        widths.append(dx)
+
+
+def _use_shifts(widths):
+    return 2 * (len(widths) + widths[0]) <= MAX_SHIFT_PASSES
+
+
+def _dilate_by_shifts(mask, widths):
+    """Dilatação exata pelo disco discreto, com ORs de fatias deslocadas.
+
+    Percorre dy do maior para o menor: a largura horizontal só cresce, então
+    um único buffer acumula a dilatação horizontal sem cópias por largura.
+    """
+    mask = np.ascontiguousarray(mask, dtype=bool)
+    height, width = mask.shape
+    horizontal = mask.copy()
+    reached = 0
+    out = np.zeros_like(mask)
+    for dy in range(len(widths) - 1, -1, -1):
+        while reached < widths[dy]:
+            reached += 1
+            if reached < width:
+                np.logical_or(horizontal[:, reached:], mask[:, :-reached], out=horizontal[:, reached:])
+                np.logical_or(horizontal[:, :-reached], mask[:, reached:], out=horizontal[:, :-reached])
+        if dy == 0:
+            np.logical_or(out, horizontal, out=out)
+        elif dy < height:
+            np.logical_or(out[dy:], horizontal[:-dy], out=out[dy:])
+            np.logical_or(out[:-dy], horizontal[dy:], out=out[:-dy])
+    return out
+
+
+def _within(mask, radius, sampling):
+    """Pixels a até `radius` (unidades físicas) de algum pixel verdadeiro."""
+    widths = _row_widths(radius, sampling)
+    if _use_shifts(widths):
+        return _dilate_by_shifts(mask, widths)
+    return _distance(~mask, sampling=sampling) <= radius
 
 
 def close_holes(mask, mm, dpi_x, dpi_y):

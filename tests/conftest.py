@@ -14,6 +14,27 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+@pytest.fixture(autouse=True)
+def _encerrar_observadores_da_hot_folder(monkeypatch):
+    """Cada App de teste cria um observador; encerre-os ao fim do teste.
+
+    Sem isso, centenas de Apps esgotariam as instâncias inotify do Linux
+    (128 por usuário) e o comportamento dependeria da ordem dos testes.
+    """
+    from autorip import watcher
+    created = []
+    original = watcher.FolderWake.__init__
+
+    def tracking(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(watcher.FolderWake, "__init__", tracking)
+    yield
+    for wake in created:
+        wake.shutdown()
+
+
 @pytest.fixture(scope="session")
 def large_artwork_png(tmp_path_factory):
     """PNG válido de 400 MP, 1 bit, gerado em streaming para ler só metadados.
