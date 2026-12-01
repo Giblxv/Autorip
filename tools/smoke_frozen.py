@@ -83,6 +83,10 @@ def smoke(executable, expected_version):
                 if state.get("version") != expected_version:
                     raise RuntimeError(f"Versao do executavel inesperada: {state.get('version')}")
                 token = api("/api/setpass", {"new": "Smoke-test-only-123"})["token"]
+                # watchdog empacotado: a hot folder precisa reagir por eventos do sistema.
+                panel_log = "\n".join(api("/api/state").get("log") or [])
+                if "Hot folder: eventos do sistema ativos" not in panel_log:
+                    raise RuntimeError("Observador de eventos da hot folder ausente do pacote")
                 network = api('/api/printexp/network')
                 if not isinstance(network.get('local_ipv4s'), list):
                     raise RuntimeError('Consulta IPv4 ausente do pacote')

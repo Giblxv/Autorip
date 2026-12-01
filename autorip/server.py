@@ -13,7 +13,7 @@ from .config import Settings
 from .engine import Rip
 from .prt import read_header
 from .prints import PrintCatalog
-from .watcher import EXTS, _signature, _stable_files
+from .watcher import EXTS, FolderWake, _signature, _stable_files
 from .paths import (ProcessLock, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
@@ -297,6 +297,14 @@ class App:
             self.log(self.rip.icc_error)
         elif not self.s.icc_path:
             self.log("AVISO: sem perfil ICC; a conversao CMYK generica do Pillow nao substitui o perfil da impressora.")
+        # Observador e aviso no log antes de servir pedidos: o estado do painel
+        # não muda depois por causa disso.
+        self._wake = FolderWake()
+        try:
+            self._wake.watch(self.s.hot_folder)
+        except OSError:
+            pass
+        self.log(self._wake_message(self._wake.active, self.s.poll_seconds))
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
         if getattr(sys, "frozen", False) and self.s.auto_update and not self.s.offline_mode:
@@ -1011,8 +1019,13 @@ class App:
                 poll_seconds = self.s.poll_seconds
             time.sleep(max(10, poll_seconds * 5))
 
+    def _wake_message(self, active, poll_seconds):
+        return "Hot folder: " + ("eventos do sistema ativos (reação imediata)" if active
+                                 else f"verificação a cada {max(0.5, poll_seconds):g} s")
+
     def _watch(self):
         threading.Thread(target=self._trello_loop, daemon=True).start()
+        wake = self._wake
         while True:
             try:
                 self._scan_inputs()
@@ -1020,7 +1033,15 @@ class App:
                 self.log(f"Falha ao observar hot-folder: {type(e).__name__}: {e}")
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
-            time.sleep(max(0.5, poll_seconds))
+                hot_folder = self.s.hot_folder
+            was_active = wake.active
+            try:
+                wake.watch(hot_folder)
+            except OSError:
+                pass
+            if wake.active != was_active:  # só muda quando a pasta de entrada muda
+                self.log(self._wake_message(wake.active, poll_seconds))
+            wake.wait(max(0.5, poll_seconds))
 
     def _scan_inputs(self):
         self._retry_archive_pending()

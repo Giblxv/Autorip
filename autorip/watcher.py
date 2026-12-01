@@ -1,6 +1,7 @@
 """Observacao de hot-folder com journal duravel, locks e recuperacao de arquivamento."""
 import os
 import stat
+import threading
 import time
 import traceback
 from .config import Settings
@@ -48,6 +49,86 @@ def _stable_files(paths, wait=1.0):
                 yield path, first
         except OSError:
             continue
+
+
+class FolderWake:
+    """Acorda a varredura quando o sistema avisa mudança na hot folder.
+
+    Usa watchdog (ReadDirectoryChangesW no Windows) quando disponível; sem ele,
+    ou se a pasta não puder ser observada (ex.: alguns compartilhamentos de
+    rede), wait() apenas espera o intervalo de polling, como antes.
+    """
+
+    MIN_INTERVAL = 0.25
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._observer = None
+        self._path = None
+        self._last = 0.0
+        self._shut = False
+
+    @property
+    def active(self):
+        return self._observer is not None
+
+    def watch(self, path):
+        if self._shut:
+            return False
+        path = os.path.normcase(os.path.realpath(path))
+        if path == self._path:
+            return self.active
+        self.close()
+        self._path = path
+        try:
+            from watchdog.events import FileSystemEventHandler
+            from watchdog.observers import Observer
+        except ImportError:
+            return False
+        event = self._event
+
+        class _Handler(FileSystemEventHandler):
+            def on_any_event(self, _event):
+                event.set()
+
+        observer = Observer()
+        try:
+            observer.schedule(_Handler(), path, recursive=False)
+            observer.daemon = True
+            observer.start()
+        except Exception:
+            try:
+                observer.stop()
+            except Exception:
+                pass
+            return False
+        self._observer = observer
+        return True
+
+    def wait(self, timeout):
+        """Espera até um evento ou `timeout`; retorna True se houve evento."""
+        # Rajadas de eventos (cópia em andamento) não viram varredura contínua.
+        pause = self.MIN_INTERVAL - (time.monotonic() - self._last)
+        if pause > 0:
+            time.sleep(pause)
+        fired = self._event.wait(max(0.0, timeout - max(0.0, pause)))
+        self._event.clear()
+        self._last = time.monotonic()
+        return fired
+
+    def shutdown(self):
+        """Encerra de vez: watch() deixa de recriar o observador."""
+        self._shut = True
+        self.close()
+
+    def close(self):
+        observer, self._observer, self._path = self._observer, None, None
+        if observer is not None:
+            try:
+                observer.stop()
+                observer.join(timeout=2)
+            except Exception:
+                pass
 
 
 def _claim(src, processing_folder):
@@ -287,6 +368,7 @@ def watch(s: Settings, log=print, stop=lambda: False):
     s.canonicalize_folders()
     s.validate()
     locks = []
+    wake = FolderWake()
     try:
         locks.append(ProcessLock(os.path.join(s.hot_folder, ".autorip.watch.lock")).acquire())
         locks.append(ProcessLock(os.path.join(s.output_folder, ".autorip.output.lock")).acquire())
@@ -294,12 +376,14 @@ def watch(s: Settings, log=print, stop=lambda: False):
         seen = {}
         archive_pending = {}
         log(f"Observando: {s.hot_folder}")
+        wake.watch(s.hot_folder)
         while not stop():
             try:
                 run_once(s, rip, log, seen, archive_pending)
             except Exception:
                 log(f"[ERRO] Falha ao varrer a hot-folder\n{traceback.format_exc()}")
-            time.sleep(max(0.5, s.poll_seconds))
+            wake.wait(max(0.5, s.poll_seconds))
     finally:
+        wake.close()
         for lock in reversed(locks):
             lock.release()
