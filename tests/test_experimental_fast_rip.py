@@ -28,7 +28,7 @@ def _coverage(path):
 
 
 def _rip(tmp_path, source, enabled, name, **kw):
-    settings = Settings(label_enabled=False, dpi_x=360, dpi_y=720, color_before_resample=enabled, **kw)
+    settings = Settings(label_enabled=False, dpi_x=360, dpi_y=720, experimental_fast_rip=enabled, **kw)
     return engine.Rip(settings).process(str(source), str(tmp_path / f"{name}.PRT"), width_cm=6)["output_path"]
 
 
@@ -64,7 +64,7 @@ def test_espelhamento_aplicado_ao_cmyk_e_ao_alfa(tmp_path):
 
 
 def test_desligado_por_padrao_e_ignorado_com_render_substituido(tmp_path, monkeypatch):
-    assert Settings().color_before_resample is False
+    assert Settings().experimental_fast_rip is False
     source = _art(tmp_path, "RGB")
     used = []
     monkeypatch.setattr(engine.Rip, "_cmyk_source", lambda self, im: used.append(1) or im)
@@ -78,4 +78,27 @@ def test_desligado_por_padrao_e_ignorado_com_render_substituido(tmp_path, monkey
 
 def test_validacao_exige_booleano():
     with pytest.raises(ValueError):
-        Settings(color_before_resample="sim").validate()
+        Settings(experimental_fast_rip="sim").validate()
+
+
+def test_modo_rapido_usa_tiras_altas_na_folha_larga(monkeypatch):
+    monkeypatch.setattr(engine.resources, "available_memory", lambda: 16 * 1024**3)
+    default = engine._render_plan(16441, 40000, 70)
+    fast = engine._render_plan(16441, 40000, 70, engine.FAST_GEOMETRY_BUDGET_BYTES)
+    assert default[1] < fast[1] == engine.STRIP
+
+
+def test_pouca_ram_volta_para_a_geometria_padrao(tmp_path, monkeypatch):
+    seen = []
+    original = engine._render_plan
+
+    def plan(n_dots, n_rows, halo, geometry_budget=None):
+        if geometry_budget == engine.FAST_GEOMETRY_BUDGET_BYTES:
+            seen.append("rapido")
+            raise ValueError("RAM disponível insuficiente")
+        seen.append("padrao")
+        return original(n_dots, n_rows, halo, geometry_budget)
+
+    monkeypatch.setattr(engine, "_render_plan", plan)
+    out = _rip(tmp_path, _art(tmp_path, "RGB"), True, "pouca-ram")
+    assert seen == ["rapido", "padrao"] and read_header(out)["n_rows"] > 0
