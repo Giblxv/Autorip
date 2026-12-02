@@ -13,7 +13,7 @@ from .imaging import Image
 from scipy import ndimage as ndi
 from .config import Settings
 from .prt import PrtWriter, plane_bytes_for, HEADER_SIZE
-from .paths import publish_unique_file
+from .paths import move_unique, publish_unique_file
 from . import morph
 from . import resources
 
@@ -89,6 +89,11 @@ def _render_plan(n_dots, n_rows, halo):
     workers = min(cpus if parallel else 1, memory_workers,
                   (n_rows + strip_rows - 1) // strip_rows)
     return workers, strip_rows
+def _same_volume(first, second):
+    """True quando duas pastas estão no mesmo volume (hard-link/rename possíveis)."""
+    return os.stat(first).st_dev == os.stat(second).st_dev
+
+
 def _safe_source_dpi(value, default=DEFAULT_SOURCE_DPI):
     """Retorna um DPI finito e positivo; metadado ausente ou corrompido usa o padrão."""
     try:
@@ -669,15 +674,21 @@ class Rip:
                 raise ValueError("As dimensoes de saida excedem o limite representavel pelo formato PRT.")
             labels = self._make_labels(os.path.basename(png_path), w_cm, art_rows / s.dpi_y * 2.54, n_dots, top, art_rows, bot) if s.label_enabled else []
             estimated_bytes = HEADER_SIZE + n_rows * 12 * plane_bytes_for(n_dots)
-            free_bytes = shutil.disk_usage(out_dir).free
-            if estimated_bytes + MIN_FREE_DISK_BYTES > free_bytes:
-                raise ValueError(f"Espaco insuficiente: o PRT deve ocupar aproximadamente {estimated_bytes / 1024**3:.2f} GiB, alem de 128 MiB de reserva livre.")
+            temp_dir = os.path.realpath(s.temp_folder) if getattr(s, "temp_folder", "") else out_dir
+            os.makedirs(temp_dir, exist_ok=True)
+            cross_volume = temp_dir != out_dir and not _same_volume(temp_dir, out_dir)
+            # Em outro disco, o PRT ocupa espaço na pasta temporária e depois na saída.
+            for folder, label in ((temp_dir, "na pasta temporaria"), (out_dir, "na pasta de saida"))[:2 if cross_volume else 1]:
+                free_bytes = shutil.disk_usage(folder).free
+                if estimated_bytes + MIN_FREE_DISK_BYTES > free_bytes:
+                    where = f" {label}" if cross_volume else ""
+                    raise ValueError(f"Espaco insuficiente{where}: o PRT deve ocupar aproximadamente {estimated_bytes / 1024**3:.2f} GiB, alem de 128 MiB de reserva livre.")
             fill_rows = int(np.ceil(s.white_fill_holes_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             choke_rows = int(np.ceil(s.white_choke_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             halo = 2 * fill_rows + choke_rows + 2
             workers, strip_rows = _render_plan(n_dots, n_rows, halo)
             im = self._prepare_resampling(im, n_dots, art_rows)
-            fd, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(out_path)}.", suffix=".part", dir=out_dir)
+            fd, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(out_path)}.", suffix=".part", dir=temp_dir)
             os.close(fd)
             wr = None
             try:
@@ -752,7 +763,11 @@ class Rip:
                     if wants_digest:
                         preview["output_sha256"] = wr.output_sha256
                     before_publish(tmp_path, preview)
-                out_path = publish_unique_file(tmp_path, out_path)
+                if cross_volume:
+                    # Copia para temporário oculto na saída, fsync e rename sem sobrescrita.
+                    out_path = move_unique(tmp_path, out_dir, os.path.basename(out_path))
+                else:
+                    out_path = publish_unique_file(tmp_path, out_path)
                 try:
                     os.remove(tmp_path)
                 except OSError:

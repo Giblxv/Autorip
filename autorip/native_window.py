@@ -1,0 +1,181 @@
+"""Painel do AutoRIP em janela nativa do Windows, sem aba de navegador.
+
+Usa pywebview com o WebView2 (motor do Edge, presente no Windows 10/11) para
+exibir o mesmo painel servido localmente: fila, configurações e animações.
+Fechar a janela encerra o AutoRIP como o botão "Encerrar"; o botão do painel
+também fecha a janela. Sem pywebview ou sem WebView2, run_native() devolve
+False antes de iniciar o servidor, ou abre o navegador se o WebView2 falhar
+depois que o servidor já está ativo.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+import webbrowser
+
+WINDOW_TITLE = "AutoRIP"
+BACKGROUND = "#0d071a"
+LOCALIZATION = {
+    "global.quitConfirmation": ("Encerrar o AutoRIP? A fila e o modo automático param "
+                                "até você abrir o programa de novo."),
+    "global.ok": "OK",
+    "global.quit": "Encerrar",
+    "global.cancel": "Cancelar",
+    "global.saveFile": "Salvar arquivo",
+    "windows.fileFilter.allFiles": "Todos os arquivos",
+    "windows.fileFilter.otherFiles": "Outros tipos de arquivo",
+}
+SERVER_START_TIMEOUT = 120
+
+
+def load_webview():
+    """Módulo pywebview, ou None quando indisponível neste sistema."""
+    try:
+        import webview
+    except Exception:
+        return None
+    return webview
+
+
+def _panel_url(server):
+    srv = server.HTTP_SERVER
+    return None if srv is None else f"http://127.0.0.1:{srv.server_address[1]}/"
+
+
+def _start_server(server):
+    """Inicia o servidor local numa thread; devolve (thread, falhou, erros)."""
+    failed = threading.Event()
+    errors = []
+
+    def run():
+        try:
+            if server.serve(open_browser=False) is False:
+                failed.set()
+        except Exception as exc:  # o motivo vai para o log do AutoRIP
+            errors.append(exc)
+            failed.set()
+
+    thread = threading.Thread(target=run, name="autorip-server", daemon=True)
+    thread.start()
+    return thread, failed, errors
+
+
+def _wait_for_url(server, failed, timeout=SERVER_START_TIMEOUT):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        url = _panel_url(server)
+        if url:
+            return url
+        if failed.is_set():
+            return None
+        time.sleep(0.05)
+    return None
+
+
+def _stop_server(server, thread, timeout=15):
+    server.DIRECT_CLOSING = True
+    server.shutdown_server()
+    thread.join(timeout)
+
+
+def run_native(smoke_report=None):
+    """Abre o painel em janela nativa. False: use outro modo (nada foi iniciado)."""
+    from . import server
+
+    webview = load_webview()
+    if webview is None:
+        return False
+    server.DIRECT_CLOSING = False
+    thread, failed, errors = _start_server(server)
+    url = _wait_for_url(server, failed)
+    if url is None:
+        # Outra instância, pastas inválidas etc.: a janela simples explica o motivo.
+        _stop_server(server, thread, timeout=5)
+        server.DIRECT_CLOSING = False
+        if smoke_report:
+            _write_report(smoke_report, passed=False, reason="servidor local não iniciou",
+                          errors=[repr(error) for error in errors])
+        return False
+
+    report = {"passed": False, "url_is_local": url.startswith("http://127.0.0.1:"), "stage": "servidor ativo"}
+    if smoke_report:
+        _write_report(smoke_report, **report)
+    window = webview.create_window(
+        WINDOW_TITLE, url, width=1280, height=860, min_size=(420, 560),
+        background_color=BACKGROUND, confirm_close=smoke_report is None,
+        text_select=True, zoomable=True)
+
+    def on_closed():
+        # shutdown() espera o loop HTTP; fora da thread da interface, a janela fecha na hora.
+        threading.Thread(target=_stop_server, args=(server, thread, 0), daemon=True).start()
+
+    window.events.closed += on_closed
+
+    def follow_server():
+        # Botão "Encerrar" do painel: o servidor para e a janela fecha junto.
+        while server.HTTP_SERVER is not None:
+            time.sleep(0.25)
+        try:
+            window.destroy()
+        except Exception:
+            pass
+
+    def smoke():
+        try:
+            if not window.events.loaded.wait(60):
+                report["reason"] = "painel não carregou em 60 s"
+                return
+            report["title"] = window.evaluate_js("document.title")
+            report["panel_found"] = bool(window.evaluate_js(
+                "Boolean(document.getElementById('jobs') && document.getElementById('hotFiles'))"))
+            report["passed"] = report["url_is_local"] and report["panel_found"]
+            report["stage"] = "painel carregado"
+        except Exception as exc:
+            report["reason"] = repr(exc)
+        finally:
+            window.destroy()
+
+    for key, value in (("ALLOW_DOWNLOADS", True), ("OPEN_EXTERNAL_LINKS_IN_BROWSER", True)):
+        if key in getattr(webview, "settings", {}):
+            webview.settings[key] = value
+    options = dict(localization=LOCALIZATION, private_mode=True)
+    if sys.platform == "win32":
+        options["gui"] = "edgechromium"
+    # No Windows, o ícone vem do próprio .exe: o WinForms do pywebview converte o
+    # arquivo em System.Drawing.Icon, e um PNG derruba o processo com exceção .NET.
+    icon = server.res_path("ui", "brand-mark.png")
+    if sys.platform != "win32" and os.path.isfile(icon):
+        options["icon"] = icon
+    if smoke_report:
+        report["stage"] = "abrindo janela"
+        _write_report(smoke_report, **report)
+    try:
+        webview.start(smoke if smoke_report else follow_server, **options)
+    except Exception as exc:
+        # WebView2 ausente ou quebrado: o servidor já está ativo; use o navegador.
+        report["reason"] = f"WebView2 indisponível: {exc!r}"
+        if smoke_report:
+            _stop_server(server, thread)
+            _write_report(smoke_report, **report)
+            return True
+        server.APP.log("Janela nativa indisponível; abrindo o painel no navegador.")
+        webbrowser.open(url)
+        thread.join()
+        return True
+    _stop_server(server, thread)
+    if smoke_report:
+        _write_report(smoke_report, **report)
+    return True
+
+
+def _write_report(path, **data):
+    try:
+        import webview
+        data["pywebview"] = getattr(webview, "__version__", "")
+    except Exception:
+        data["pywebview"] = None
+    with open(path, "w", encoding="utf-8") as target:
+        json.dump(data, target, ensure_ascii=False, indent=2)

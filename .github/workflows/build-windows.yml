@@ -102,6 +102,27 @@ jobs:
           python tools/smoke_frozen.py dist/AutoRIP/AutoRIP.exe $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Smoke test packaged AutoRIP native window
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $nativeRoot = Join-Path $env:RUNNER_TEMP 'autorip-native'
+          New-Item -ItemType Directory -Force -Path $nativeRoot | Out-Null
+          $settings = @{ offline_mode = $true; auto_mode = $false; auto_update = $false; label_enabled = $false
+            hot_folder = (Join-Path $nativeRoot 'entrada'); output_folder = (Join-Path $nativeRoot 'saida')
+            done_folder = (Join-Path $nativeRoot 'concluidos'); error_folder = (Join-Path $nativeRoot 'erros')
+            printed_folder = (Join-Path $nativeRoot 'impressos') }
+          [System.IO.File]::WriteAllText((Join-Path $nativeRoot 'autorip.json'), ($settings | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+          $env:AUTORIP_HOME = $nativeRoot
+          $report = Join-Path $nativeRoot 'native-smoke.json'
+          $process = Start-Process -FilePath 'dist\AutoRIP\AutoRIP.exe' -ArgumentList @('--native-smoke', ('"{0}"' -f $report)) -Wait -PassThru
+          $log = Join-Path $nativeRoot 'autorip.log'
+          if (Test-Path -LiteralPath $log) { Write-Host '--- autorip.log ---'; Get-Content -LiteralPath $log -Tail 80 }
+          if (-not (Test-Path -LiteralPath $report)) { throw "Janela nativa não gerou relatório (código $($process.ExitCode))." }
+          $data = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          $data | ConvertTo-Json -Depth 4
+          if (-not $data.passed) { throw "Painel não abriu na janela nativa (etapa: $($data.stage); código $($process.ExitCode)): $($data.reason)" }
+
       - name: Smoke test packaged PrintExp agent interface
         shell: pwsh
         timeout-minutes: 2

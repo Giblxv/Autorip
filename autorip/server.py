@@ -1356,6 +1356,8 @@ class App:
             try:
                 for key in ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder"):
                     os.makedirs(getattr(candidate, key), exist_ok=True)
+                if candidate.temp_folder:
+                    os.makedirs(candidate.temp_folder, exist_ok=True)
                 history = list(self._known_hot_folders)
                 if candidate_hot not in history:
                     history.append(candidate_hot)
@@ -2061,7 +2063,19 @@ def main():
         lf = open(os.path.join(home_dir(), "autorip.log"), "a", buffering=1)
         sys.stdout = sys.stderr = lf
     headless = "--headless" in sys.argv or "--no-browser" in sys.argv
-    if headless or "--direct" in sys.argv or (getattr(sys, "frozen", False) and "--web" not in sys.argv):
+    if "--native-smoke" in sys.argv:
+        from .native_window import run_native
+        index = sys.argv.index("--native-smoke")
+        report = sys.argv[index + 1] if index + 1 < len(sys.argv) else os.path.join(home_dir(), "native-smoke.json")
+        if not run_native(smoke_report=report):
+            raise SystemExit(1)
+        return
+    if headless or "--direct" in sys.argv:
         run_direct()
+    elif "--native" in sys.argv or (getattr(sys, "frozen", False) and "--web" not in sys.argv):
+        # Padrão do .exe: painel completo em janela nativa (WebView2), sem navegador.
+        from .native_window import run_native
+        if not run_native():
+            run_direct()
     else:
         serve(open_browser=os.environ.get("AUTORIP_NOBROWSER") != "1")
