@@ -203,6 +203,9 @@ const poll=createPoller(async obsolete=>{try{const {ok,d,stale}=await api("/api/
  const preparing=Number(d.queue_preparing)||0,preparingText=preparing?`Preparando ${preparing} arquivo${preparing===1?"":"s"}…`:"";if($("queuePreparing").textContent!==preparingText)$("queuePreparing").textContent=preparingText;
  const key=JSON.stringify(d.jobs);if(key===jobsKey){renderLog(d.log);appliedState=d;return}jobsKey=key;
  renderJobs(d.jobs);first=false;renderLog(d.log);appliedState=d;}catch(e){if(!obsolete())connection(false)}});
+function formatDpi(v){return Math.abs(v-Math.round(v))<.05?String(Math.round(v)):v.toFixed(1)}
+function formatJobSize(size){if(!size||typeof size!=="object")return"";const w=Number(size.width_cm),h=Number(size.height_cm);if(!(w>0&&h>0))return"";let text=`${w.toFixed(1)} × ${h.toFixed(1)} cm`;const x=Number(size.source_dpi_x),y=Number(size.source_dpi_y);
+ if(x>0&&y>0){const dpi=Math.abs(x-y)<.05?formatDpi(x):`${formatDpi(x)} × ${formatDpi(y)}`;text+=size.source_dpi_assumed?` · arquivo sem DPI (usado ${dpi} dpi)`:` · arquivo ${dpi} dpi`}return text}
 function renderJobs(items){
  const jobs=$("jobs"),scroll=jobs.scrollTop,selected=jobs.querySelector(".job.selected")?.dataset.jobId;
  const focused=jobs.contains(document.activeElement)?document.activeElement.closest(".job-actions button"):null;
@@ -228,6 +231,7 @@ function renderJobs(items){
   const etaEl=document.createElement("small");etaEl.className="eta";etaEl.textContent=etaText;e.appendChild(etaEl);
   const bar=document.createElement("div");bar.className="bar";bar.setAttribute("role","progressbar");bar.setAttribute("aria-label","Progresso de "+j.name);bar.setAttribute("aria-valuemin","0");bar.setAttribute("aria-valuemax","100");bar.setAttribute("aria-valuenow",String(p));const fill=document.createElement("div");fill.className="fill";fill.style.width=p+"%";fill.style.setProperty("--progress-phase",-(performance.now()%1800)+"ms");bar.appendChild(fill);
   const drop=document.createElement("div");drop.className="drop";drop.style.left=`calc(${p}% - 14px)`;drop.textContent=["💧","🎨","💧","🖨️"][p%4];bar.appendChild(drop);e.appendChild(bar);
+  const sizeText=formatJobSize(j.size);if(sizeText){const size=document.createElement("small");size.className="job-size";size.textContent=sizeText;if(j.size.source_dpi_assumed){size.classList.add("warn");size.title="O arquivo não informa DPI. Salve a arte com o DPI correto (ex.: 300) para o tamanho em cm sair certo, ou informe a largura ao enviar."}e.appendChild(size)}
   if(j.error){const error=document.createElement("small");error.style.color="var(--m)";error.textContent=String(j.error);e.appendChild(error)}
   if(["fila","processando","pausando","pausado","cancelando"].includes(j.status)){const actions=document.createElement("div");actions.className="job-actions";
    const addAction=(action,text,style)=>{const b=document.createElement("button");b.className=style;b.textContent=text;b.dataset.action=action;b.setAttribute("aria-label",({pause:"Pausar",resume:"Retomar",cancel:"Cancelar"})[action]+" "+j.name);b.onclick=()=>controlJob(j.id,action);actions.appendChild(b);if(j.id===focusedJob){if(!focusFallback)focusFallback=b;if(action===focusedAction)focusTarget=b}};

@@ -29,6 +29,7 @@ MAX_SOURCE_PROFILE_BYTES = 2 * 1024 * 1024
 SOURCE_ICC_MIN_PIXELS = 4_000_000
 SOURCE_ICC_ROWS = 256
 DEFAULT_SOURCE_DPI = 300.0
+SOURCE_DPI_ASSUMED = "autorip_source_dpi_assumed"
 def _host_cpu_count():
     reported = max(1, os.cpu_count() or 1)
     try:
@@ -409,8 +410,11 @@ class Rip:
                     try:
                         raw_dpi_x, raw_dpi_y = source_dpi[0], source_dpi[1]
                     except (IndexError, TypeError):
-                        raw_dpi_x = raw_dpi_y = DEFAULT_SOURCE_DPI
+                        raw_dpi_x = raw_dpi_y = None
                     source_dpi_x, source_dpi_y = _safe_source_dpi(raw_dpi_x), _safe_source_dpi(raw_dpi_y)
+                    dpi_assumed = ("dpi" not in source.info
+                                   or _safe_source_dpi(raw_dpi_x, None) is None
+                                   or _safe_source_dpi(raw_dpi_y, None) is None)
                     if orientation in (5, 6, 7, 8):
                         source_dpi_x, source_dpi_y = source_dpi_y, source_dpi_x
                     builtin_converter = getattr(self._source_rgba, "__func__", None) is Rip._builtin_source_rgba
@@ -418,6 +422,9 @@ class Rip:
                         im = self._source_rgb(source, in_place=True)
                     else:
                         im = self._source_rgba(source, in_place=True)
+                    if dpi_assumed:
+                        # Sinaliza ao painel que o tamanho usou o DPI padrão.
+                        im.info[SOURCE_DPI_ASSUMED] = True
                 finally:
                     if source is not opened and source is not im:
                         source.close()
@@ -791,6 +798,7 @@ class Rip:
         if getattr(loader, "__func__", None) is Rip._builtin_load_source:
             load_options["native_opaque"] = True
         im, has_alpha, source_dpi_x, source_dpi_y = loader(png_path, **load_options)
+        source_dpi_assumed = bool(getattr(im, "info", {}).get(SOURCE_DPI_ASSUMED))
         try:
             w_cm = width_cm if width_cm is not None else (im.width / source_dpi_x * 2.54)
             if not np.isfinite(w_cm) or w_cm <= 0:
@@ -900,7 +908,10 @@ class Rip:
                 wr.close()
                 result = dict(n_rows=n_rows, n_dots=n_dots, width_cm=w_cm,
                               height_cm=art_rows / s.dpi_y * 2.54, dpi_x=s.dpi_x,
-                              dpi_y=s.dpi_y, has_alpha=has_alpha)
+                              dpi_y=s.dpi_y, has_alpha=has_alpha,
+                              source_dpi_x=round(float(source_dpi_x), 2),
+                              source_dpi_y=round(float(source_dpi_y), 2),
+                              source_dpi_assumed=source_dpi_assumed)
                 if before_publish:
                     preview = dict(result)
                     if wants_digest:
