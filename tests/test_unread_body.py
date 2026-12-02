@@ -41,10 +41,19 @@ def _post(base, path, body, headers=None):
     return request(base, path, "POST", body, headers=headers)[0]
 
 
+def _last(seen, timeout=5):
+    """finish() roda depois de a resposta sair: espere o servidor registrá-lo."""
+    deadline = time.monotonic() + timeout
+    while not seen and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert seen, "o servidor não concluiu a requisição"
+    return seen[-1]
+
+
 @pytest.mark.parametrize("size", [10, 64 * 1024, 512 * 1024])
 def test_401_drena_o_corpo(panel, leftovers, size):  # noqa: F811
     assert _post(panel, "/api/layout/plan", b'{"items": [' + b" " * size + b"]}") == 401
-    assert leftovers and leftovers[-1] == 0
+    assert _last(leftovers) == 0
 
 
 def test_429_drena_o_corpo(panel, app, leftovers):  # noqa: F811
@@ -52,7 +61,7 @@ def test_429_drena_o_corpo(panel, app, leftovers):  # noqa: F811
     with app._layout_lock:
         assert _post(panel, "/api/layout/plan", b'{"items": [' + b" " * 100000 + b"]}",
                      {"X-Token": "plan-token"}) == 429
-    assert leftovers[-1] == 0
+    assert _last(leftovers) == 0
 
 
 def test_corpo_acima_do_limite_fecha_sem_drenar_tudo(panel, leftovers, monkeypatch):  # noqa: F811
