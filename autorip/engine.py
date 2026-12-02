@@ -70,7 +70,11 @@ def _source_transform_workers(image):
                       _memory_budget() // max(1, band_bytes)))
 
 
-def _render_plan(n_dots, n_rows, halo):
+GEOMETRY_BUDGET_BYTES = 512 * 1024 * 1024
+FAST_GEOMETRY_BUDGET_BYTES = 1024 * 1024 * 1024   # modo rápido: tiras altas, menos halo
+
+
+def _render_plan(n_dots, n_rows, halo, geometry_budget=None):
     cpus = _available_cpu_count()
     if RENDER_WORKERS_MAX is not None:
         cpus = min(cpus, max(1, RENDER_WORKERS_MAX))
@@ -80,7 +84,7 @@ def _render_plan(n_dots, n_rows, halo):
     # Ela depende só da largura e do halo, nunca da CPU ou da RAM: o mesmo
     # arquivo gera o mesmo PRT em qualquer computador. Tiras altas também
     # diluem o halo recalculado (antes, 24 linhas úteis para 140 de halo).
-    geometry_budget = min(MAX_STRIP_MEMORY_BYTES, 512 * 1024 * 1024)
+    geometry_budget = min(MAX_STRIP_MEMORY_BYTES, GEOMETRY_BUDGET_BYTES if geometry_budget is None else geometry_budget)
     available_rows = geometry_budget // row_bytes - 2 * halo
     if available_rows < 1:
         raise ValueError("A largura/DPI exigem mais memória do que o limite seguro de processamento por tira.")
@@ -814,8 +818,15 @@ class Rip:
             fill_rows = int(np.ceil(s.white_fill_holes_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             choke_rows = int(np.ceil(s.white_choke_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             halo = 2 * fill_rows + choke_rows + 2
-            workers, strip_rows = _render_plan(n_dots, n_rows, halo)
-            if s.color_before_resample and self._builtin_color_path():
+            fast = s.experimental_fast_rip and self._builtin_color_path()
+            plan = None
+            if fast:
+                try:
+                    plan = _render_plan(n_dots, n_rows, halo, FAST_GEOMETRY_BUDGET_BYTES)
+                except ValueError:
+                    plan = None   # pouca RAM para tiras altas: geometria padrão
+            workers, strip_rows = plan or _render_plan(n_dots, n_rows, halo)
+            if fast:
                 im = self._cmyk_source(im)
             else:
                 im = self._prepare_resampling(im, n_dots, art_rows)
