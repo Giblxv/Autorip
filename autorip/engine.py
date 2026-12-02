@@ -23,6 +23,8 @@ STRIP = 512  # reduz o pico de memoria em folhas largas
 MAX_STRIP_MEMORY_BYTES = 2 * 1024 * 1024 * 1024
 _BYTES_PER_RENDER_PIXEL = 96  # planos, alpha, CMYK float e buffers temporários
 MAX_SOURCE_TRANSFORMS = 8
+THRESHOLD_CACHE_ENTRIES = 4
+THRESHOLD_CACHE_BYTES = 96 * 1024 * 1024
 MAX_SOURCE_PROFILE_BYTES = 2 * 1024 * 1024
 SOURCE_ICC_MIN_PIXELS = 4_000_000
 SOURCE_ICC_ROWS = 256
@@ -126,6 +128,8 @@ class Rip:
         self._opaque_noise = self.noise
         self._opaque_ranks = None
         self._threshold_noise32 = None
+        self._threshold_cache = {}
+        self._threshold_lock = threading.Lock()
         self.transform = None
         self.icc_error = None
         self._source_transforms = threading.local()
@@ -524,6 +528,24 @@ class Rip:
                 self._threshold_noise32 = compact
             if compact is not False:
                 noise = compact
+            # Tiras com a mesma fase/altura/largura usam a mesma grade: reaproveite
+            # uma cópia somente leitura em vez de recriá-la a cada tira.
+            key = (phase, height, width, noise.dtype.str)
+            cache = self._threshold_cache
+            with self._threshold_lock:
+                cached = cache.get(key)
+            if cached is not None:
+                return cached
+            tiled = np.broadcast_to(noise[None, :, None, :], (ry, ny, rx, nx)).reshape(ry * ny, rx * nx)
+            grid = np.ascontiguousarray(tiled[phase:phase + height, :width])
+            grid.setflags(write=False)
+            if grid.nbytes <= THRESHOLD_CACHE_BYTES:
+                with self._threshold_lock:
+                    while cache and (len(cache) >= THRESHOLD_CACHE_ENTRIES
+                                     or sum(item.nbytes for item in cache.values()) + grid.nbytes > THRESHOLD_CACHE_BYTES):
+                        cache.pop(next(iter(cache)))
+                    cache[key] = grid
+            return grid
         tiled = np.broadcast_to(noise[None, :, None, :], (ry, ny, rx, nx)).reshape(ry * ny, rx * nx)
         return tiled[phase:phase + height, :width]
 
@@ -784,6 +806,9 @@ class Rip:
             return result
         finally:
             im.close()
+            # Grades de limiar valem por trabalho: não retenha RAM entre artes.
+            with self._threshold_lock:
+                self._threshold_cache.clear()
 
     def _render(self, im, a0, a1, top, art_rows, n_dots, labels):
         return self._render_rows(im, a0, a1, top, art_rows, n_dots, labels, a0, a1)
