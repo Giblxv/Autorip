@@ -1448,6 +1448,10 @@ class H(BaseHTTPRequestHandler):
 
     def _send(self, code, body, ctype="application/json", *, conditional=False,
               etag=None, cache="no-store"):
+        reader = self.rfile
+        if isinstance(reader, _RequestBody) and reader.remaining:
+            if not reader.drain(MAX_DRAIN_BYTES):
+                self.close_connection = True
         if not isinstance(body, (bytes, bytearray)):
             body = json.dumps(body, separators=(",", ":") if conditional else None).encode()
         if etag is not None and not (self.command == "GET" and code == 200):
@@ -1695,6 +1699,15 @@ class H(BaseHTTPRequestHandler):
         self._send(404, {"error": "nao encontrado"})
 
     def do_POST(self):
+        raw_length = self.headers.get("Content-Length", "0")
+        raw = self.rfile
+        self.rfile = _RequestBody(raw, int(raw_length) if raw_length.isdigit() else 0)
+        try:
+            return self._do_post()
+        finally:
+            self.rfile = raw
+
+    def _do_post(self):
         if not self._host_allowed():
             return self._send(403, {"error": "host local nao autorizado"})
         u = urlparse(self.path)
@@ -2013,6 +2026,39 @@ def serve(port=8765, open_browser=True, status_callback=None):
 
 
 PANEL_FILE = "panel.json"
+# Corpo não lido até este tamanho é descartado antes da resposta; acima, a
+# conexão é fechada sem ler o resto.
+MAX_DRAIN_BYTES = 1024 * 1024
+
+
+class _RequestBody:
+    """Leitor do corpo que nunca passa do Content-Length e sabe quanto falta.
+
+    Fechar um socket com dados recebidos e não lidos faz o sistema enviar RST:
+    no Windows o cliente perde a resposta (WinError 10053) em 401/429/400.
+    """
+
+    def __init__(self, raw, length):
+        self._raw = raw
+        self.remaining = length
+
+    def read(self, size=-1):
+        if self.remaining <= 0:
+            return b""
+        wanted = self.remaining if size is None or size < 0 else min(size, self.remaining)
+        data = self._raw.read(wanted)
+        self.remaining -= len(data)
+        if not data:
+            self.remaining = 0
+        return data
+
+    def drain(self, limit):
+        if self.remaining > limit:
+            return False
+        while self.remaining > 0:
+            if not self.read(min(64 * 1024, self.remaining)):
+                break
+        return True
 # Só pastas configuradas, nunca um caminho vindo do cliente.
 OPENABLE_FOLDERS = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder", "temp_folder")
 
