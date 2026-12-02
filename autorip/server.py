@@ -1356,6 +1356,8 @@ class App:
             try:
                 for key in ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder"):
                     os.makedirs(getattr(candidate, key), exist_ok=True)
+                if candidate.temp_folder:
+                    os.makedirs(candidate.temp_folder, exist_ok=True)
                 history = list(self._known_hot_folders)
                 if candidate_hot not in history:
                     history.append(candidate_hot)

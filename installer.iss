@@ -17,7 +17,7 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 WizardStyle=modern
-WizardSizePercent=120
+WizardSizePercent=130
 WizardImageFile=installer_assets\side.bmp
 WizardSmallImageFile=installer_assets\small.bmp
 WizardImageBackColor=$1A070D
@@ -54,6 +54,9 @@ brazilianportuguese.PgOut=Pasta de SAÍDA (arquivos .PRT para o PrintExp):
 brazilianportuguese.PgIcc=Perfil ICC da impressora (opcional):
 brazilianportuguese.PgPrintExp=PrintExp.exe para o agente (opcional):
 brazilianportuguese.PgBrowse=Procurar...
+brazilianportuguese.PgTemp=Pasta temporária do RIP (opcional; vazio = pasta de saída):
+brazilianportuguese.PgTempPrompt=Escolha a pasta para os arquivos temporários do RIP:
+brazilianportuguese.PgTempInvalid=A pasta temporária não pode ficar dentro da pasta de entrada (nem conter a pasta de entrada). Escolha outra pasta ou deixe em branco.
 brazilianportuguese.RunApp=Abrir o AutoRIP agora
 
 [Tasks]
@@ -85,7 +88,7 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:RunApp}"; Flags: postinstall nowa
 [Code]
 var
   FoldersPage: TInputDirWizardPage;
-  IccEdit, PrintExpEdit: TNewEdit;
+  IccEdit, PrintExpEdit, TempEdit: TNewEdit;
   MobileAppsPage: TWizardPage;
   AndroidQrImage, IosQrImage: TBitmapImage;
   AndroidQrLabel, IosQrLabel, MobileAppsNote: TNewStaticText;
@@ -122,6 +125,15 @@ begin
   FileName := IccEdit.Text;
   if GetOpenFileName('', FileName, '', 'Perfis ICC (*.icc;*.icm)|*.icc;*.icm|Todos os arquivos|*.*', 'icc') then
     IccEdit.Text := FileName;
+end;
+
+procedure BrowseTemp(Sender: TObject);
+var
+  Dir: String;
+begin
+  Dir := TempEdit.Text;
+  if BrowseForFolder(CustomMessage('PgTempPrompt'), Dir, True) then
+    TempEdit.Text := Dir;
 end;
 
 procedure BrowsePrintExp(Sender: TObject);
@@ -163,6 +175,8 @@ begin
   Button.Top := Result.Top - ((Button.Height - Result.Height) div 2);
   if Kind = 1 then
     Button.OnClick := @BrowseIcc
+  else if Kind = 3 then
+    Button.OnClick := @BrowseTemp
   else
     Button.OnClick := @BrowsePrintExp;
 end;
@@ -191,6 +205,7 @@ begin
     CustomMessage('PgIcc'), 1);
   PrintExpEdit := AddFileRow(FoldersPage, IccEdit.Top + IccEdit.Height + ScaleY(10), CustomMessage('PgPrintExp'), 2);
   PrintExpEdit.Text := FindPrintExp();
+  TempEdit := AddFileRow(FoldersPage, PrintExpEdit.Top + PrintExpEdit.Height + ScaleY(10), CustomMessage('PgTemp'), 3);
 
   ExtractTemporaryFile('mobile-android.bmp');
   ExtractTemporaryFile('mobile-ios-guide.bmp');
@@ -233,6 +248,26 @@ begin
   MobileAppsNote.Alignment := taCenter;
   MobileAppsNote.WordWrap := True;
   MobileAppsNote.Font.Color := $1A1A1A;
+end;
+
+function PathInside(const Child, Parent: String): Boolean;
+var
+  C, P: String;
+begin
+  C := Lowercase(AddBackslash(Trim(Child)));
+  P := Lowercase(AddBackslash(Trim(Parent)));
+  Result := (Length(C) >= Length(P)) and (Copy(C, 1, Length(P)) = P);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = FoldersPage.ID) and (Trim(TempEdit.Text) <> '') then
+    if PathInside(TempEdit.Text, FoldersPage.Values[0]) or PathInside(FoldersPage.Values[0], TempEdit.Text) then
+    begin
+      MsgBox(CustomMessage('PgTempInvalid'), mbError, MB_OK);
+      Result := False;
+    end;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -281,6 +316,11 @@ begin
            '  "output_folder": "' + JsonEscape(FoldersPage.Values[1]) + '"';
       if Trim(IccEdit.Text) <> '' then
         J := J + ',' + #13#10 + '  "icc_path": "' + JsonEscape(Trim(IccEdit.Text)) + '"';
+      if Trim(TempEdit.Text) <> '' then
+      begin
+        ForceDirectories(Trim(TempEdit.Text));
+        J := J + ',' + #13#10 + '  "temp_folder": "' + JsonEscape(Trim(TempEdit.Text)) + '"';
+      end;
       J := J + #13#10 + '}';
       SaveStringToFile(Cfg, J, False);
     end;

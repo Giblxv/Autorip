@@ -68,6 +68,9 @@ class Settings:
     printed_folder: str = "impressos"
     done_folder: str = "feito"
     error_folder: str = "erro"
+    # PRT em produção (.part). Vazio: a própria pasta de saída. Em outro disco
+    # (ex.: SSD rápido), o PRT pronto é copiado e publicado sem sobrescrita.
+    temp_folder: str = ""
     auto_mode: bool = True
     auto_update: bool = True
     poll_seconds: float = 2.0
@@ -81,6 +84,11 @@ class Settings:
             if base is not None and not os.path.isabs(value):
                 value = os.path.join(base, value)
             setattr(self, name, os.path.realpath(value))
+        if isinstance(self.temp_folder, str) and self.temp_folder.strip():
+            value = self.temp_folder
+            if base is not None and not os.path.isabs(value):
+                value = os.path.join(base, value)
+            self.temp_folder = os.path.realpath(value)
         return self
 
     def validate(self):
@@ -142,7 +150,7 @@ class Settings:
             "trello_key", "trello_token", "trello_base", "trello_in_list", "trello_out_list",
             "notion_token", "notion_db", "notion_base", "jira_url", "jira_email", "jira_token",
             "jira_project", "anthropic_key", "anthropic_model", "anthropic_base", "mobile_host", "hot_folder",
-            "output_folder", "printed_folder", "done_folder", "error_folder"
+            "output_folder", "printed_folder", "done_folder", "error_folder", "temp_folder"
         )
         for name in string_fields:
             value = getattr(self, name)
@@ -165,6 +173,17 @@ class Settings:
                     continue
                 if common == a or common == b:
                     raise ValueError(f"Configuracao invalida: as pastas {left} e {right} precisam ser distintas e nao sobrepostas.")
+
+        if self.temp_folder.strip():
+            # Pode ser a saída ou outro disco; nunca dentro das pastas monitoradas/arquivadas.
+            temp = os.path.normcase(os.path.realpath(self.temp_folder))
+            for name in ("hot_folder", "printed_folder", "done_folder", "error_folder"):
+                try:
+                    common = os.path.commonpath((temp, canonical[name]))
+                except ValueError:
+                    continue
+                if common in (temp, canonical[name]):
+                    raise ValueError(f"Configuracao invalida: a pasta temporaria nao pode coincidir ou se sobrepor a {name}.")
 
         def endpoint(name, value, hosts=None):
             if not value:
