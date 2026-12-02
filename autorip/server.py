@@ -1609,7 +1609,7 @@ class H(BaseHTTPRequestHandler):
             if not self._auth():
                 # Mantem o monitor do browser vivo na tela de login, sem expor
                 # filas, nomes de artes, logs ou caminhos de producao.
-                return self._send(200, dict(version=__version__, has_pass=APP.has_pass(),
+                return self._send(200, dict(version=__version__, instance=INSTANCE_ID, has_pass=APP.has_pass(),
                                             brand="AutoRIP", has_logo=False, locked=True))
             with APP.lock:
                 jobs = [dict(job) for job in APP._retained_jobs(MAX_STATE_HISTORY)]
@@ -1981,6 +1981,7 @@ def serve(port=8765, open_browser=True, status_callback=None):
         # Uma segunda abertura do .exe usa este arquivo para abrir o painel já ativo.
         # Gravado antes de publicar HTTP_SERVER: quem espera o servidor já o encontra.
         write_json_atomic(panel_file, {"port": int(srv.server_address[1]), "pid": os.getpid(),
+                                       "instance": INSTANCE_ID,
                                        "version": __version__})
     except OSError:
         panel_file = None
@@ -2026,6 +2027,9 @@ def serve(port=8765, open_browser=True, status_callback=None):
 
 
 PANEL_FILE = "panel.json"
+# Identifica esta execução: panel.json só vale se /api/state devolver o mesmo id
+# (arquivo antigo e outro AutoRIP na mesma porta, de outro usuário, são ignorados).
+INSTANCE_ID = secrets.token_hex(16)
 # Corpo não lido até este tamanho é descartado antes da resposta; acima, a
 # conexão é fechada sem ler o resto.
 MAX_DRAIN_BYTES = 1024 * 1024
@@ -2089,7 +2093,9 @@ def running_panel_url(timeout=2.0):
         from urllib.request import urlopen
         with urlopen(url + "api/state", timeout=timeout) as response:
             state = json.loads(response.read(64 * 1024))
-        if isinstance(state, dict) and isinstance(state.get("version"), str):
+        expected = info.get("instance")
+        if (isinstance(state, dict) and isinstance(state.get("version"), str)
+                and isinstance(expected, str) and state.get("instance") == expected):
             return url
     except (OSError, ValueError):
         pass
