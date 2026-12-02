@@ -761,7 +761,8 @@ class Rip:
                             pending.append((start, end, a0, future))
                         # Uma tira a mais na fila: enquanto o thread principal grava
                         # o PRT, o worker livre já começa a próxima. O pool continua
-                        # com `workers` threads, então a RAM de render não aumenta.
+                        # com `workers` threads (mesmos temporários de render); só uma
+                        # tira já pronta (planos uint8, ~1/16 da reserva) pode esperar a mais.
                         for _ in range(workers + 1):
                             submit()
                         while pending:

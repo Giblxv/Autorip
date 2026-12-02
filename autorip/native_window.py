@@ -139,8 +139,8 @@ def _start_server(server):
     return thread, failed, errors
 
 
-def _wait_for_url(server, failed, timeout=SERVER_START_TIMEOUT):
-    deadline = time.monotonic() + timeout
+def _wait_for_url(server, failed, timeout=None):
+    deadline = time.monotonic() + (SERVER_START_TIMEOUT if timeout is None else timeout)
     while time.monotonic() < deadline:
         url = _panel_url(server)
         if url:
@@ -180,8 +180,11 @@ def run_native(smoke_report=None):
     url = _wait_for_url(server, failed)
     if url is None:
         # Outra instância, pastas inválidas etc.: a janela simples explica o motivo.
-        _stop_server(server, thread, timeout=5)
-        server.DIRECT_CLOSING = False
+        # Se serve() ainda está iniciando (disco lento), DIRECT_CLOSING continua
+        # ligado até ele terminar: assim não sobra um servidor invisível com os locks.
+        _stop_server(server, thread, timeout=60)
+        if not thread.is_alive():
+            server.DIRECT_CLOSING = False
         if smoke_report:
             _write_report(smoke_report, passed=False, reason="servidor local não iniciou",
                           errors=[repr(error) for error in errors])
@@ -224,6 +227,9 @@ def run_native(smoke_report=None):
                     shown = title
                 except Exception:
                     pass
+        # O painel já confirmou o encerramento; destroy() passa por FormClosing e
+        # repetiria a pergunta (Cancelar deixaria a janela num servidor parado).
+        window.confirm_close = False
         try:
             window.destroy()
         except Exception:

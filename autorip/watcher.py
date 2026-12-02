@@ -60,6 +60,7 @@ class FolderWake:
     """
 
     MIN_INTERVAL = 0.25
+    RETRY_SECONDS = 30.0
 
     def __init__(self):
         self._event = threading.Event()
@@ -67,6 +68,8 @@ class FolderWake:
         self._path = None
         self._last = 0.0
         self._shut = False
+        self._unavailable = False
+        self._retry_at = 0.0
 
     @property
     def active(self):
@@ -76,7 +79,8 @@ class FolderWake:
         if self._shut:
             return False
         path = os.path.normcase(os.path.realpath(path))
-        if path == self._path:
+        if path == self._path and (self.active or self._unavailable
+                                   or time.monotonic() < self._retry_at):
             return self.active
         self.close()
         self._path = path
@@ -84,6 +88,7 @@ class FolderWake:
             from watchdog.events import FileSystemEventHandler
             from watchdog.observers import Observer
         except ImportError:
+            self._unavailable = True   # sem a biblioteca, polling definitivo
             return False
         event = self._event
 
@@ -101,6 +106,8 @@ class FolderWake:
                 observer.stop()
             except Exception:
                 pass
+            # Pasta de rede ainda não montada etc.: tenta de novo mais tarde.
+            self._retry_at = time.monotonic() + self.RETRY_SECONDS
             return False
         self._observer = observer
         return True

@@ -84,6 +84,8 @@ class Settings:
             if base is not None and not os.path.isabs(value):
                 value = os.path.join(base, value)
             setattr(self, name, os.path.realpath(value))
+        if isinstance(self.temp_folder, str) and not self.temp_folder.strip():
+            self.temp_folder = ""
         if isinstance(self.temp_folder, str) and self.temp_folder.strip():
             value = self.temp_folder
             if base is not None and not os.path.isabs(value):
@@ -174,7 +176,9 @@ class Settings:
                 if common == a or common == b:
                     raise ValueError(f"Configuracao invalida: as pastas {left} e {right} precisam ser distintas e nao sobrepostas.")
 
-        if self.temp_folder.strip():
+        if not self.temp_folder.strip():
+            self.temp_folder = ""   # só espaços = usar a pasta de saída
+        if self.temp_folder:
             # Pode ser a saída ou outro disco; nunca dentro das pastas monitoradas/arquivadas.
             temp = os.path.normcase(os.path.realpath(self.temp_folder))
             for name in ("hot_folder", "printed_folder", "done_folder", "error_folder"):

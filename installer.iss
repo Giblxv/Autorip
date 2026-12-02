@@ -1,6 +1,6 @@
 ; AutoRIP - instalador (Inno Setup 6). Compile com: ISCC installer.iss  (build_windows.bat ja faz isso)
 #define AppName "AutoRIP"
-#define AppVersion "0.8.58"
+#define AppVersion "0.8.59"
 #define AppExe "AutoRIP.exe"
 
 [Setup]
@@ -56,7 +56,7 @@ brazilianportuguese.PgPrintExp=PrintExp.exe para o agente (opcional):
 brazilianportuguese.PgBrowse=Procurar...
 brazilianportuguese.PgTemp=Pasta temporária do RIP (opcional; vazio = pasta de saída):
 brazilianportuguese.PgTempPrompt=Escolha a pasta para os arquivos temporários do RIP:
-brazilianportuguese.PgTempInvalid=A pasta temporária não pode ficar dentro da pasta de entrada (nem conter a pasta de entrada). Escolha outra pasta ou deixe em branco.
+brazilianportuguese.PgTempInvalid=A pasta temporária não pode ficar dentro (nem conter) as pastas de entrada, impressos, concluídos ou erros. Escolha outra pasta, por exemplo um SSD exclusivo, ou deixe em branco.
 brazilianportuguese.RunApp=Abrir o AutoRIP agora
 
 [Tasks]
@@ -259,15 +259,30 @@ begin
   Result := (Length(C) >= Length(P)) and (Copy(C, 1, Length(P)) = P);
 end;
 
+function OverlapsFolder(const Temp, Folder: String): Boolean;
+begin
+  Result := PathInside(Temp, Folder) or PathInside(Folder, Temp);
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Home: String;
 begin
   Result := True;
   if (CurPageID = FoldersPage.ID) and (Trim(TempEdit.Text) <> '') then
-    if PathInside(TempEdit.Text, FoldersPage.Values[0]) or PathInside(FoldersPage.Values[0], TempEdit.Text) then
+  begin
+    { Mesmas regras do AutoRIP: entrada, impressos, concluídos e erros (estes três
+      ficam por padrão na pasta de dados do AutoRIP). }
+    Home := ExpandConstant('{userappdata}\AutoRIP');
+    if OverlapsFolder(TempEdit.Text, FoldersPage.Values[0])
+        or OverlapsFolder(TempEdit.Text, Home + '\impressos')
+        or OverlapsFolder(TempEdit.Text, Home + '\feito')
+        or OverlapsFolder(TempEdit.Text, Home + '\erro') then
     begin
       MsgBox(CustomMessage('PgTempInvalid'), mbError, MB_OK);
       Result := False;
     end;
+  end;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
