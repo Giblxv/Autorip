@@ -70,7 +70,7 @@ class FakeHTTP:
 
 
 @pytest.fixture
-def local_server(monkeypatch):
+def local_server(monkeypatch, tmp_path):
     """Simula serve(): publica HTTP_SERVER e bloqueia até shutdown_server()."""
     http = FakeHTTP()
     calls = []
@@ -81,6 +81,7 @@ def local_server(monkeypatch):
         http.stopped.wait(10)
         server.HTTP_SERVER = None
 
+    monkeypatch.setenv("AUTORIP_HOME", str(tmp_path))  # window.json nunca na pasta real
     monkeypatch.setattr(server, "serve", serve)
     monkeypatch.setattr(server, "HTTP_SERVER", None)
     monkeypatch.setattr(server, "APP", types.SimpleNamespace(log=lambda *_: None))

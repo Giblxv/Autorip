@@ -29,6 +29,74 @@ LOCALIZATION = {
     "windows.fileFilter.otherFiles": "Outros tipos de arquivo",
 }
 SERVER_START_TIMEOUT = 120
+GEOMETRY_FILE = "window.json"
+DEFAULT_SIZE = (1280, 860)
+MIN_SIZE = (420, 560)
+
+
+def load_geometry(webview, home):
+    """Tamanho/posição salvos, desde que ainda caibam numa tela conectada."""
+    try:
+        with open(os.path.join(home, GEOMETRY_FILE), encoding="utf-8") as source:
+            data = json.load(source)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    result = {}
+    width, height = data.get("width"), data.get("height")
+    if (type(width) is int and type(height) is int
+            and MIN_SIZE[0] <= width <= 16384 and MIN_SIZE[1] <= height <= 16384):
+        result.update(width=width, height=height)
+    x, y = data.get("x"), data.get("y")
+    if type(x) is int and type(y) is int and result:
+        try:
+            screens = list(getattr(webview, "screens", None) or [])
+        except Exception:
+            screens = []
+        # Monitor removido: sem posição a janela abre centralizada, nunca fora da tela.
+        if any(x < screen.x + screen.width - 80 and x + result["width"] > screen.x + 80
+               and y < screen.y + screen.height - 80 and y + 40 > screen.y for screen in screens):
+            result.update(x=x, y=y)
+    if data.get("maximized") is True:
+        result["maximized"] = True
+    return result
+
+
+def track_geometry(window, home, initial):
+    """Acompanha a janela e grava tamanho/posição ao fechar (uma escrita só)."""
+    state = {"width": initial.get("width", DEFAULT_SIZE[0]), "height": initial.get("height", DEFAULT_SIZE[1]),
+             "x": initial.get("x"), "y": initial.get("y"), "maximized": bool(initial.get("maximized"))}
+
+    def resized(width, height):
+        if not state["maximized"]:
+            state.update(width=int(width), height=int(height))
+
+    def moved(x, y):
+        if not state["maximized"]:
+            state.update(x=int(x), y=int(y))
+
+    def maximized():
+        state["maximized"] = True
+
+    def restored():
+        state["maximized"] = False
+
+    def save():
+        from .paths import write_json_atomic
+        data = {key: value for key, value in state.items() if value is not None}
+        try:
+            write_json_atomic(os.path.join(home, GEOMETRY_FILE), data)
+        except OSError:
+            pass
+
+    events = window.events
+    for name, handler in (("resized", resized), ("moved", moved), ("maximized", maximized),
+                          ("restored", restored), ("closing", save)):
+        event = getattr(events, name, None)
+        if event is not None:
+            event += handler
+    return state
 
 
 def load_webview():
@@ -114,10 +182,16 @@ def run_native(smoke_report=None):
     report = {"passed": False, "url_is_local": url.startswith("http://127.0.0.1:"), "stage": "servidor ativo"}
     if smoke_report:
         _write_report(smoke_report, **report)
+    home = server.home_dir()
+    geometry = {} if smoke_report else load_geometry(webview, home)
     window = webview.create_window(
-        WINDOW_TITLE, url, width=1280, height=860, min_size=(420, 560),
+        WINDOW_TITLE, url, width=geometry.get("width", DEFAULT_SIZE[0]),
+        height=geometry.get("height", DEFAULT_SIZE[1]), x=geometry.get("x"), y=geometry.get("y"),
+        maximized=geometry.get("maximized", False), min_size=MIN_SIZE,
         background_color=BACKGROUND, confirm_close=smoke_report is None,
         text_select=True, zoomable=True)
+    if not smoke_report:
+        track_geometry(window, home, geometry)
 
     def on_closed():
         # shutdown() espera o loop HTTP; fora da thread da interface, a janela fecha na hora.
