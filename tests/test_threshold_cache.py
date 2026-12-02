@@ -55,3 +55,11 @@ def test_cache_e_liberado_ao_fim_do_trabalho(tmp_path):
     rip = Rip(Settings(label_enabled=False))
     rip.process(str(source), str(tmp_path / "saida.PRT"), 6)
     assert rip._threshold_cache == {}
+
+
+@pytest.mark.parametrize("width", [256 * 4, 1000])
+def test_grade_em_cache_e_dona_da_propria_memoria(width):
+    """Largura múltipla de 256 gera fatia contígua: o cache não pode guardar uma view."""
+    rip = Rip(Settings(label_enabled=False))
+    grid = rip._thresholds(300, width, 3)
+    assert grid.base is None and grid.flags.c_contiguous and not grid.flags.writeable

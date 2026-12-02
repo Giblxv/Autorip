@@ -537,7 +537,9 @@ class Rip:
             if cached is not None:
                 return cached
             tiled = np.broadcast_to(noise[None, :, None, :], (ry, ny, rx, nx)).reshape(ry * ny, rx * nx)
-            grid = np.ascontiguousarray(tiled[phase:phase + height, :width])
+            # Cópia própria: uma view contígua manteria vivo o buffer de ry·256 linhas
+            # e o limite do cache contaria menos memória do que a retida.
+            grid = tiled[phase:phase + height, :width].copy()
             grid.setflags(write=False)
             if grid.nbytes <= THRESHOLD_CACHE_BYTES:
                 with self._threshold_lock:
