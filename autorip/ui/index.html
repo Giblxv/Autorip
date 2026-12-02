@@ -196,13 +196,16 @@ const poll=createPoller(async obsolete=>{try{const {ok,d,stale}=await api("/api/
  if(d.locked){lockPanel();return}
  window.setAiProviders?.(d.ai_providers||[]);
  {const o=$("off");o.style.display=d.offline?"":"none";o.textContent="📴 OFFLINE"+(d.pending>0?" · "+d.pending+" aviso(s) na fila":d.pending<0?" · aviso local indisponível":"")}$("ver").textContent="v"+d.version;
- $("pin").textContent=d.hot_folder;$("pout").textContent=d.output_folder;$("picc").textContent=d.icc;showOpenFolders(true);
+ $("pin").textContent=d.hot_folder+(d.hot_folder_drive?" ☁ Google Drive":"");$("pout").textContent=d.output_folder;$("picc").textContent=d.icc;showOpenFolders(true);
  $("sw").setAttribute("aria-checked",String(Boolean(d.auto)));$("sw").classList.toggle("on",d.auto);$("autoTxt").textContent=d.auto?"LIGADO — vigiando a pasta":"Desligado";
  $("ripCount").textContent=d.queue_limit?`${d.queue_used} / ${d.queue_limit}`:String(d.jobs.filter(j=>["fila","processando","pausando","pausado","cancelando"].includes(j.status)).length);
  document.body.classList.toggle("ripping",d.jobs.some(j=>j.status==="processando"));
  const preparing=Number(d.queue_preparing)||0,preparingText=preparing?`Preparando ${preparing} arquivo${preparing===1?"":"s"}…`:"";if($("queuePreparing").textContent!==preparingText)$("queuePreparing").textContent=preparingText;
  const key=JSON.stringify(d.jobs);if(key===jobsKey){renderLog(d.log);appliedState=d;return}jobsKey=key;
  renderJobs(d.jobs);first=false;renderLog(d.log);appliedState=d;}catch(e){if(!obsolete())connection(false)}});
+function formatDpi(v){return Math.abs(v-Math.round(v))<.05?String(Math.round(v)):v.toFixed(1)}
+function formatJobSize(size){if(!size||typeof size!=="object")return"";const w=Number(size.width_cm),h=Number(size.height_cm);if(!(w>0&&h>0))return"";let text=`${w.toFixed(1)} × ${h.toFixed(1)} cm`;const x=Number(size.source_dpi_x),y=Number(size.source_dpi_y);
+ if(x>0&&y>0){const dpi=Math.abs(x-y)<.05?formatDpi(x):`${formatDpi(x)} × ${formatDpi(y)}`;text+=size.source_dpi_assumed?` · arquivo sem DPI (usado ${dpi} dpi)`:` · arquivo ${dpi} dpi`}return text}
 function renderJobs(items){
  const jobs=$("jobs"),scroll=jobs.scrollTop,selected=jobs.querySelector(".job.selected")?.dataset.jobId;
  const focused=jobs.contains(document.activeElement)?document.activeElement.closest(".job-actions button"):null;
@@ -228,6 +231,7 @@ function renderJobs(items){
   const etaEl=document.createElement("small");etaEl.className="eta";etaEl.textContent=etaText;e.appendChild(etaEl);
   const bar=document.createElement("div");bar.className="bar";bar.setAttribute("role","progressbar");bar.setAttribute("aria-label","Progresso de "+j.name);bar.setAttribute("aria-valuemin","0");bar.setAttribute("aria-valuemax","100");bar.setAttribute("aria-valuenow",String(p));const fill=document.createElement("div");fill.className="fill";fill.style.width=p+"%";fill.style.setProperty("--progress-phase",-(performance.now()%1800)+"ms");bar.appendChild(fill);
   const drop=document.createElement("div");drop.className="drop";drop.style.left=`calc(${p}% - 14px)`;drop.textContent=["💧","🎨","💧","🖨️"][p%4];bar.appendChild(drop);e.appendChild(bar);
+  const sizeText=formatJobSize(j.size);if(sizeText){const size=document.createElement("small");size.className="job-size";size.textContent=sizeText;if(j.size.source_dpi_assumed){size.classList.add("warn");size.title="O arquivo não informa DPI. Salve a arte com o DPI correto (ex.: 300) para o tamanho em cm sair certo, ou informe a largura ao enviar."}e.appendChild(size)}
   if(j.error){const error=document.createElement("small");error.style.color="var(--m)";error.textContent=String(j.error);e.appendChild(error)}
   if(["fila","processando","pausando","pausado","cancelando"].includes(j.status)){const actions=document.createElement("div");actions.className="job-actions";
    const addAction=(action,text,style)=>{const b=document.createElement("button");b.className=style;b.textContent=text;b.dataset.action=action;b.setAttribute("aria-label",({pause:"Pausar",resume:"Retomar",cancel:"Cancelar"})[action]+" "+j.name);b.onclick=()=>controlJob(j.id,action);actions.appendChild(b);if(j.id===focusedJob){if(!focusFallback)focusFallback=b;if(action===focusedAction)focusTarget=b}};
@@ -322,8 +326,13 @@ async function showCfg(){const request=++cfgRequest,r=await api("/api/settings")
   const [k,lab,t,full]=f,label=document.createElement("label"),input=document.createElement("input");if(full)label.classList.add("full");input.id="f_"+k;
   if(t==="b"){input.type="checkbox";input.checked=Boolean(d[k]);label.append(input,document.createTextNode(" "+lab))}
   else{input.type=t==="n"?"number":t==="p"?"password":"text";if(t==="n")input.step="any";input.value=String(d[k]??"");label.append(document.createTextNode(lab),input);if(t==="p")input.placeholder=d._secret_configured?.[k]?"Configurada; deixe vazio para manter":"Ainda não configurada"}
-  g.appendChild(label)});
+  g.appendChild(label);if(k==="hot_folder")renderDriveHotFolders(g,d._google_drive,input)});
  const heading=document.createElement("h3");heading.textContent="Limite de tinta (%)";g.appendChild(heading);["K","C","M","Y"].forEach(c=>{const label=document.createElement("label"),input=document.createElement("input");label.appendChild(document.createTextNode(c));input.type="number";input.id="ink_"+c;input.value=String(d.ink_limit[c]);label.appendChild(input);g.appendChild(label)})}
+function renderDriveHotFolders(g,items,input){const box=document.createElement("div");box.className="full drive-hot";
+ if(!Array.isArray(items)||!items.length){const hint=document.createElement("small");hint.textContent="☁ Google Drive: instale o \"Google Drive para computador\" e faça login para usar uma pasta do seu Drive como entrada.";box.append(hint);g.appendChild(box);return}
+ for(const item of items){if(!item||typeof item.hot_folder!=="string")continue;const button=document.createElement("button");button.type="button";button.className="sm c";button.textContent="☁ Usar Google Drive ("+item.root+")";button.title=item.hot_folder;
+  button.onclick=()=>{input.value=item.hot_folder;input.dispatchEvent(new Event("input"));$("cmsg").textContent="Pasta do Google Drive preenchida. Clique em Salvar; a pasta é criada automaticamente."};box.append(button)}
+ const hint=document.createElement("small");hint.textContent=" Arquivos enviados para Meu Drive › AutoRIP › Entrada (pelo celular, outro PC ou navegador) entram no RIP quando terminam de sincronizar.";box.append(hint);g.appendChild(box)}
 async function upImg(kind,el){const f=el.files[0];if(!f)return;const r=await api("/api/"+kind,{method:"POST",body:f});if(r.stale)return;$("cmsg").textContent=r.ok?"Imagem enviada! 🎉":(r.d.error||"erro");poll()}
 async function saveCfg(){if(!token){openCfg();return}const o={};for(const f of SCHEMA){if(f[0]==="h"||f[0][0]==="@")continue;const [k,,t]=f,e=$("f_"+k);
   if(t==="b")o[k]=e.checked;else if(t==="n"){const v=Number(e.value);if(!e.value.trim()||!Number.isFinite(v)){$("cmsg").textContent=`Valor inválido: ${k}`;return}o[k]=v}

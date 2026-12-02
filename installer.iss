@@ -1,6 +1,6 @@
 ; AutoRIP - instalador (Inno Setup 6). Compile com: ISCC installer.iss  (build_windows.bat ja faz isso)
 #define AppName "AutoRIP"
-#define AppVersion "0.8.61"
+#define AppVersion "0.8.62"
 #define AppExe "AutoRIP.exe"
 
 [Setup]
@@ -92,6 +92,10 @@ var
   MobileAppsPage: TWizardPage;
   AndroidQrImage, IosQrImage: TBitmapImage;
   AndroidQrLabel, IosQrLabel, MobileAppsNote: TNewStaticText;
+  GoogleDriveRoot: String;
+
+function GetDriveType(lpRootPathName: String): Cardinal;
+  external 'GetDriveTypeW@kernel32.dll stdcall';
 
 function IsUpgrade: Boolean;
 begin
@@ -116,6 +120,44 @@ begin
       Result := Candidates[I];
       Exit;
     end;
+end;
+
+{ Pasta "Meu Drive" do app Google Drive para computador; vazio se não houver.
+  Só olha unidades locais/removíveis: unidade de rede desconectada pode travar. }
+function FindGoogleDrive: String;
+var
+  Letter: Integer;
+  Root: String;
+  Names: array of String;
+  I: Integer;
+begin
+  Result := '';
+  SetArrayLength(Names, 3);
+  Names[0] := 'Meu Drive';
+  Names[1] := 'My Drive';
+  Names[2] := 'Mi unidad';
+  for Letter := Ord('C') to Ord('Z') do
+  begin
+    Root := Chr(Letter) + ':\';
+    if (GetDriveType(Root) = 2) or (GetDriveType(Root) = 3) then
+      for I := 0 to GetArrayLength(Names) - 1 do
+        if DirExists(Root + Names[I]) then
+        begin
+          Result := Root + Names[I];
+          Exit;
+        end;
+  end;
+  for I := 0 to GetArrayLength(Names) - 1 do
+    if DirExists(ExpandConstant('{%USERPROFILE}\') + Names[I]) then
+    begin
+      Result := ExpandConstant('{%USERPROFILE}\') + Names[I];
+      Exit;
+    end;
+end;
+
+procedure UseGoogleDrive(Sender: TObject);
+begin
+  FoldersPage.Values[0] := GoogleDriveRoot + '\AutoRIP\Entrada';
 end;
 
 procedure BrowseIcc(Sender: TObject);
@@ -182,6 +224,8 @@ begin
 end;
 
 procedure InitializeWizard;
+var
+  DriveButton: TNewButton;
 begin
   { cores e fonte no estilo do programa }
   WizardForm.Color := $E1F8FF;
@@ -206,6 +250,19 @@ begin
   PrintExpEdit := AddFileRow(FoldersPage, IccEdit.Top + IccEdit.Height + ScaleY(10), CustomMessage('PgPrintExp'), 2);
   PrintExpEdit.Text := FindPrintExp();
   TempEdit := AddFileRow(FoldersPage, PrintExpEdit.Top + PrintExpEdit.Height + ScaleY(10), CustomMessage('PgTemp'), 3);
+
+  GoogleDriveRoot := FindGoogleDrive();
+  if GoogleDriveRoot <> '' then
+  begin
+    DriveButton := TNewButton.Create(FoldersPage);
+    DriveButton.Parent := FoldersPage.Surface;
+    DriveButton.Caption := 'Usar o Google Drive como entrada (' + GoogleDriveRoot + '\AutoRIP\Entrada)';
+    DriveButton.Left := 0;
+    DriveButton.Top := TempEdit.Top + TempEdit.Height + ScaleY(10);
+    DriveButton.Width := FoldersPage.SurfaceWidth;
+    DriveButton.Height := FoldersPage.Buttons[0].Height;
+    DriveButton.OnClick := @UseGoogleDrive;
+  end;
 
   ExtractTemporaryFile('mobile-android.bmp');
   ExtractTemporaryFile('mobile-ios-guide.bmp');

@@ -13,6 +13,7 @@ from .config import Settings
 from .engine import Rip
 from .prt import read_header
 from .prints import PrintCatalog
+from . import cloud_drive
 from .watcher import EXTS, FolderWake, _signature, _stable_files
 from .paths import (ProcessLock, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
@@ -60,6 +61,33 @@ class JobCancelled(Exception):
 def _source_key(path):
     """Identidade de fila comum ao caminho original, aliases e casing Windows."""
     return os.path.normcase(os.path.realpath(path))
+
+
+def _format_dpi(value):
+    return f"{value:.0f}" if abs(value - round(value)) < 0.05 else f"{value:.1f}"
+
+
+def source_dpi_note(info):
+    """Trecho de log com o DPI lido do arquivo de origem."""
+    x, y = info.get("source_dpi_x"), info.get("source_dpi_y")
+    if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+        return ""
+    dpi = _format_dpi(x) if abs(x - y) < 0.05 else f"{_format_dpi(x)} x {_format_dpi(y)}"
+    if info.get("source_dpi_assumed"):
+        return f"  (arquivo sem DPI; usado {dpi} dpi)"
+    return f"  (arquivo {dpi} dpi)"
+
+
+def job_size_summary(info):
+    """Tamanho final e DPI do arquivo, exibidos no card do trabalho."""
+    summary = {"width_cm": round(float(info["width_cm"]), 2),
+               "height_cm": round(float(info["height_cm"]), 2)}
+    for key in ("source_dpi_x", "source_dpi_y"):
+        if isinstance(info.get(key), (int, float)):
+            summary[key] = info[key]
+    if "source_dpi_x" in summary:
+        summary["source_dpi_assumed"] = bool(info.get("source_dpi_assumed"))
+    return summary
 
 
 def _parse_width_cm(value):
@@ -915,7 +943,8 @@ class App:
                         return
                     marker["output_sha256"] = preview.get("output_sha256") or file_sha256(temporary_path)
                     marker["info"] = {key: preview[key] for key in
-                                       ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")}
+                                       ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha",
+                                        "source_dpi_x", "source_dpi_y", "source_dpi_assumed") if key in preview}
                     write_archive_marker(path, marker)
                 before_publish.requires_output_sha256 = move
                 def control_check(control=control):
@@ -976,9 +1005,10 @@ class App:
                                 prepared=source_preview.take())
             with self.lock:
                 job["thumb"] = thumb
-                job.update(status="pronto", progress=1.0, out=out)
+                job.update(status="pronto", progress=1.0, out=out, size=job_size_summary(info))
                 job.pop("eta", None)
-            self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm")
+            self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
+                     f"{source_dpi_note(info)}")
             services = integrations.enabled_services(settings)
             outbox_handled = not services
             try:
@@ -1092,7 +1122,8 @@ class App:
             candidates = (os.path.join(settings.hot_folder, n)
                           for n in sorted(os.listdir(settings.hot_folder))
                           if n.lower().endswith(EXTS))
-            for src, _ in _stable_files(candidates, wait=0.5):
+            # Pastas sincronizadas (Google Drive) recebem arquivos em etapas.
+            for src, _ in _stable_files(candidates, wait=cloud_drive.stable_wait(settings.hot_folder)):
                 try:
                     self._enqueue_hot_source(src, current_processing)
                 except QueueFullError:
@@ -1162,7 +1193,8 @@ class App:
                 im.close()
 
     def _write_output_metadata(self, prt_path, info):
-        fields = ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_dots", "n_rows", "has_alpha")
+        fields = ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_dots", "n_rows", "has_alpha",
+                  "source_dpi_x", "source_dpi_y", "source_dpi_assumed")
         metadata = {key: info[key] for key in fields if key in info}
         destination = prt_path + ".meta.json"
         directory = os.path.dirname(prt_path)
@@ -1532,6 +1564,7 @@ class H(BaseHTTPRequestHandler):
             result[key] = ""
         result["ai_accounts"] = ai_accounts.public(result["ai_accounts"])
         result["_ai_catalog"] = ai_accounts.catalog()
+        result["_google_drive"] = cloud_drive.suggestions()
         return result
 
     def _mobile_manager(self):
@@ -1638,6 +1671,7 @@ class H(BaseHTTPRequestHandler):
                 pending = -1
             return self._send(200, dict(version=__version__, auto=auto, has_pass=APP.has_pass(),
                                         jobs=jobs, log=logs, hot_folder=hot_folder, output_folder=output_folder,
+                                        hot_folder_drive=cloud_drive.is_drive_path(hot_folder),
                                         icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
                                         queue_used=queue_used, queue_limit=MAX_PENDING_JOBS,
                                         queue_preparing=queue_preparing,
