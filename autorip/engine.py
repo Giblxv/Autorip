@@ -540,8 +540,15 @@ class Rip:
         Conferido: branco 50% -> 16,7% de gotas grandes (real: 16,5%); 100% -> tudo nivel 3."""
         r = self.s.small_drop_ratio
         t = self._thresholds(*v.shape, y0) if thresholds is None else thresholds
-        small = (v / r) > t
-        large = ((v - r) / (1.0 - r)) > t
+        # Os canais CMYK chegam intercalados (passo 4); contíguos, as operações
+        # abaixo leem a memória em sequência. Mesmas operações float, mesmos bits.
+        v = np.ascontiguousarray(v)
+        scaled = np.divide(v, r)
+        small = np.greater(scaled, t)
+        np.subtract(v, r, out=scaled)
+        np.divide(scaled, 1.0 - r, out=scaled)
+        large = np.greater(scaled, t)
+        del scaled
         return self._drop_levels(small, large)
 
     _builtin_halftone = _halftone
@@ -561,14 +568,30 @@ class Rip:
         return levels
 
     def _white_levels(self, alpha: np.ndarray, y0: int = 0, thresholds=None) -> np.ndarray:
+        return self._white_levels_rows(alpha, y0, thresholds, 0, alpha.shape[0])
+
+    def _white_levels_rows(self, alpha, y0, thresholds, k0, k1):
+        """Morfologia em todas as linhas; meio-tom só nas linhas [k0, k1).
+
+        As linhas fora de [k0, k1) são halo: servem à morfologia e voltam zeradas.
+        """
         s = self.s
-        a = alpha
-        if s.white_density == 0 or not a.any():
-            return np.zeros(a.shape, dtype=np.uint8)
+        if s.white_density == 0 or not alpha.any():
+            return np.zeros(alpha.shape, dtype=np.uint8)
         # fecha furos de meio-tom / areas claras: cobertura = alpha >= limiar
-        original_mask = a >= s.white_alpha_threshold
+        original_mask = alpha >= s.white_alpha_threshold
         mask = morph.close_holes(original_mask, s.white_fill_holes_mm, s.dpi_x, s.dpi_y)
         mask = morph.erode(mask, s.white_choke_mm, s.dpi_x, s.dpi_y)
+        if (k0, k1) != (0, alpha.shape[0]):
+            levels = np.zeros(alpha.shape, dtype=np.uint8)
+            core = self._white_core_levels(alpha[k0:k1], original_mask[k0:k1], mask[k0:k1], y0 + k0,
+                                           None if thresholds is None else thresholds[k0:k1])
+            levels[k0:k1] = core
+            return levels
+        return self._white_core_levels(alpha, original_mask, mask, y0, thresholds)
+
+    def _white_core_levels(self, a, original_mask, mask, y0, thresholds):
+        s = self.s
         # niveis: borda (alpha parcial) = 1, miolo = 3
         # densidade 100% = tudo gota grande (3); abaixo disso: gotas pequenas + grandes esparsas
         if a.dtype == np.bool_ and s.white_alpha_threshold > 0:
@@ -578,10 +601,20 @@ class Rip:
                     and getattr(self._thresholds, "__func__", None) is Rip._builtin_thresholds):
                 return self._binary_white_levels(mask, y0)
             dens = np.where(mask, np.float32(s.white_density), np.float32(0))
-        else:
-            dens = np.where(a >= 0.9, s.white_density, 0.5 * (a / 0.9) * s.white_density).astype(np.float32)
+        elif a.dtype == np.float32:
+            # Mesma aritmética float32 de np.where(a >= 0.9, d, 0.5 * (a / 0.9) * d),
+            # feita no lugar: um buffer em vez de seis temporários do tamanho da tira.
+            density = np.float32(s.white_density)
+            dens = np.divide(a, 0.9)
+            np.multiply(0.5, dens, out=dens)
+            np.multiply(dens, s.white_density, out=dens)
+            np.copyto(dens, density, where=a >= 0.9)
             # Pixels transparentes adicionados pelo fechamento sao furos preenchidos:
             # sem esta atribuicao, a mascara fechava, mas a densidade continuava zero.
+            np.copyto(dens, density, where=mask & ~original_mask)
+            np.copyto(dens, np.float32(0), where=~mask)
+        else:
+            dens = np.where(a >= 0.9, s.white_density, 0.5 * (a / 0.9) * s.white_density).astype(np.float32)
             dens[mask & ~original_mask] = s.white_density
             dens = np.where(mask, dens, 0.0)
         return self._halftone(dens, y0, thresholds)
@@ -651,6 +684,12 @@ class Rip:
                 wants_digest = getattr(before_publish, "requires_output_sha256", False) is True
                 writer_options = {"hash_output": True} if wants_digest else {}
                 wr = PrtWriter(tmp_path, s.dpi_x, s.dpi_y, n_rows, n_dots, **writer_options)
+                if getattr(self._render, "__func__", None) is Rip._builtin_render:
+                    render = self._render_rows
+                else:
+                    # _render substituído (testes/extensões): mantém a chamada original.
+                    custom = self._render
+                    render = lambda im_, b0, b1, t, rows, dots, labs, _c0, _c1: custom(im_, b0, b1, t, rows, dots, labs)
                 if workers == 1:
                     y = 0
                     while y < n_rows:
@@ -658,7 +697,7 @@ class Rip:
                             control()
                         y1 = min(n_rows, y + strip_rows)
                         a0, a1 = max(0, y - halo), min(n_rows, y1 + halo)       # com halo para morfologia
-                        planes_full = self._render(im, a0, a1, top, art_rows, n_dots, labels)
+                        planes_full = render(im, a0, a1, top, art_rows, n_dots, labels, y, y1)
                         o = y - a0
                         blk = [p[o:o + (y1 - y)] for p in planes_full]
                         wr.write_block(blk)
@@ -683,9 +722,12 @@ class Rip:
                                 return
                             end = min(n_rows, start + strip_rows)
                             a0, a1 = max(0, start - halo), min(n_rows, end + halo)
-                            future = pool.submit(self._render, im, a0, a1, top, art_rows, n_dots, labels)
+                            future = pool.submit(render, im, a0, a1, top, art_rows, n_dots, labels, start, end)
                             pending.append((start, end, a0, future))
-                        for _ in range(workers):
+                        # Uma tira a mais na fila: enquanto o thread principal grava
+                        # o PRT, o worker livre já começa a próxima. O pool continua
+                        # com `workers` threads, então a RAM de render não aumenta.
+                        for _ in range(workers + 1):
                             submit()
                         while pending:
                             if control:
@@ -729,6 +771,17 @@ class Rip:
             im.close()
 
     def _render(self, im, a0, a1, top, art_rows, n_dots, labels):
+        return self._render_rows(im, a0, a1, top, art_rows, n_dots, labels, a0, a1)
+
+    _builtin_render = _render
+
+    def _render_rows(self, im, a0, a1, top, art_rows, n_dots, labels, c0, c1):
+        """Renderiza [a0, a1); a cor só é calculada nas linhas [c0, c1) usadas.
+
+        O halo (fora de [c0, c1)) serve apenas à morfologia do branco. A
+        reamostragem continua cobrindo [a0, a1): a janela do Lanczos define os
+        bytes. Fora do núcleo, os planos de cor ficam zerados e são descartados.
+        """
         s = self.s
         h = a1 - a0
         zero = np.zeros((h, n_dots), np.uint8)
@@ -744,8 +797,14 @@ class Rip:
             arr = None if opaque else self._strip_alpha(strip)
             if opaque or arr.any():
                 alpha = None if opaque else arr.astype(np.float32) / 255.0
-                rgb = strip if opaque else self._strip_rgb(strip)
-                lookup = (opaque and (r1 - r0) * n_dots >= 512 * 1024
+                # Linhas de cor efetivamente gravadas: a interseção com o núcleo.
+                k0, k1 = max(r0, c0), min(r1, c1)
+                if k1 <= k0:
+                    k0 = k1 = r0
+                color_strip = strip if (k0, k1) == (r0, r1) else strip.crop((0, k0 - r0, strip.width, k1 - r0))
+                rgb = color_strip if opaque else self._strip_rgb(color_strip)
+                color_alpha = alpha if alpha is None or (k0, k1) == (r0, r1) else alpha[k0 - r0:k1 - r0]
+                lookup = (opaque and (k1 - k0) * n_dots >= 512 * 1024
                           and type(s.small_drop_ratio) is float and .05 <= s.small_drop_ratio <= .95
                           and self.noise is getattr(self, "_opaque_noise", None) and not self.noise.flags.writeable
                           and getattr(self._to_cmyk, "__func__", None) is Rip._builtin_to_cmyk
@@ -753,17 +812,19 @@ class Rip:
                           and getattr(self._thresholds, "__func__", None) is Rip._builtin_thresholds)
                 ranks = self._threshold_ranks(h, n_dots, a0) if lookup else None
                 lookup = ranks is not None
-                cmyk = None if lookup else self._to_cmyk(rgb)
-                if not opaque:
-                    cmyk *= alpha[..., None]  # tinta somente onde há arte, sem duplicar CMYK
-                o = r0 - a0
+                cmyk = None if lookup or k1 == k0 else self._to_cmyk(rgb)
+                if not opaque and cmyk is not None:
+                    cmyk *= color_alpha[..., None]  # tinta somente onde há arte, sem duplicar CMYK
+                o = k0 - a0
                 thresholds = ranks if lookup else self._thresholds(h, n_dots, a0)
-                color_thresholds = thresholds[o:o + (r1 - r0)]
+                color_thresholds = thresholds[o:o + (k1 - k0)]
                 color_levels = self._opaque_color_levels(rgb, color_thresholds) if lookup else None
                 idx = {"C": 0, "M": 1, "Y": 2, "K": 3}            # ordem do array CMYK do Pillow
                 for pl, name in enumerate(s.channel_order):          # plano -> tinta
+                    if k1 == k0:
+                        break
                     levels = (color_levels[idx[name]] if color_levels is not None
-                              else self._halftone(cmyk[..., idx[name]], r0, color_thresholds))
+                              else self._halftone(cmyk[..., idx[name]], k0, color_thresholds))
                     if o == 0 and levels.shape[0] == h:
                         planes[pl] = levels
                     else:
@@ -771,13 +832,17 @@ class Rip:
                         planes[pl][o:o + levels.shape[0]] = levels
                 # EDT usa buffers grandes: libere a cor e sua tela antes da morfologia.
                 del ranks, color_levels, color_thresholds, thresholds, cmyk, rgb, arr, strip
+                del color_strip, color_alpha
                 if s.white_enabled:
                     binary_alpha = (opaque and s.white_alpha_threshold > 0
                                     and getattr(self._white_levels, "__func__", None) is Rip._builtin_white_levels)
                     full_alpha = np.zeros((h, n_dots), np.bool_ if binary_alpha else np.float32)
-                    full_alpha[o:o + (r1 - r0)] = 1.0 if opaque else alpha
+                    full_alpha[r0 - a0:r1 - a0] = 1.0 if opaque else alpha
                     del alpha
-                    lvl = self._white_levels(full_alpha, a0)
+                    if getattr(self._white_levels, "__func__", None) is Rip._builtin_white_levels:
+                        lvl = self._white_levels_rows(full_alpha, a0, None, max(0, c0 - a0), max(0, min(h, c1 - a0)))
+                    else:
+                        lvl = self._white_levels(full_alpha, a0)
                     for pidx in s.white_planes:
                         planes[pidx] = lvl
         for (ly, lx, lab) in labels:                 # etiqueta em K (plano 0)
