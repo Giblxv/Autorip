@@ -67,19 +67,27 @@ def track_geometry(window, home, initial):
     """Acompanha a janela e grava tamanho/posição ao fechar (uma escrita só)."""
     state = {"width": initial.get("width", DEFAULT_SIZE[0]), "height": initial.get("height", DEFAULT_SIZE[1]),
              "x": initial.get("x"), "y": initial.get("y"), "maximized": bool(initial.get("maximized"))}
+    # Minimizada, o WinForms ainda emite resized/moved com a janela na barra de
+    # tarefas (posição -32000): esses valores não são a geometria normal.
+    minimized = {"value": False}
 
     def resized(width, height):
-        if not state["maximized"]:
+        if not state["maximized"] and not minimized["value"]:
             state.update(width=int(width), height=int(height))
 
     def moved(x, y):
-        if not state["maximized"]:
+        if not state["maximized"] and not minimized["value"]:
             state.update(x=int(x), y=int(y))
 
     def maximized():
+        minimized["value"] = False
         state["maximized"] = True
 
+    def became_minimized():
+        minimized["value"] = True
+
     def restored():
+        minimized["value"] = False
         state["maximized"] = False
 
     def save():
@@ -92,7 +100,7 @@ def track_geometry(window, home, initial):
 
     events = window.events
     for name, handler in (("resized", resized), ("moved", moved), ("maximized", maximized),
-                          ("restored", restored), ("closing", save)):
+                          ("minimized", became_minimized), ("restored", restored), ("closing", save)):
         event = getattr(events, name, None)
         if event is not None:
             event += handler

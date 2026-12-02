@@ -65,3 +65,27 @@ def test_run_native_abre_com_geometria_salva(monkeypatch, local_server, tmp_path
     options = webview.windows[0].options
     assert (options["width"], options["height"], options["x"], options["y"]) == (1500, 900, 10, 20)
     assert options["maximized"] is False
+
+
+def test_minimizada_nao_sobrescreve_tamanho_nem_posicao(tmp_path):
+    """WinForms: minimizar dispara 'minimized' e depois 'resized'/'moved' com a janela na barra."""
+    events = types.SimpleNamespace(**{name: FakeEvent() for name in
+                                      ("resized", "moved", "maximized", "minimized", "restored", "closing")})
+    window = types.SimpleNamespace(events=events)
+    native_window.track_geometry(window, tmp_path, {"width": 1400, "height": 950, "x": 100, "y": 60})
+    for handler in events.minimized.handlers:
+        handler()
+    for handler in events.resized.handlers:
+        handler(160, 28)
+    for handler in events.moved.handlers:
+        handler(-32000, -32000)
+    events.closing.fire()   # fechada pela barra de tarefas, ainda minimizada
+    saved = json.loads((tmp_path / native_window.GEOMETRY_FILE).read_text(encoding="utf-8"))
+    assert saved == dict(width=1400, height=950, x=100, y=60, maximized=False)
+    for handler in events.restored.handlers:   # restaurada: volta a acompanhar
+        handler()
+    for handler in events.resized.handlers:
+        handler(1500, 1000)
+    events.closing.fire()
+    saved = json.loads((tmp_path / native_window.GEOMETRY_FILE).read_text(encoding="utf-8"))
+    assert (saved["width"], saved["height"]) == (1500, 1000)
