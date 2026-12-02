@@ -71,13 +71,26 @@ def test_main_direct_inicia_worker_nativo(monkeypatch):
     assert called == [True]
 
 
-def test_main_exe_por_padrao_e_nativo(monkeypatch):
+def test_main_exe_por_padrao_abre_janela_nativa(monkeypatch):
+    from autorip import native_window
     called = []
-    monkeypatch.setattr(server_module, "run_direct", lambda: called.append(True))
+    monkeypatch.setattr(native_window, "run_native", lambda **_: called.append("nativa") or True)
+    monkeypatch.setattr(server_module, "run_direct", lambda: called.append("direto"))
     monkeypatch.setattr(sys, "argv", ["AutoRIP.exe"])
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     server_module.main()
-    assert called == [True]
+    assert called == ["nativa"]
+
+
+def test_main_exe_sem_webview2_volta_para_janela_simples(monkeypatch):
+    from autorip import native_window
+    called = []
+    monkeypatch.setattr(native_window, "run_native", lambda **_: called.append("nativa") or False)
+    monkeypatch.setattr(server_module, "run_direct", lambda: called.append("direto"))
+    monkeypatch.setattr(sys, "argv", ["AutoRIP.exe"])
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    server_module.main()
+    assert called == ["nativa", "direto"]
 
 
 @pytest.fixture
