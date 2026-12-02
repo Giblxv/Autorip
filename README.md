@@ -75,6 +75,10 @@ Desligar o modo offline permite tráfego externo para os serviços que você con
 
 Trello pode buscar anexos de imagem de uma lista de entrada e criar cartão de conclusão; Notion, Jira e webhook recebem avisos de trabalhos concluídos. O agente de IA fornece sugestões técnicas. O AutoRIP não envia a imagem original nem faz upload do `.PRT` para essas integrações.
 
+### Hot folder no Google Drive
+
+Com o app oficial **Google Drive para computador** instalado e conectado, o Drive aparece como uma pasta do Windows (normalmente `G:\Meu Drive`). Em **Configurações → Pastas e perfil**, o botão **☁ Usar Google Drive** preenche a hot folder com `Meu Drive\AutoRIP\Entrada`. O instalador oferece o mesmo botão quando detecta o Drive. A pasta é criada ao salvar. Tudo que for enviado a essa pasta (pelo celular, por outro PC ou pelo navegador) entra no RIP assim que termina de sincronizar. Nessa pasta, o AutoRIP espera 2 s de arquivo estável antes de pegá-lo. O AutoRIP não guarda senha nem token do Google. Mantenha a pasta de saída (`.PRT`) num disco local, porque os PRTs são grandes.
+
 ## Testes
 
 ```bash

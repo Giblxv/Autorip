@@ -13,6 +13,7 @@ from .config import Settings
 from .engine import Rip
 from .prt import read_header
 from .prints import PrintCatalog
+from . import cloud_drive
 from .watcher import EXTS, FolderWake, _signature, _stable_files
 from .paths import (ProcessLock, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
@@ -1121,7 +1122,8 @@ class App:
             candidates = (os.path.join(settings.hot_folder, n)
                           for n in sorted(os.listdir(settings.hot_folder))
                           if n.lower().endswith(EXTS))
-            for src, _ in _stable_files(candidates, wait=0.5):
+            # Pastas sincronizadas (Google Drive) recebem arquivos em etapas.
+            for src, _ in _stable_files(candidates, wait=cloud_drive.stable_wait(settings.hot_folder)):
                 try:
                     self._enqueue_hot_source(src, current_processing)
                 except QueueFullError:
@@ -1562,6 +1564,7 @@ class H(BaseHTTPRequestHandler):
             result[key] = ""
         result["ai_accounts"] = ai_accounts.public(result["ai_accounts"])
         result["_ai_catalog"] = ai_accounts.catalog()
+        result["_google_drive"] = cloud_drive.suggestions()
         return result
 
     def _mobile_manager(self):
@@ -1668,6 +1671,7 @@ class H(BaseHTTPRequestHandler):
                 pending = -1
             return self._send(200, dict(version=__version__, auto=auto, has_pass=APP.has_pass(),
                                         jobs=jobs, log=logs, hot_folder=hot_folder, output_folder=output_folder,
+                                        hot_folder_drive=cloud_drive.is_drive_path(hot_folder),
                                         icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
                                         queue_used=queue_used, queue_limit=MAX_PENDING_JOBS,
                                         queue_preparing=queue_preparing,
