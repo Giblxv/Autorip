@@ -6,6 +6,7 @@ com todo RIP/controlador.
 """
 import os
 import struct
+import threading
 import hashlib
 import numpy as np
 
@@ -108,12 +109,20 @@ def read_header(path):
 class PrtWriter:
     """Grava .PRT em blocos e rejeita planos incompletos ou fora da geometria."""
 
+    # A cada SYNC_STEP_BYTES gravados, sincroniza em segundo plano o que já está
+    # no arquivo: o fsync final (obrigatório antes de publicar) fica curto e o
+    # disco trabalha enquanto as tiras seguintes são renderizadas.
+    SYNC_STEP_BYTES = 64 * 1024 * 1024
+
     def __init__(self, path, dpi_x, dpi_y, n_rows, n_dots, n_channels=12, *, hash_output=False):
         self.pb = plane_bytes_for(n_dots)
         self.n_channels = n_channels
         self.n_rows, self.n_dots = n_rows, n_dots
         header = make_header(dpi_x, dpi_y, self.pb, n_rows, n_dots, n_channels)
         self.written = 0
+        self._unsynced = 0
+        self._sync_thread = None
+        self._sync_error = None
         self._digest = hashlib.sha256() if hash_output else None
         self.output_sha256 = None
         self.f = open(path, "wb")
@@ -154,6 +163,43 @@ class PrtWriter:
         if self._digest is not None:
             self._digest.update(buffer)
         self.written += rows
+        self._unsynced += out.nbytes
+        if self._unsynced >= self.SYNC_STEP_BYTES:
+            self._background_sync()
+
+    def _background_sync(self):
+        thread = self._sync_thread
+        if thread is not None and thread.is_alive():
+            return  # um fsync por vez; o próximo bloco tenta de novo
+        self.f.flush()
+        self._unsynced = 0
+        fd = self.f.fileno()
+
+        def sync():
+            try:
+                os.fsync(fd)
+            except OSError as exc:
+                self._sync_error = exc
+
+        self._sync_thread = threading.Thread(target=sync, name="autorip-prt-sync", daemon=True)
+        self._sync_thread.start()
+
+    def _wait_sync(self):
+        thread, self._sync_thread = self._sync_thread, None
+        if thread is not None:
+            thread.join()
+        if self._sync_error is not None:
+            error, self._sync_error = self._sync_error, None
+            raise error
+
+    def discard(self):
+        """Fecha sem validar (falha/cancelamento), depois de esperar o fsync em curso."""
+        try:
+            self._wait_sync()
+        except OSError:
+            pass
+        if not self.f.closed:
+            self.f.close()
 
     def close(self):
         if self.f.closed:
@@ -161,6 +207,7 @@ class PrtWriter:
         expected_size = HEADER_SIZE + self.n_rows * self.n_channels * self.pb
         actual_size = self.f.tell()
         try:
+            self._wait_sync()
             self.f.flush()
             if self.written != self.n_rows or actual_size != expected_size:
                 raise RuntimeError(f"arquivo PRT incompleto: {self.written}/{self.n_rows} linhas, {actual_size}/{expected_size} bytes.")

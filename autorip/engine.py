@@ -773,8 +773,8 @@ class Rip:
                 except OSError:
                     pass
             except BaseException:
-                if wr is not None and not wr.f.closed:
-                    wr.f.close()
+                if wr is not None:
+                    wr.discard()
                 try:
                     os.remove(tmp_path)
                 except OSError:
