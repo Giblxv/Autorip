@@ -1935,6 +1935,14 @@ def serve(port=8765, open_browser=True, status_callback=None):
         for lock in APP._output_locks: lock.release()
         APP._instance_lock.release()
         raise OSError("nenhuma porta local disponivel para o painel AutoRIP")
+    panel_file = os.path.join(home_dir(), PANEL_FILE)
+    try:
+        # Uma segunda abertura do .exe usa este arquivo para abrir o painel já ativo.
+        # Gravado antes de publicar HTTP_SERVER: quem espera o servidor já o encontra.
+        write_json_atomic(panel_file, {"port": int(srv.server_address[1]), "pid": os.getpid(),
+                                       "version": __version__})
+    except OSError:
+        panel_file = None
     HTTP_SERVER = srv
     APP.mobile_access = MobileAccess(srv, H)
     if APP.s.mobile_enabled and APP.s.mobile_host:
@@ -1962,6 +1970,11 @@ def serve(port=8765, open_browser=True, status_callback=None):
             srv.serve_forever()
     finally:
         HTTP_SERVER = None
+        if panel_file:
+            try:
+                os.remove(panel_file)
+            except OSError:
+                pass
         if APP.mobile_access is not None:
             APP.mobile_access.close()
         srv.server_close()
@@ -1969,6 +1982,32 @@ def serve(port=8765, open_browser=True, status_callback=None):
         for lock in APP._output_locks: lock.release()
         APP._instance_lock.release()
         report("AutoRIP encerrado")
+
+
+PANEL_FILE = "panel.json"
+
+
+def running_panel_url(timeout=2.0):
+    """URL do painel de outra instância ativa neste usuário, ou None.
+
+    Confirma pela API que quem responde na porta é o AutoRIP; um arquivo
+    antigo (após falha) ou outra aplicação na porta são ignorados.
+    """
+    try:
+        with open(os.path.join(home_dir(), PANEL_FILE), encoding="utf-8") as source:
+            info = json.load(source)
+        port = info.get("port") if isinstance(info, dict) else None
+        if type(port) is not int or not 1 <= port <= 65535:
+            return None
+        url = f"http://127.0.0.1:{port}/"
+        from urllib.request import urlopen
+        with urlopen(url + "api/state", timeout=timeout) as response:
+            state = json.loads(response.read(64 * 1024))
+        if isinstance(state, dict) and isinstance(state.get("version"), str):
+            return url
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def shutdown_server():
