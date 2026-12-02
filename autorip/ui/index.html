@@ -212,9 +212,10 @@ function renderJobs(items){
  for(const id of jobRows.keys())if(!ids.has(id))jobRows.delete(id);
  if(!items.length){const empty=document.createElement("em");empty.textContent="Nenhum trabalho ainda…";nodes.push(empty)}
  items.slice().reverse().forEach(j=>{
-  const {progress,...details}=j,signature=JSON.stringify(details),entry=jobRows.get(j.id);
+  const {progress,eta,...details}=j,signature=JSON.stringify(details),entry=jobRows.get(j.id),etaText=formatEta(j);
   const p=Math.max(0,Math.min(100,Math.round((Number(progress)||0)*100)));
   if(entry&&entry.signature===signature){
+   if(entry.etaText!==etaText){entry.eta.textContent=etaText;entry.etaText=etaText}
    if(entry.percent!==p){entry.bar.setAttribute("aria-valuenow",String(p));entry.fill.style.width=p+"%";entry.drop.style.left=`calc(${p}% - 14px)`;entry.drop.textContent=["💧","🎨","💧","🖨️"][p%4];entry.percent=p}
    const e=entry.row;e.classList.toggle("selected",j.id===selected);nodes.push(e);
    if(j.id===focusedJob){focusTarget=e.querySelector(`[data-action="${focusedAction}"]`);focusFallback=e.querySelector(".job-actions button")}
@@ -224,6 +225,7 @@ function renderJobs(items){
   if(typeof j.thumb==="string"&&j.thumb.startsWith("/api/thumb?")){const im=document.createElement("img");im.alt="Miniatura da arte";privateThumbnail(im,j.thumb);im.style.cssText="float:left;width:64px;height:64px;object-fit:contain;margin:0 12px 6px 0;border:3px solid var(--k);border-radius:10px;background:#fff";e.appendChild(im)}
   const name=document.createElement("span");name.textContent=String(j.name||"");e.appendChild(name);
   const status=document.createElement("span");status.className="st "+(["fila","processando","pronto","erro"].includes(j.status)?j.status:"");status.textContent=String(j.status||"");e.appendChild(status);
+  const etaEl=document.createElement("small");etaEl.className="eta";etaEl.textContent=etaText;e.appendChild(etaEl);
   const bar=document.createElement("div");bar.className="bar";bar.setAttribute("role","progressbar");bar.setAttribute("aria-label","Progresso de "+j.name);bar.setAttribute("aria-valuemin","0");bar.setAttribute("aria-valuemax","100");bar.setAttribute("aria-valuenow",String(p));const fill=document.createElement("div");fill.className="fill";fill.style.width=p+"%";fill.style.setProperty("--progress-phase",-(performance.now()%1800)+"ms");bar.appendChild(fill);
   const drop=document.createElement("div");drop.className="drop";drop.style.left=`calc(${p}% - 14px)`;drop.textContent=["💧","🎨","💧","🖨️"][p%4];bar.appendChild(drop);e.appendChild(bar);
   if(j.error){const error=document.createElement("small");error.style.color="var(--m)";error.textContent=String(j.error);e.appendChild(error)}
@@ -233,7 +235,7 @@ function renderJobs(items){
    else if(["fila","processando"].includes(j.status))addAction("pause","Ⅱ Pausar","y");
    if(!["cancelando","pausando"].includes(j.status))addAction("cancel","✕ Cancelar","danger");
    e.appendChild(actions)}
-  nodes.push(e);jobRows.set(j.id,{signature,row:e,bar,fill,drop,percent:p});if(j.status==="pronto"&&!lastDone.has(j.id)){lastDone.add(j.id);if(!first)celebrate()}});
+  nodes.push(e);jobRows.set(j.id,{signature,row:e,bar,fill,drop,percent:p,eta:etaEl,etaText});if(j.status==="pronto"&&!lastDone.has(j.id)){lastDone.add(j.id);if(!first)celebrate()}});
  reconcileRows(jobs,nodes);pruneThumbnails();jobs.scrollTop=scroll;if(focusedJob)(focusTarget||focusFallback||jobs).focus({preventScroll:true});
 }
 let lastLog="";
@@ -280,6 +282,9 @@ const localPanel=["127.0.0.1","localhost","[::1]","::1"].includes(location.hostn
 function showOpenFolders(visible){for(const b of document.querySelectorAll(".open-folder"))b.hidden=!(visible&&localPanel)}
 document.addEventListener("click",async e=>{const b=e.target.closest?.(".open-folder");if(!b)return;if(!token){openCfg();return}
  const r=await api("/api/open-folder",{method:"POST",body:JSON.stringify({folder:b.dataset.folder})});if(r.stale)return;if(!r.ok)actionFailed(r,"Não foi possível abrir a pasta.")});
+// Tempo restante estimado pelo servidor (ritmo médio do RIP em andamento).
+function formatEta(j){const s=Number(j.eta);if(j.status!=="processando"||!Number.isFinite(s)||s<0)return"";
+ if(s<60)return` · ~${Math.max(1,Math.round(s))} s restantes`;const m=Math.floor(s/60),r=Math.round(s%60);return` · ~${m} min${r?` ${r} s`:""} restantes`}
 async function toggleAuto(){if(!token){openCfg();return}const r=await api("/api/auto",{method:"POST",body:JSON.stringify({on:!$("sw").classList.contains("on")})});if(r.stale)return;if(!r.ok){actionFailed(r,"Não foi possível alterar o modo automático.");return}poll(true)}
 async function controlJob(id,action){if(!token){openCfg();return}if(action==="cancel"&&!confirm("Cancelar este trabalho? A arte será preservada na pasta de erros para revisão."))return;const r=await api("/api/jobs/control",{method:"POST",body:JSON.stringify({id,action})});if(r.stale)return;if(!r.ok)actionFailed(r,"Não foi possível alterar o trabalho");else poll(true)}
 function humanSize(bytes){const units=["B","KiB","MiB","GiB","TiB"];let value=Number(bytes)||0,index=0;while(value>=1024&&index<units.length-1){value/=1024;index++}return `${value.toFixed(index?1:0)} ${units[index]}`}

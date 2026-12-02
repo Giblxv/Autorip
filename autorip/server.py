@@ -899,9 +899,17 @@ class App:
                 marker["output"] = os.path.basename(out)
                 if move:
                     write_archive_marker(path, marker)
-                def prog(p, job=job):
+                rip_started = time.monotonic()
+                def prog(p, job=job, rip_started=rip_started):
+                    # Estimativa simples: ritmo médio até aqui; só depois de 5% e 1 s.
+                    elapsed = time.monotonic() - rip_started
+                    eta = round(elapsed * (1 - p) / p) if p >= 0.05 and elapsed >= 1 else None
                     with self.lock:
                         job["progress"] = round(p, 3)
+                        if eta is None:
+                            job.pop("eta", None)
+                        else:
+                            job["eta"] = max(0, int(eta))
                 def before_publish(temporary_path, preview, move=move, marker=marker, path=path):
                     if not move:
                         return
@@ -969,6 +977,7 @@ class App:
             with self.lock:
                 job["thumb"] = thumb
                 job.update(status="pronto", progress=1.0, out=out)
+                job.pop("eta", None)
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm")
             services = integrations.enabled_services(settings)
             outbox_handled = not services

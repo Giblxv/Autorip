@@ -283,7 +283,11 @@ def window_title(app):
     except (TypeError, ValueError):
         percent = 0
     name = str(active.get("name") or "")[:60]
-    title = f"{WINDOW_TITLE} — RIP {percent}% · {name}"
+    eta = active.get("eta")
+    remaining = ""
+    if type(eta) is int and eta >= 0:
+        remaining = f"~{max(1, eta)} s · " if eta < 60 else f"~{eta // 60} min · "
+    title = f"{WINDOW_TITLE} — RIP {percent}% · {remaining}{name}"
     return title + (f" (+{waiting} na fila)" if waiting else "")
 
 
