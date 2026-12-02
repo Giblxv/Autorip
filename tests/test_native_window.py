@@ -169,3 +169,16 @@ def test_smoke_registra_painel_carregado(monkeypatch, local_server, tmp_path):
     data = json.loads(report.read_text(encoding="utf-8"))
     assert data["passed"] is True and data["panel_found"] is True and data["title"] == "AutoRIP"
     assert webview.windows[0].options["confirm_close"] is False
+
+
+def test_windows_nao_recebe_icone_png(monkeypatch, local_server):
+    """System.Drawing.Icon não aceita PNG: no WinForms isso derruba o processo."""
+    def user_closes(module, func):
+        module.windows[0].destroy()
+
+    webview = fake_webview(user_closes)
+    monkeypatch.setattr(native_window, "load_webview", lambda: webview)
+    monkeypatch.setattr(native_window.sys, "platform", "win32")
+    assert native_window.run_native() is True
+    assert "icon" not in webview.started[0]
+    assert webview.started[0]["gui"] == "edgechromium"

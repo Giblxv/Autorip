@@ -100,7 +100,9 @@ def run_native(smoke_report=None):
                           errors=[repr(error) for error in errors])
         return False
 
-    report = {"passed": False, "url_is_local": url.startswith("http://127.0.0.1:")}
+    report = {"passed": False, "url_is_local": url.startswith("http://127.0.0.1:"), "stage": "servidor ativo"}
+    if smoke_report:
+        _write_report(smoke_report, **report)
     window = webview.create_window(
         WINDOW_TITLE, url, width=1280, height=860, min_size=(420, 560),
         background_color=BACKGROUND, confirm_close=smoke_report is None,
@@ -130,6 +132,7 @@ def run_native(smoke_report=None):
             report["panel_found"] = bool(window.evaluate_js(
                 "Boolean(document.getElementById('jobs') && document.getElementById('hotFiles'))"))
             report["passed"] = report["url_is_local"] and report["panel_found"]
+            report["stage"] = "painel carregado"
         except Exception as exc:
             report["reason"] = repr(exc)
         finally:
@@ -141,9 +144,14 @@ def run_native(smoke_report=None):
     options = dict(localization=LOCALIZATION, private_mode=True)
     if sys.platform == "win32":
         options["gui"] = "edgechromium"
+    # No Windows, o ícone vem do próprio .exe: o WinForms do pywebview converte o
+    # arquivo em System.Drawing.Icon, e um PNG derruba o processo com exceção .NET.
     icon = server.res_path("ui", "brand-mark.png")
-    if os.path.isfile(icon):
+    if sys.platform != "win32" and os.path.isfile(icon):
         options["icon"] = icon
+    if smoke_report:
+        report["stage"] = "abrindo janela"
+        _write_report(smoke_report, **report)
     try:
         webview.start(smoke if smoke_report else follow_server, **options)
     except Exception as exc:
