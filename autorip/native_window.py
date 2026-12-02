@@ -88,6 +88,17 @@ def run_native(smoke_report=None):
     webview = load_webview()
     if webview is None:
         return False
+    existing = None if smoke_report else server.running_panel_url()
+    if existing:
+        # AutoRIP já está aberto: mostre o mesmo painel; fechar esta janela
+        # não encerra a instância que está trabalhando.
+        webview.create_window(WINDOW_TITLE, existing, width=1280, height=860, min_size=(420, 560),
+                              background_color=BACKGROUND, text_select=True, zoomable=True)
+        try:
+            webview.start(**_start_options(webview, server))
+        except Exception:
+            webbrowser.open(existing)
+        return True
     server.DIRECT_CLOSING = False
     thread, failed, errors = _start_server(server)
     url = _wait_for_url(server, failed)
@@ -138,17 +149,7 @@ def run_native(smoke_report=None):
         finally:
             window.destroy()
 
-    for key, value in (("ALLOW_DOWNLOADS", True), ("OPEN_EXTERNAL_LINKS_IN_BROWSER", True)):
-        if key in getattr(webview, "settings", {}):
-            webview.settings[key] = value
-    options = dict(localization=LOCALIZATION, private_mode=True)
-    if sys.platform == "win32":
-        options["gui"] = "edgechromium"
-    # No Windows, o ícone vem do próprio .exe: o WinForms do pywebview converte o
-    # arquivo em System.Drawing.Icon, e um PNG derruba o processo com exceção .NET.
-    icon = server.res_path("ui", "brand-mark.png")
-    if sys.platform != "win32" and os.path.isfile(icon):
-        options["icon"] = icon
+    options = _start_options(webview, server)
     if smoke_report:
         report["stage"] = "abrindo janela"
         _write_report(smoke_report, **report)
@@ -169,6 +170,21 @@ def run_native(smoke_report=None):
     if smoke_report:
         _write_report(smoke_report, **report)
     return True
+
+
+def _start_options(webview, server):
+    for key, value in (("ALLOW_DOWNLOADS", True), ("OPEN_EXTERNAL_LINKS_IN_BROWSER", True)):
+        if key in getattr(webview, "settings", {}):
+            webview.settings[key] = value
+    options = dict(localization=LOCALIZATION, private_mode=True)
+    if sys.platform == "win32":
+        options["gui"] = "edgechromium"
+    # No Windows, o ícone vem do próprio .exe: o WinForms do pywebview converte o
+    # arquivo em System.Drawing.Icon, e um PNG derruba o processo com exceção .NET.
+    icon = server.res_path("ui", "brand-mark.png")
+    if sys.platform != "win32" and os.path.isfile(icon):
+        options["icon"] = icon
+    return options
 
 
 def _write_report(path, **data):
