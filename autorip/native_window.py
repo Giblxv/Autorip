@@ -126,9 +126,22 @@ def run_native(smoke_report=None):
     window.events.closed += on_closed
 
     def follow_server():
-        # Botão "Encerrar" do painel: o servidor para e a janela fecha junto.
+        # Título com o andamento (visível na barra de tarefas com a janela
+        # minimizada). Botão "Encerrar" do painel: o servidor para e a janela fecha.
+        shown = WINDOW_TITLE
+        ticks = 0
         while server.HTTP_SERVER is not None:
             time.sleep(0.25)
+            ticks += 1
+            if ticks % 4:
+                continue
+            title = window_title(server.APP)
+            if title != shown:
+                try:
+                    window.set_title(title)
+                    shown = title
+                except Exception:
+                    pass
         try:
             window.destroy()
         except Exception:
@@ -170,6 +183,26 @@ def run_native(smoke_report=None):
     if smoke_report:
         _write_report(smoke_report, **report)
     return True
+
+
+def window_title(app):
+    """'AutoRIP — RIP 42% · arte.png (+2 na fila)' enquanto houver trabalho."""
+    try:
+        with app.lock:
+            jobs = [dict(job) for job in app.jobs]
+    except Exception:
+        return WINDOW_TITLE
+    active = next((job for job in jobs if job.get("status") == "processando"), None)
+    waiting = sum(job.get("status") == "fila" for job in jobs)
+    if active is None:
+        return WINDOW_TITLE if not waiting else f"{WINDOW_TITLE} — {waiting} na fila"
+    try:
+        percent = max(0, min(100, int(float(active.get("progress") or 0) * 100)))
+    except (TypeError, ValueError):
+        percent = 0
+    name = str(active.get("name") or "")[:60]
+    title = f"{WINDOW_TITLE} — RIP {percent}% · {name}"
+    return title + (f" (+{waiting} na fila)" if waiting else "")
 
 
 def _start_options(webview, server):

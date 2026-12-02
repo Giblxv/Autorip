@@ -182,3 +182,39 @@ def test_windows_nao_recebe_icone_png(monkeypatch, local_server):
     assert native_window.run_native() is True
     assert "icon" not in webview.started[0]
     assert webview.started[0]["gui"] == "edgechromium"
+
+
+def test_titulo_mostra_andamento_do_rip():
+    lock = threading.Lock()
+    app = types.SimpleNamespace(lock=lock, jobs=[])
+    assert native_window.window_title(app) == "AutoRIP"
+    app.jobs = [{"status": "fila", "name": "b.png"}]
+    assert native_window.window_title(app) == "AutoRIP — 1 na fila"
+    app.jobs = [{"status": "processando", "name": "arte.png", "progress": 0.426},
+                {"status": "fila", "name": "b.png"}, {"status": "pronto", "name": "c.png"}]
+    assert native_window.window_title(app) == "AutoRIP — RIP 42% · arte.png (+1 na fila)"
+    app.jobs = [{"status": "processando", "name": "x" * 200, "progress": "inválido"}]
+    assert native_window.window_title(app) == "AutoRIP — RIP 0% · " + "x" * 60
+
+
+def test_janela_atualiza_titulo_durante_o_rip(monkeypatch, local_server):
+    http, _ = local_server
+    titles = []
+    jobs = [{"status": "processando", "name": "arte.png", "progress": 0.5}]
+    monkeypatch.setattr(server, "APP", types.SimpleNamespace(lock=threading.Lock(), jobs=jobs, log=lambda *_: None))
+
+    def runs(module, func):
+        window = module.windows[0]
+        window.set_title = titles.append
+        worker = threading.Thread(target=func, daemon=True)
+        worker.start()
+        deadline = time.monotonic() + 5
+        while not titles and time.monotonic() < deadline:
+            time.sleep(0.05)
+        server.shutdown_server()
+        worker.join(5)
+
+    webview = fake_webview(runs)
+    monkeypatch.setattr(native_window, "load_webview", lambda: webview)
+    assert native_window.run_native() is True
+    assert titles == ["AutoRIP — RIP 50% · arte.png"]
