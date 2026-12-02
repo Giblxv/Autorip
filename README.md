@@ -114,6 +114,8 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 ## Histórico recente
 
+Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
+
 - **0.8.59:** correções da revisão de código (encerrar pelo painel, instância confirmada por identificador, pasta temporária, servidor lento, nova tentativa do observador e validação no instalador). [Notas](docs/releases/v0.8.59.md).
 - **0.8.58:** tempo restante estimado no cartão do RIP e no título da janela; benchmark com artes realistas (logo, degradê e foto com ICC real: 6× a 9,5× mais rápidos que a v0.8.45). [Notas](docs/releases/v0.8.58.md).
 - **0.8.57:** botões para abrir as pastas de entrada e saída no Explorer, só no próprio computador. [Notas](docs/releases/v0.8.57.md).
