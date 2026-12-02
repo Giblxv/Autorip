@@ -57,7 +57,9 @@ caminho LUT da arte opaca, então a foto fica superestimada:
 
 ## Próximos candidatos (exigem decisão e prova física)
 
-1. **ICC antes da reamostragem.** Hoje a conversão CMYK roda nos pixels de
+1. **ICC antes da reamostragem** — implementado como opção experimental na
+   v0.8.60 (desligada por padrão; −23% a −40% com ICC). Falta a prova física.
+   Texto original da proposta: Hoje a conversão CMYK roda nos pixels de
    saída: de 300 dpi para 720×2400 são ~19× mais pixels que a arte original.
    Converter antes de reamostrar reduziria a maior etapa do render, mas a
    interpolação passa a acontecer em CMYK em vez de RGB e o PRT muda. Precisa

@@ -91,6 +91,51 @@ def _render_plan(n_dots, n_rows, halo):
     workers = min(cpus if parallel else 1, memory_workers,
                   (n_rows + strip_rows - 1) // strip_rows)
     return workers, strip_rows
+class _CmykSource:
+    """Arte já em CMYK (pré-multiplicado pelo alfa) e alfa separado.
+
+    Imita o necessário de PIL.Image para a reamostragem por tiras: resize, crop,
+    transpose e close aplicados aos dois rasters com a mesma geometria.
+    """
+    mode = "CMYK"
+
+    def __init__(self, cmyk, alpha=None):
+        self.cmyk, self.alpha = cmyk, alpha
+
+    @property
+    def size(self):
+        return self.cmyk.size
+
+    @property
+    def width(self):
+        return self.cmyk.width
+
+    @property
+    def height(self):
+        return self.cmyk.height
+
+    def _both(self, method, *args, **kwargs):
+        return _CmykSource(getattr(self.cmyk, method)(*args, **kwargs),
+                           None if self.alpha is None else getattr(self.alpha, method)(*args, **kwargs))
+
+    def resize(self, *args, **kwargs):
+        return self._both("resize", *args, **kwargs)
+
+    def crop(self, *args, **kwargs):
+        return self._both("crop", *args, **kwargs)
+
+    def transpose(self, *args, **kwargs):
+        return self._both("transpose", *args, **kwargs)
+
+    def close(self):
+        self.cmyk.close()
+        if self.alpha is not None:
+            self.alpha.close()
+
+
+CMYK_SOURCE_ROWS = 256
+
+
 def _same_volume(first, second):
     """True quando duas pastas estão no mesmo volume (hard-link/rename possíveis)."""
     return os.stat(first).st_dev == os.stat(second).st_dev
@@ -380,6 +425,65 @@ class Rip:
         return im, has_alpha, source_dpi_x, source_dpi_y
 
     _builtin_load_source = _load_source
+
+    def _builtin_color_path(self):
+        """Só o caminho nativo pode trocar a ordem ICC/reamostragem (testes e extensões não)."""
+        return (getattr(self._to_cmyk, "__func__", None) is Rip._builtin_to_cmyk
+                and getattr(self._render, "__func__", None) is Rip._builtin_render
+                and self._strip_alpha is Rip._strip_alpha and self._strip_rgb is Rip._strip_rgb
+                and self._resample_strip is Rip._resample_strip)
+
+    def _cmyk_source(self, im):
+        """Converte a arte para CMYK uma vez, na resolução de origem (experimental).
+
+        RGBA: o CMYK é pré-multiplicado pelo alfa, como a tinta final (CMYK·alfa)
+        que o caminho padrão calcula depois da reamostragem. Faixas em paralelo:
+        o LittleCMS libera o GIL.
+        """
+        alpha = im.getchannel("A") if im.mode == "RGBA" else None
+        rgb = im if im.mode == "RGB" else im.convert("RGB")
+        if rgb is not im:
+            im.close()
+        height = rgb.height
+        out = np.empty((height, rgb.width, 4), np.uint8)
+        alpha_arr = None if alpha is None else np.asarray(alpha)
+
+        def band(start):
+            end = min(height, start + CMYK_SOURCE_ROWS)
+            with rgb.crop((0, start, rgb.width, end)) as piece:
+                color = (ImageCms.applyTransform(piece, self.transform) if self.transform is not None
+                         else piece.convert("CMYK"))
+                with color:
+                    values = np.asarray(color)
+            if alpha_arr is None:
+                out[start:end] = values
+            else:
+                scaled = values.astype(np.uint16) * alpha_arr[start:end, :, None]
+                scaled += 127
+                out[start:end] = scaled // 255
+
+        starts = range(0, height, CMYK_SOURCE_ROWS)
+        workers = max(1, min(_available_cpu_count(), len(starts)))
+        try:
+            if workers > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="autorip-cmyk") as pool:
+                    list(pool.map(band, starts))
+            else:
+                for start in starts:
+                    band(start)
+        finally:
+            rgb.close()
+        return _CmykSource(Image.fromarray(out, "CMYK"), alpha)
+
+    def _cmyk_strip_levels(self, strip):
+        """Tinta float32 0..1 de uma tira CMYK já convertida (limites de tinta aplicados)."""
+        a = np.divide(np.asarray(strip.cmyk), np.float32(255), dtype=np.float32)
+        lim = [self.s.ink_limit.get(k, 100) / 100.0 for k in "CMYK"]
+        if any(value != 1.0 for value in lim):
+            a *= np.asarray(lim, dtype=np.float32)
+            np.clip(a, 0, 1, out=a)
+        return a
 
     @staticmethod
     def _prepare_resampling(im, n_dots, art_rows):
@@ -711,7 +815,10 @@ class Rip:
             choke_rows = int(np.ceil(s.white_choke_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             halo = 2 * fill_rows + choke_rows + 2
             workers, strip_rows = _render_plan(n_dots, n_rows, halo)
-            im = self._prepare_resampling(im, n_dots, art_rows)
+            if s.color_before_resample and self._builtin_color_path():
+                im = self._cmyk_source(im)
+            else:
+                im = self._prepare_resampling(im, n_dots, art_rows)
             fd, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(out_path)}.", suffix=".part", dir=temp_dir)
             os.close(fd)
             wr = None
@@ -832,12 +939,17 @@ class Rip:
         r0, r1 = max(a0, top), min(a1, top + art_rows)
         if r1 > r0:
             strip = self._resample_strip(im, n_dots, art_rows, r0 - top, r1 - top)
+            cmyk_source = isinstance(strip, _CmykSource)
             if strip.mode == "RGBa":
                 strip = strip.convert("RGBA")
             if s.mirror:
                 strip = strip.transpose(Image.FLIP_LEFT_RIGHT)
-            opaque = strip.mode == "RGB"
-            arr = None if opaque else self._strip_alpha(strip)
+            if cmyk_source:
+                opaque = strip.alpha is None
+                arr = None if opaque else np.asarray(strip.alpha)
+            else:
+                opaque = strip.mode == "RGB"
+                arr = None if opaque else self._strip_alpha(strip)
             if opaque or arr.any():
                 alpha = None if opaque else arr.astype(np.float32) / 255.0
                 # Linhas de cor efetivamente gravadas: a interseção com o núcleo.
@@ -845,9 +957,9 @@ class Rip:
                 if k1 <= k0:
                     k0 = k1 = r0
                 color_strip = strip if (k0, k1) == (r0, r1) else strip.crop((0, k0 - r0, strip.width, k1 - r0))
-                rgb = color_strip if opaque else self._strip_rgb(color_strip)
+                rgb = color_strip if opaque or cmyk_source else self._strip_rgb(color_strip)
                 color_alpha = alpha if alpha is None or (k0, k1) == (r0, r1) else alpha[k0 - r0:k1 - r0]
-                lookup = (opaque and (k1 - k0) * n_dots >= 512 * 1024
+                lookup = (opaque and not cmyk_source and (k1 - k0) * n_dots >= 512 * 1024
                           and type(s.small_drop_ratio) is float and .05 <= s.small_drop_ratio <= .95
                           and self.noise is getattr(self, "_opaque_noise", None) and not self.noise.flags.writeable
                           and getattr(self._to_cmyk, "__func__", None) is Rip._builtin_to_cmyk
@@ -855,8 +967,11 @@ class Rip:
                           and getattr(self._thresholds, "__func__", None) is Rip._builtin_thresholds)
                 ranks = self._threshold_ranks(h, n_dots, a0) if lookup else None
                 lookup = ranks is not None
-                cmyk = None if lookup or k1 == k0 else self._to_cmyk(rgb)
-                if not opaque and cmyk is not None:
+                if cmyk_source:
+                    cmyk = None if k1 == k0 else self._cmyk_strip_levels(rgb)   # já pré-multiplicado
+                else:
+                    cmyk = None if lookup or k1 == k0 else self._to_cmyk(rgb)
+                if not opaque and not cmyk_source and cmyk is not None:
                     cmyk *= color_alpha[..., None]  # tinta somente onde há arte, sem duplicar CMYK
                 o = k0 - a0
                 thresholds = ranks if lookup else self._thresholds(h, n_dots, a0)

@@ -21,6 +21,9 @@ class Settings:
     dpi_x: int = 720
     dpi_y: int = 2400
     mirror: bool = True
+    # Experimental: ICC na resolução da arte (antes da reamostragem). Mais rápido,
+    # com PRT ligeiramente diferente; exige prova de impressão antes de ligar.
+    color_before_resample: bool = False
     margin_top_in: float = 0.5
     margin_bottom_in: float = 0.5
     ink_limit: dict = field(default_factory=lambda: {"C": 100, "M": 100, "Y": 100, "K": 100})
@@ -104,7 +107,7 @@ class Settings:
             if value < minimum or value > maximum:
                 raise ValueError(f"Configuracao invalida: {name} precisa estar entre {minimum} e {maximum}.")
 
-        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled"):
+        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "color_before_resample"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser verdadeiro ou falso.")
 
