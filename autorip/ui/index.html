@@ -14,7 +14,7 @@
  <section>
   <div class="card h-m"><h2><i>Automático</i></h2>
    <div class="auto"><button type="button" class="sw" id="sw" role="switch" aria-label="Modo automático" aria-checked="false" onclick="toggleAuto()"></button><div id="autoTxt" style="font-size:24px"></div></div>
-   <div class="paths"><b>Pasta de entrada:</b> <span id="pin"></span><br><b>Saída (.PRT):</b> <span id="pout"></span><br><b>Perfil ICC:</b> <span id="picc"></span></div>
+   <div class="paths"><b>Pasta de entrada:</b> <span id="pin"></span> <button type="button" class="sm open-folder" data-folder="hot_folder" hidden>Abrir</button><br><b>Saída (.PRT):</b> <span id="pout"></span> <button type="button" class="sm open-folder" data-folder="output_folder" hidden>Abrir</button><br><b>Perfil ICC:</b> <span id="picc"></span></div>
   </div>
   <div class="card h-c" style="margin-top:24px"><h2><i>Manual</i></h2>
    <div id="drop">🖨️ Escolha arquivos do telefone ou arraste a arte aqui (PNG, TIFF ou JPEG)<br><small style="font-size:15px">Prefira PNG com transparência real para o branco automático.</small><br><br><button class="c" onclick="openUpload()">Escolher arquivos</button>
@@ -108,7 +108,7 @@ function createPoller(task){let running=null,revision=0;return function run(forc
  if(appClosed||(!force&&document.hidden))return running||Promise.resolve();if(force)revision++;if(running)return running;
  running=(async()=>{try{let current;do{current=revision;await task(()=>current!==revision)}while(current!==revision&&!appClosed)}finally{running=null}})();return running;
 }}
-function lockPanel(){document.body.classList.remove("ripping");token="";jobsKey=printsKey=hotKey="";pollCache.clear();appliedState=appliedPrints=appliedHot=null;lastDone.clear();first=true;printRows.clear();hotRows.clear();jobRows.clear();resetThumbnails();
+function lockPanel(){document.body.classList.remove("ripping");showOpenFolders(false);token="";jobsKey=printsKey=hotKey="";pollCache.clear();appliedState=appliedPrints=appliedHot=null;lastDone.clear();first=true;printRows.clear();hotRows.clear();jobRows.clear();resetThumbnails();
  resetSheetPlanner();window.resetMobileConnect?.();window.resetAiAccounts?.();window.resetUploads?.();
  $("pqn").textContent="—";$("pq").textContent="Faça login para ver a fila";$("hotFiles").textContent="Faça login para listar os arquivos.";
  $("jobs").textContent="Faça login para ver seus trabalhos";$("ripCount").textContent="—";$("queuePreparing").textContent="";
@@ -196,7 +196,7 @@ const poll=createPoller(async obsolete=>{try{const {ok,d,stale}=await api("/api/
  if(d.locked){lockPanel();return}
  window.setAiProviders?.(d.ai_providers||[]);
  {const o=$("off");o.style.display=d.offline?"":"none";o.textContent="📴 OFFLINE"+(d.pending>0?" · "+d.pending+" aviso(s) na fila":d.pending<0?" · aviso local indisponível":"")}$("ver").textContent="v"+d.version;
- $("pin").textContent=d.hot_folder;$("pout").textContent=d.output_folder;$("picc").textContent=d.icc;
+ $("pin").textContent=d.hot_folder;$("pout").textContent=d.output_folder;$("picc").textContent=d.icc;showOpenFolders(true);
  $("sw").setAttribute("aria-checked",String(Boolean(d.auto)));$("sw").classList.toggle("on",d.auto);$("autoTxt").textContent=d.auto?"LIGADO — vigiando a pasta":"Desligado";
  $("ripCount").textContent=d.queue_limit?`${d.queue_used} / ${d.queue_limit}`:String(d.jobs.filter(j=>["fila","processando","pausando","pausado","cancelando"].includes(j.status)).length);
  document.body.classList.toggle("ripping",d.jobs.some(j=>j.status==="processando"));
@@ -275,6 +275,11 @@ async function markPrinted(n){if(!token){openCfg();return}try{const r=await api(
 async function delPrint(n){if(!token){openCfg();return}if(!confirm("Remover "+n+" da fila? O arquivo será apagado."))return;try{const r=await api("/api/prints/delete",{method:"POST",body:JSON.stringify({name:n})});if(r.stale)return;if(!r.ok){actionFailed(r,"Não foi possível remover a impressão.");return}pollPrints(true);poll(true)}catch(e){notify("Falha de conexão. Confira a fila antes de tentar novamente.")}}
 function celebrate(){notify("Trabalho concluído. PRT disponível na fila de impressão.")}
 async function askAgent(){if(!token){openCfg();return}const button=$("agentAsk");if(button.disabled)return;button.disabled=true;$("agentOut").textContent="Consultando a IA… (pode levar um minuto)";try{const r=await api("/api/agent",{method:"POST",body:JSON.stringify({provider:$("agentProvider").value})});if(r.stale)return;$("agentOut").textContent=r.ok?r.d.text:("Erro: "+(r.d.error||""))}finally{button.disabled=false}}
+// Abrir pastas no Explorer só faz sentido no próprio computador (janela nativa ou navegador local).
+const localPanel=["127.0.0.1","localhost","[::1]","::1"].includes(location.hostname);
+function showOpenFolders(visible){for(const b of document.querySelectorAll(".open-folder"))b.hidden=!(visible&&localPanel)}
+document.addEventListener("click",async e=>{const b=e.target.closest?.(".open-folder");if(!b)return;if(!token){openCfg();return}
+ const r=await api("/api/open-folder",{method:"POST",body:JSON.stringify({folder:b.dataset.folder})});if(r.stale)return;if(!r.ok)actionFailed(r,"Não foi possível abrir a pasta.")});
 async function toggleAuto(){if(!token){openCfg();return}const r=await api("/api/auto",{method:"POST",body:JSON.stringify({on:!$("sw").classList.contains("on")})});if(r.stale)return;if(!r.ok){actionFailed(r,"Não foi possível alterar o modo automático.");return}poll(true)}
 async function controlJob(id,action){if(!token){openCfg();return}if(action==="cancel"&&!confirm("Cancelar este trabalho? A arte será preservada na pasta de erros para revisão."))return;const r=await api("/api/jobs/control",{method:"POST",body:JSON.stringify({id,action})});if(r.stale)return;if(!r.ok)actionFailed(r,"Não foi possível alterar o trabalho");else poll(true)}
 function humanSize(bytes){const units=["B","KiB","MiB","GiB","TiB"];let value=Number(bytes)||0,index=0;while(value>=1024&&index<units.length-1){value/=1024;index++}return `${value.toFixed(index?1:0)} ${units[index]}`}

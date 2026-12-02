@@ -1743,6 +1743,25 @@ class H(BaseHTTPRequestHandler):
                 APP.apply_settings({"auto_mode": on})
                 APP.log("Modo automatico " + ("LIGADO" if on else "desligado"))
                 return self._send(200, {"auto": on})
+            if u.path == "/api/open-folder":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                try:
+                    local = ipaddress.ip_address(self.client_address[0]).is_loopback
+                except ValueError:
+                    local = False
+                if not local:
+                    # Um telefone na rede não abre janelas no computador.
+                    return self._send(403, {"error": "Disponível apenas no computador do AutoRIP."})
+                key = self._json(max_bytes=1024).get("folder")
+                if key not in OPENABLE_FOLDERS:
+                    raise ValueError("Pasta desconhecida.")
+                with APP.settings_lock:
+                    path = getattr(APP.s, key) or (APP.s.output_folder if key == "temp_folder" else "")
+                if not path:
+                    raise ValueError("Pasta não configurada.")
+                os.makedirs(path, exist_ok=True)
+                open_in_file_manager(path)
+                return self._send(200, {"ok": True})
             if u.path == "/api/shutdown":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 self._send(202, {"ok": True, "message": "AutoRIP sera encerrado."})
@@ -1985,6 +2004,18 @@ def serve(port=8765, open_browser=True, status_callback=None):
 
 
 PANEL_FILE = "panel.json"
+# Só pastas configuradas, nunca um caminho vindo do cliente.
+OPENABLE_FOLDERS = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder", "temp_folder")
+
+
+def open_in_file_manager(path):
+    """Abre a pasta no Explorer (Windows) ou no gerenciador de arquivos do sistema."""
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa: S606 - caminho vem da configuração, não do cliente
+    else:
+        import subprocess
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def running_panel_url(timeout=2.0):
