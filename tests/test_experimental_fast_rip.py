@@ -40,13 +40,17 @@ def test_cobertura_de_tinta_proxima_do_caminho_padrao(tmp_path, mode):
     np.testing.assert_allclose(early, default, atol=0.01)   # 1 ponto percentual por plano
 
 
-def test_alfa_parcial_reduz_tinta_e_transparente_nao_imprime(tmp_path):
-    half = _coverage(_rip(tmp_path, _art(tmp_path, "RGBA", 128), True, "meio"))
-    full = _coverage(_rip(tmp_path, _art(tmp_path, "RGBA", 255), True, "cheio"))
-    empty = _coverage(_rip(tmp_path, _art(tmp_path, "RGBA", 0), True, "vazio"))
+@pytest.mark.parametrize("legacy", [False, True])
+def test_alfa_parcial_reduz_tinta_e_transparente_nao_imprime(tmp_path, legacy):
+    half = _coverage(_rip(tmp_path, _art(tmp_path, "RGBA", 128), True, "meio", legacy_edges=legacy))
+    full = _coverage(_rip(tmp_path, _art(tmp_path, "RGBA", 255), True, "cheio", legacy_edges=legacy))
+    empty = _coverage(_rip(tmp_path, _art(tmp_path, "RGBA", 0), True, "vazio", legacy_edges=legacy))
     color = slice(0, 4)
     assert empty[color].sum() == 0
-    assert 0.3 * full[color].sum() < half[color].sum() < 0.7 * full[color].sum()
+    if legacy:   # curva antes do alfa: metade do alfa = metade da tinta
+        assert 0.3 * full[color].sum() < half[color].sum() < 0.7 * full[color].sum()
+    else:        # alfa antes da curva (FlexiPrint): menos tinta nos tons médios
+        assert 0.05 * full[color].sum() < half[color].sum() < 0.5 * full[color].sum()
 
 
 def test_espelhamento_aplicado_ao_cmyk_e_ao_alfa(tmp_path):

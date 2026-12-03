@@ -29,7 +29,10 @@ THRESHOLD_CACHE_ENTRIES = 4
 # em C, M, Y e K, as gotas das tintas caíam umas sobre as outras (ponto sobre
 # ponto), o que granula cinzas, peles e laranjas. Telas deslocadas espalham as
 # tintas como o FlexiPrint (sobreposição ~ independente).
-CHANNEL_SCREEN_ROWS = {"C": 0, "M": 64, "Y": 128, "K": 192}
+# O preto usa a tela do ciano invertida: como no FlexiPrint, gotas de preto
+# caem onde o ciano deixa espaço (sobreposição K+C abaixo da independente).
+CHANNEL_SCREEN_ROWS = {"C": 0, "M": 64, "Y": 128, "K": 0}
+CHANNEL_SCREEN_INVERTED = frozenset("K")
 CHANNEL_SCREEN_SPAN = max(CHANNEL_SCREEN_ROWS.values())
 THRESHOLD_CACHE_BYTES = 96 * 1024 * 1024
 MAX_SOURCE_PROFILE_BYTES = 2 * 1024 * 1024
@@ -758,6 +761,12 @@ class Rip:
                     and getattr(self._thresholds, "__func__", None) is Rip._builtin_thresholds):
                 return self._binary_white_levels(mask, y0)
             dens = np.where(mask, np.float32(s.white_density), np.float32(0))
+        elif a.dtype == np.float32 and not s.legacy_edges:
+            # Como o FlexiPrint: branco proporcional ao alfa (50% opaco = 50% do branco).
+            density = np.float32(s.white_density)
+            dens = np.multiply(a, density)
+            np.copyto(dens, density, where=mask & ~original_mask)
+            np.copyto(dens, np.float32(0), where=~mask)
         elif a.dtype == np.float32:
             # Mesma aritmética float32 de np.where(a >= 0.9, d, 0.5 * (a / 0.9) * d),
             # feita no lugar: um buffer em vez de seis temporários do tamanho da tira.
@@ -770,6 +779,10 @@ class Rip:
             # sem esta atribuicao, a mascara fechava, mas a densidade continuava zero.
             np.copyto(dens, density, where=mask & ~original_mask)
             np.copyto(dens, np.float32(0), where=~mask)
+        elif not s.legacy_edges:
+            dens = (np.asarray(a, dtype=np.float32) * np.float32(s.white_density)).astype(np.float32)
+            dens[mask & ~original_mask] = s.white_density
+            dens = np.where(mask, dens, np.float32(0))
         else:
             dens = np.where(a >= 0.9, s.white_density, 0.5 * (a / 0.9) * s.white_density).astype(np.float32)
             dens[mask & ~original_mask] = s.white_density
@@ -1007,12 +1020,17 @@ class Rip:
                     cmyk = None if k1 == k0 else self._cmyk_strip_levels(rgb)   # já pré-multiplicado
                 else:
                     cmyk = None if lookup or k1 == k0 else self._to_cmyk(rgb)
-                    if cmyk is not None:
-                        # Linearização por canal antes do alfa: borda parcial = fração da tinta cheia.
+                    if cmyk is not None and s.legacy_edges:
+                        # Até a v0.8.66: curva antes do alfa (borda = fração da tinta cheia).
                         ink_curves.apply_cmyk(s.ink_curve, cmyk)
                 if not opaque and not cmyk_source and cmyk is not None:
                     cmyk *= color_alpha[..., None]  # tinta somente onde há arte, sem duplicar CMYK
-                if cmyk_source and cmyk is not None and ink_curves.curve(s.ink_curve) is not None:
+                if cmyk is not None and not s.legacy_edges:
+                    # Como o FlexiPrint: alfa antes da curva (bordas e degradês de
+                    # transparência com menos tinta nos tons médios). CMYK do modo
+                    # rápido já chega pré-multiplicado pelo alfa.
+                    ink_curves.apply_cmyk(s.ink_curve, cmyk)
+                elif cmyk_source and cmyk is not None and ink_curves.curve(s.ink_curve) is not None:
                     # CMYK pré-multiplicado: aplique a curva à cor cheia e devolva o alfa,
                     # como no caminho padrão (curva antes do alfa).
                     if opaque:
@@ -1029,6 +1047,11 @@ class Rip:
                 # Uma grade alta; cada tinta usa a sua fatia (mesma tela, outra fase).
                 screens = {name: thresholds[o + (CHANNEL_SCREEN_ROWS[name] if span else 0):][:k1 - k0]
                            for name in "CMYK"}
+                if span:
+                    for name in CHANNEL_SCREEN_INVERTED:
+                        # Limiar t -> 1 - t, exato: (k + 0,5)/65536 -> (65535 - k + 0,5)/65536.
+                        screens[name] = (np.uint16(65535) - screens[name] if lookup
+                                         else np.subtract(1, screens[name], dtype=screens[name].dtype))
                 color_thresholds = [screens[name] for name in "CMYK"]
                 color_levels = self._opaque_color_levels(rgb, color_thresholds) if lookup else None
                 idx = {"C": 0, "M": 1, "Y": 2, "K": 3}            # ordem do array CMYK do Pillow

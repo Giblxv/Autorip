@@ -4,7 +4,7 @@ import pytest
 from PIL import Image
 
 from autorip.config import Settings
-from autorip.engine import CHANNEL_SCREEN_ROWS, Rip
+from autorip.engine import CHANNEL_SCREEN_INVERTED, CHANNEL_SCREEN_ROWS, Rip
 from autorip.prt import read_header, read_rows
 
 ORDER = ["K", "C", "M", "Y"]
@@ -44,6 +44,8 @@ def test_cada_tinta_usa_a_tela_deslocada(tmp_path, mode, fast):
     base = Rip(Settings(dpi_x=360, dpi_y=720)).noise
     for plane, ink in enumerate(ORDER):
         rolled = np.roll(base, -CHANNEL_SCREEN_ROWS[ink], axis=0)
+        if ink in CHANNEL_SCREEN_INVERTED:
+            rolled = 1 - rolled
         rolled.setflags(write=False)
         oracle = _planes(tmp_path, source, f"oraculo-{ink}", noise=rolled, channel_screens=False,
                          experimental_fast_rip=fast)
@@ -62,6 +64,8 @@ def test_caminho_por_tabela_usa_telas_por_tinta(tmp_path, monkeypatch):
     base = Rip(Settings(dpi_x=360, dpi_y=720)).noise
     for plane, ink in enumerate(ORDER):
         rolled = np.roll(base, -CHANNEL_SCREEN_ROWS[ink], axis=0)
+        if ink in CHANNEL_SCREEN_INVERTED:
+            rolled = 1 - rolled
         rolled.setflags(write=False)
         oracle = _planes(tmp_path, source, f"or-{ink}", noise=rolled, channel_screens=False, width_cm=20)
         np.testing.assert_array_equal(planes[plane], oracle[plane])
