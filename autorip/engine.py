@@ -12,7 +12,7 @@ from PIL import ImageCms, ImageDraw, ImageFont, ImageOps
 from . import ink_curves
 from .imaging import Image
 from scipy import ndimage as ndi
-from .config import Settings
+from .config import Settings, WHITE_DROP_LEVELS
 from .prt import PrtWriter, plane_bytes_for, HEADER_SIZE
 from .paths import move_unique, publish_unique_file
 from . import morph
@@ -1043,6 +1043,10 @@ class Rip:
                         lvl = self._white_levels_rows(full_alpha, a0, None, max(0, c0 - a0), max(0, min(h, c1 - a0)))
                     else:
                         lvl = self._white_levels(full_alpha, a0)
+                    drop = WHITE_DROP_LEVELS[s.white_drop_size]
+                    if drop is not None:
+                        # Mesma cobertura do meio-tom; toda gota do branco com o tamanho escolhido.
+                        lvl = np.where(lvl > 0, np.uint8(drop), np.uint8(0))
                     for pidx in s.white_planes:
                         planes[pidx] = lvl
         for (ly, lx, lab) in labels:                 # etiqueta em K (plano 0)
