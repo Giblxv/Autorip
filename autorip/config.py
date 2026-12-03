@@ -35,6 +35,9 @@ class Settings:
     # Linearização de tinta por canal (autorip/ink_curves.py): "flexiprint"
     # reproduz o volume de tinta do FlexiPrint; "linear" = saída ICC direta.
     ink_curve: str = "flexiprint"
+    # Tela de meio-tom deslocada por tinta (evita ponto sobre ponto e granulação).
+    # False = mesma tela em C, M, Y e K, como até a v0.8.65.
+    channel_screens: bool = True
     # Branco automatico
     white_enabled: bool = True
     white_alpha_threshold: float = 0.02
@@ -119,7 +122,7 @@ class Settings:
             if value < minimum or value > maximum:
                 raise ValueError(f"Configuracao invalida: {name} precisa estar entre {minimum} e {maximum}.")
 
-        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip"):
+        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser verdadeiro ou falso.")
 

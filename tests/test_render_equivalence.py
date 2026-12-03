@@ -55,7 +55,8 @@ def test_rip_preserva_bytes_com_oraculo_anterior_de_reticula(tmp_path, white):
     Image.fromarray(pixels,'RGBA').save(path)
     settings = Settings(dpi_x=300,dpi_y=720,label_enabled=True,
                         margin_top_in=.15,margin_bottom_in=.15,
-                        white_enabled=white, channel_order=['M','Y','K','C'],white_planes=[4,7])
+                        white_enabled=white, channel_order=['M','Y','K','C'],white_planes=[4,7],
+                        channel_screens=False)
     optimized = Rip(settings)
     original = Rip(settings)
     original._halftone = lambda values,y0,thresholds=None:reference_halftone(original,values,y0)
