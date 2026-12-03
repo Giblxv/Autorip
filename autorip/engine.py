@@ -25,6 +25,12 @@ MAX_STRIP_MEMORY_BYTES = 2 * 1024 * 1024 * 1024
 _BYTES_PER_RENDER_PIXEL = 96  # planos, alpha, CMYK float e buffers temporários
 MAX_SOURCE_TRANSFORMS = 8
 THRESHOLD_CACHE_ENTRIES = 4
+# Deslocamento vertical da tela de meio-tom por tinta (linhas). Com a mesma tela
+# em C, M, Y e K, as gotas das tintas caíam umas sobre as outras (ponto sobre
+# ponto), o que granula cinzas, peles e laranjas. Telas deslocadas espalham as
+# tintas como o FlexiPrint (sobreposição ~ independente).
+CHANNEL_SCREEN_ROWS = {"C": 0, "M": 64, "Y": 128, "K": 192}
+CHANNEL_SCREEN_SPAN = max(CHANNEL_SCREEN_ROWS.values())
 THRESHOLD_CACHE_BYTES = 96 * 1024 * 1024
 MAX_SOURCE_PROFILE_BYTES = 2 * 1024 * 1024
 SOURCE_ICC_MIN_PIXELS = 4_000_000
@@ -620,8 +626,10 @@ class Rip:
         levels = []
         for channel in range(4):
             values = raw[..., channel]
-            small = small_lut[channel][values] > ranks
-            large = large_lut[channel][values] > ranks
+            # Uma grade para todas as tintas, ou uma por tinta (C, M, Y, K).
+            screen = ranks[channel] if isinstance(ranks, (list, tuple)) else ranks
+            small = small_lut[channel][values] > screen
+            large = large_lut[channel][values] > screen
             levels.append(self._drop_levels(small, large))
         return levels
 
@@ -992,7 +1000,8 @@ class Rip:
                           and getattr(self._to_cmyk, "__func__", None) is Rip._builtin_to_cmyk
                           and getattr(self._halftone, "__func__", None) is Rip._builtin_halftone
                           and getattr(self._thresholds, "__func__", None) is Rip._builtin_thresholds)
-                ranks = self._threshold_ranks(h, n_dots, a0) if lookup else None
+                span = CHANNEL_SCREEN_SPAN if s.channel_screens else 0
+                ranks = self._threshold_ranks(h + span, n_dots, a0) if lookup else None
                 lookup = ranks is not None
                 if cmyk_source:
                     cmyk = None if k1 == k0 else self._cmyk_strip_levels(rgb)   # já pré-multiplicado
@@ -1016,22 +1025,25 @@ class Rip:
                         np.multiply(full, a, out=cmyk)
                         del full, a
                 o = k0 - a0
-                thresholds = ranks if lookup else self._thresholds(h, n_dots, a0)
-                color_thresholds = thresholds[o:o + (k1 - k0)]
+                thresholds = ranks if lookup else self._thresholds(h + span, n_dots, a0)
+                # Uma grade alta; cada tinta usa a sua fatia (mesma tela, outra fase).
+                screens = {name: thresholds[o + (CHANNEL_SCREEN_ROWS[name] if span else 0):][:k1 - k0]
+                           for name in "CMYK"}
+                color_thresholds = [screens[name] for name in "CMYK"]
                 color_levels = self._opaque_color_levels(rgb, color_thresholds) if lookup else None
                 idx = {"C": 0, "M": 1, "Y": 2, "K": 3}            # ordem do array CMYK do Pillow
                 for pl, name in enumerate(s.channel_order):          # plano -> tinta
                     if k1 == k0:
                         break
                     levels = (color_levels[idx[name]] if color_levels is not None
-                              else self._halftone(cmyk[..., idx[name]], k0, color_thresholds))
+                              else self._halftone(cmyk[..., idx[name]], k0, screens[name]))
                     if o == 0 and levels.shape[0] == h:
                         planes[pl] = levels
                     else:
                         planes[pl] = zero.copy()
                         planes[pl][o:o + levels.shape[0]] = levels
                 # EDT usa buffers grandes: libere a cor e sua tela antes da morfologia.
-                del ranks, color_levels, color_thresholds, thresholds, cmyk, rgb, arr, strip
+                del ranks, color_levels, color_thresholds, screens, thresholds, cmyk, rgb, arr, strip
                 del color_strip, color_alpha
                 if s.white_enabled:
                     binary_alpha = (opaque and s.white_alpha_threshold > 0
