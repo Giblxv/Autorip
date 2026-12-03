@@ -62,7 +62,7 @@ def test_orientacao_exif_e_aplicada_antes_da_imposicao(tmp_path):
     exif[274] = 6
     image.save(path, exif=exif)
     settings = Settings(dpi_x=300, dpi_y=300, margin_top_in=0,
-                        margin_bottom_in=0, label_enabled=False)
+                        margin_bottom_in=0, label_enabled=False, auto_rotate=False)
     info = Rip(settings).process(str(path), str(tmp_path / "exif.PRT"), width_cm=2.54)
     assert info["height_cm"] == pytest.approx(5.08, abs=0.02)
 
@@ -174,7 +174,7 @@ def test_rip_preserva_proporcao_fisica_de_dpi_anisotropico(tmp_path, orientation
     exif[274] = orientation
     Image.new("RGB", (200, 100), "blue").save(path, format=fmt, dpi=(100, 200), exif=exif)
     settings = Settings(dpi_x=300, dpi_y=300, margin_top_in=0,
-                        margin_bottom_in=0, label_enabled=False)
+                        margin_bottom_in=0, label_enabled=False, auto_rotate=False)
     output = tmp_path / "anisotropica.PRT"
     info = Rip(settings).process(str(path), str(output), width_cm=width_cm)
     natural_width, natural_height = (5.08, 1.27) if orientation == 1 else (1.27, 5.08)

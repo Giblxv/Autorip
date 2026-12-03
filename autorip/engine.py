@@ -156,6 +156,24 @@ def _same_volume(first, second):
     return os.stat(first).st_dev == os.stat(second).st_dev
 
 
+def needs_rotation(width_cm, height_cm, max_width_cm):
+    """Gira 90° para usar a maior largura da folha.
+
+    Gira quando a arte é mais alta que larga e a altura cabe na largura máxima
+    de impressão, ou quando a arte só cabe deitada (mais larga que o máximo,
+    altura dentro dele). Medidas em cm; valores inválidos nunca giram.
+    """
+    try:
+        width_cm, height_cm, max_width_cm = float(width_cm), float(height_cm), float(max_width_cm)
+    except (TypeError, ValueError):
+        return False
+    if not all(math.isfinite(v) and v > 0 for v in (width_cm, height_cm, max_width_cm)):
+        return False
+    if height_cm > max_width_cm + 1e-6:
+        return False
+    return height_cm > width_cm + 1e-6 or width_cm > max_width_cm + 1e-6
+
+
 def _safe_source_dpi(value, default=DEFAULT_SOURCE_DPI):
     """Retorna um DPI finito e positivo; metadado ausente ou corrompido usa o padrão."""
     try:
@@ -826,6 +844,18 @@ class Rip:
         im, has_alpha, source_dpi_x, source_dpi_y = loader(png_path, **load_options)
         source_dpi_assumed = bool(getattr(im, "info", {}).get(SOURCE_DPI_ASSUMED))
         try:
+            rotated = False
+            if s.auto_rotate and isinstance(im, Image.Image) and im.width > 0 and im.height > 0:
+                natural_cm = width_cm if width_cm is not None else im.width / source_dpi_x * 2.54
+                ratio = (im.height / source_dpi_y) / (im.width / source_dpi_x)
+                if needs_rotation(natural_cm, natural_cm * ratio, s.max_print_width_cm):
+                    turned = im.transpose(Image.Transpose.ROTATE_270)   # 90° horário
+                    im.close()
+                    im = turned
+                    source_dpi_x, source_dpi_y = source_dpi_y, source_dpi_x
+                    if width_cm is not None:
+                        width_cm = natural_cm * ratio   # mesma arte física, agora deitada
+                    rotated = True
             w_cm = width_cm if width_cm is not None else (im.width / source_dpi_x * 2.54)
             if not np.isfinite(w_cm) or w_cm <= 0:
                 raise ValueError("A largura de impressão precisa ser um número positivo.")
@@ -937,7 +967,7 @@ class Rip:
                               dpi_y=s.dpi_y, has_alpha=has_alpha,
                               source_dpi_x=round(float(source_dpi_x), 2),
                               source_dpi_y=round(float(source_dpi_y), 2),
-                              source_dpi_assumed=source_dpi_assumed)
+                              source_dpi_assumed=source_dpi_assumed, rotated=rotated)
                 if before_publish:
                     preview = dict(result)
                     if wants_digest:
