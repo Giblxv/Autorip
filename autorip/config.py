@@ -11,6 +11,8 @@ import tempfile
 from dataclasses import dataclass, asdict, field
 from urllib.parse import urlsplit
 
+from . import ink_curves
+
 
 @dataclass
 class Settings:
@@ -27,6 +29,9 @@ class Settings:
     margin_top_in: float = 0.5
     margin_bottom_in: float = 0.5
     ink_limit: dict = field(default_factory=lambda: {"C": 100, "M": 100, "Y": 100, "K": 100})
+    # Linearização de tinta por canal (autorip/ink_curves.py): "flexiprint"
+    # reproduz o volume de tinta do FlexiPrint; "linear" = saída ICC direta.
+    ink_curve: str = "flexiprint"
     # Branco automatico
     white_enabled: bool = True
     white_alpha_threshold: float = 0.02
@@ -144,6 +149,8 @@ class Settings:
             raise ValueError("Configuracao invalida: white_planes aceita canais unicos de 4 a 11.")
         if self.white_enabled and not self.white_planes:
             raise ValueError("Configuracao invalida: selecione pelo menos um canal de branco ou desative o branco automatico.")
+        if not isinstance(self.ink_curve, str) or self.ink_curve not in ink_curves.PRESETS:
+            raise ValueError("Configuracao invalida: ink_curve precisa ser " + " ou ".join(sorted(ink_curves.PRESETS)) + ".")
         if not isinstance(self.ink_limit, dict) or set(self.ink_limit) != {"K", "C", "M", "Y"}:
             raise ValueError("Configuracao invalida: ink_limit precisa ter K, C, M e Y.")
         for channel, value in self.ink_limit.items():
