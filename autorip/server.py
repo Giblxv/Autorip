@@ -1008,6 +1008,7 @@ class App:
                 job.update(status="pronto", progress=1.0, out=out, size=job_size_summary(info))
                 job.pop("eta", None)
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
+                     f"{' (girada 90° para usar a largura da folha)' if info.get('rotated') else ''}"
                      f"{source_dpi_note(info)}")
             services = integrations.enabled_services(settings)
             outbox_handled = not services

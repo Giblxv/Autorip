@@ -83,7 +83,7 @@ def test_orcamento_compartilhado_recua_para_uma_thread(tmp_path,monkeypatch):
         names.add(threading.current_thread().name)
         return original(*args,**kwargs)
     monkeypatch.setattr(Rip,'_render',recorded)
-    info=Rip(Settings(label_enabled=False)).process(str(path),str(tmp_path/'bounded.PRT'),width_cm=2.54)
+    info=Rip(Settings(label_enabled=False,auto_rotate=False)).process(str(path),str(tmp_path/'bounded.PRT'),width_cm=2.54)
     assert not any(name.startswith('autorip-render') for name in names)
     assert read_header(info['output_path'])['n_dots']==720
 

@@ -34,6 +34,11 @@ class Settings:
     # Modo rápido experimental: ICC na resolução da arte (antes da reamostragem)
     # e tiras mais altas. PRT ligeiramente diferente; exige prova de impressão.
     experimental_fast_rip: bool = False
+    # Gira a arte 90° quando ela é mais alta que larga (e a altura cabe na
+    # largura máxima de impressão), ou quando só cabe deitada: usa a maior
+    # largura da folha e gasta menos filme.
+    auto_rotate: bool = True
+    max_print_width_cm: float = 58.0
     margin_top_in: float = 0.5
     margin_bottom_in: float = 0.5
     ink_limit: dict = field(default_factory=lambda: {"C": 100, "M": 100, "Y": 100, "K": 100})
@@ -133,7 +138,7 @@ class Settings:
             if value < minimum or value > maximum:
                 raise ValueError(f"Configuracao invalida: {name} precisa estar entre {minimum} e {maximum}.")
 
-        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges"):
+        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser verdadeiro ou falso.")
 
@@ -152,6 +157,7 @@ class Settings:
             raise ValueError("A porta PrintExp precisa estar entre 1 e 65535.")
         number("dpi_y", 72, 9600, integer=True)
         number("intent", 0, 3, integer=True)
+        number("max_print_width_cm", 1, 300)
         number("margin_top_in", 0, 10)
         number("margin_bottom_in", 0, 10)
         number("white_alpha_threshold", 0, 1)
