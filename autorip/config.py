@@ -13,6 +13,11 @@ from urllib.parse import urlsplit
 
 from . import ink_curves
 
+# Padrões antigos que mudaram, por versão. Uma configuração gravada antes da
+# mudança e ainda no padrão antigo passa ao novo; valor escolhido pelo usuário
+# é mantido. v2 (0.8.67): recuo do branco igual ao do FlexiPrint.
+PREVIOUS_DEFAULTS = {2: {"white_choke_mm": 0.10}}
+
 # Nível 2-bit do PRT para cada tamanho de gota do branco (None = meio-tom padrão).
 WHITE_DROP_LEVELS = {"large": None, "medium": 2, "small": 1}
 
@@ -38,10 +43,16 @@ class Settings:
     # Tela de meio-tom deslocada por tinta (evita ponto sobre ponto e granulação).
     # False = mesma tela em C, M, Y e K, como até a v0.8.65.
     channel_screens: bool = True
+    # Bordas e transparência como até a v0.8.66 (branco 0,5·alfa/0,9 e curva de
+    # tinta antes do alfa). False = como o FlexiPrint: branco proporcional ao
+    # alfa e alfa antes da curva.
+    legacy_edges: bool = False
+    # Versão dos padrões gravada no autorip.json; ver PREVIOUS_DEFAULTS.
+    defaults_version: int = 2
     # Branco automatico
     white_enabled: bool = True
     white_alpha_threshold: float = 0.02
-    white_choke_mm: float = 0.10
+    white_choke_mm: float = 0.30   # medido no PRT do FlexiPrint (4 pontos x 11 linhas)
     small_drop_ratio: float = 0.40
     white_density: float = 1.0
     # Tamanho da gota do branco: "large" = gotas grandes (padrão; abaixo de 100%
@@ -122,7 +133,7 @@ class Settings:
             if value < minimum or value > maximum:
                 raise ValueError(f"Configuracao invalida: {name} precisa estar entre {minimum} e {maximum}.")
 
-        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens"):
+        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser verdadeiro ou falso.")
 
@@ -159,6 +170,8 @@ class Settings:
             raise ValueError("Configuracao invalida: white_planes aceita canais unicos de 4 a 11.")
         if self.white_enabled and not self.white_planes:
             raise ValueError("Configuracao invalida: selecione pelo menos um canal de branco ou desative o branco automatico.")
+        if type(self.defaults_version) is not int or self.defaults_version < 1:
+            raise ValueError("Configuracao invalida: defaults_version precisa ser inteiro positivo.")
         if not isinstance(self.white_drop_size, str) or self.white_drop_size not in WHITE_DROP_LEVELS:
             raise ValueError("Configuracao invalida: white_drop_size precisa ser large, medium ou small.")
         if not isinstance(self.ink_curve, str) or self.ink_curve not in ink_curves.PRESETS:
@@ -261,6 +274,14 @@ class Settings:
             for key, value in data.items():
                 if key in settings.__dataclass_fields__:
                     setattr(settings, key, value)
+            stored = data.get("defaults_version", 1)
+            if type(stored) is int:
+                current = Settings.__dataclass_fields__["defaults_version"].default
+                for version in range(stored + 1, current + 1):
+                    for key, old in PREVIOUS_DEFAULTS.get(version, {}).items():
+                        if key in data and data[key] == old:
+                            setattr(settings, key, Settings.__dataclass_fields__[key].default)
+                settings.defaults_version = max(stored, current)
         if base is not None:
             settings.canonicalize_folders(base)
         return settings.validate()
