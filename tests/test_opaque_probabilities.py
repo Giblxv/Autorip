@@ -23,17 +23,20 @@ def test_all_256_cutoffs_match_search_of_all_original_thresholds(ratio, limits):
     assert not small.flags.writeable and not large.flags.writeable
 
 
+@pytest.mark.parametrize("curve", ["linear", "flexiprint"])
 @pytest.mark.parametrize("ratio", [.05, .4, .95])
 @pytest.mark.parametrize("limits", [dict(C=100, M=100, Y=100, K=100), dict(C=0, M=35.5, Y=88.25, K=100)])
-def test_opaque_levels_match_reference_at_adjacent_thresholds(ratio, limits):
-    rip = Rip(Settings(small_drop_ratio=ratio, ink_limit=limits))
+def test_opaque_levels_match_reference_at_adjacent_thresholds(ratio, limits, curve):
+    from autorip import ink_curves
+    rip = Rip(Settings(small_drop_ratio=ratio, ink_limit=limits, ink_curve=curve))
     # Varia cada byte RGB; a prova da tabela acima inclui tambem todo o canal K.
     values = np.arange(256, dtype=np.uint8)
     pixels = np.stack([values, np.roll(values, 67), values[::-1]], axis=1)[None, ...]
     source = Image.fromarray(pixels)
     before = source.tobytes()
-    volumes = rip._to_cmyk(source)
-    cutoff_tables = rip._opaque_cutoffs(ratio, tuple(limits[key] / 100 for key in "CMYK"))
+    volumes = ink_curves.apply_cmyk(curve, rip._to_cmyk(source))
+    cutoff_tables = rip._opaque_cutoffs(ratio, tuple(limits[key] / 100 for key in "CMYK"),
+                                        None if curve == "linear" else curve)
     raw = np.asarray(source.convert("CMYK"))
     for channel in range(4):
         for table in cutoff_tables:

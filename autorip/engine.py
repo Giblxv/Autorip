@@ -9,6 +9,7 @@ from collections import OrderedDict
 from functools import lru_cache
 import numpy as np
 from PIL import ImageCms, ImageDraw, ImageFont, ImageOps
+from . import ink_curves
 from .imaging import Image
 from scipy import ndimage as ndi
 from .config import Settings
@@ -564,10 +565,13 @@ class Rip:
 
     @staticmethod
     @lru_cache(maxsize=16)
-    def _opaque_cutoffs(ratio, limits):
+    def _opaque_cutoffs(ratio, limits, curve=None):
         values = np.arange(256, dtype=np.float32)[:, None] / 255.0
         values = values * np.asarray(limits, dtype=np.float32)
         np.clip(values, 0, 1, out=values)
+        if curve is not None:
+            for channel, name in enumerate("CMYK"):
+                values[:, channel] = ink_curves.apply_values(curve, values[:, channel], name)
         def cutoff(probability):
             count = np.ceil(probability.astype(np.float64) * 65536 - .5)
             return np.clip(count, 0, 65536).T.astype(np.uint32, order="C")
@@ -611,7 +615,8 @@ class Rip:
         finally:
             color.close()
         limits = tuple(self.s.ink_limit.get(key, 100) / 100.0 for key in "CMYK")
-        small_lut, large_lut = self._opaque_cutoffs(self.s.small_drop_ratio, limits)
+        curve = self.s.ink_curve if ink_curves.curve(self.s.ink_curve) is not None else None
+        small_lut, large_lut = self._opaque_cutoffs(self.s.small_drop_ratio, limits, curve)
         levels = []
         for channel in range(4):
             values = raw[..., channel]
@@ -993,8 +998,23 @@ class Rip:
                     cmyk = None if k1 == k0 else self._cmyk_strip_levels(rgb)   # já pré-multiplicado
                 else:
                     cmyk = None if lookup or k1 == k0 else self._to_cmyk(rgb)
+                    if cmyk is not None:
+                        # Linearização por canal antes do alfa: borda parcial = fração da tinta cheia.
+                        ink_curves.apply_cmyk(s.ink_curve, cmyk)
                 if not opaque and not cmyk_source and cmyk is not None:
                     cmyk *= color_alpha[..., None]  # tinta somente onde há arte, sem duplicar CMYK
+                if cmyk_source and cmyk is not None and ink_curves.curve(s.ink_curve) is not None:
+                    # CMYK pré-multiplicado: aplique a curva à cor cheia e devolva o alfa,
+                    # como no caminho padrão (curva antes do alfa).
+                    if opaque:
+                        ink_curves.apply_cmyk(s.ink_curve, cmyk)
+                    else:
+                        a = color_alpha[..., None]
+                        full = np.divide(cmyk, a, out=np.zeros_like(cmyk), where=a > 0)
+                        np.clip(full, 0, 1, out=full)
+                        ink_curves.apply_cmyk(s.ink_curve, full)
+                        np.multiply(full, a, out=cmyk)
+                        del full, a
                 o = k0 - a0
                 thresholds = ranks if lookup else self._thresholds(h, n_dots, a0)
                 color_thresholds = thresholds[o:o + (k1 - k0)]
