@@ -13,6 +13,9 @@ from urllib.parse import urlsplit
 
 from . import ink_curves
 
+# Nível 2-bit do PRT para cada tamanho de gota do branco (None = meio-tom padrão).
+WHITE_DROP_LEVELS = {"large": None, "medium": 2, "small": 1}
+
 
 @dataclass
 class Settings:
@@ -38,6 +41,10 @@ class Settings:
     white_choke_mm: float = 0.10
     small_drop_ratio: float = 0.40
     white_density: float = 1.0
+    # Tamanho da gota do branco: "large" = gotas grandes (padrão; abaixo de 100%
+    # de densidade mistura pequenas e grandes), "medium" = toda gota do branco
+    # no nível 2 do PRT, "small" = toda gota do branco no nível 1.
+    white_drop_size: str = "large"
     white_fill_holes_mm: float = 0.30
     white_planes: list = field(default_factory=lambda: [4])
     offline_mode: bool = True
@@ -149,6 +156,8 @@ class Settings:
             raise ValueError("Configuracao invalida: white_planes aceita canais unicos de 4 a 11.")
         if self.white_enabled and not self.white_planes:
             raise ValueError("Configuracao invalida: selecione pelo menos um canal de branco ou desative o branco automatico.")
+        if not isinstance(self.white_drop_size, str) or self.white_drop_size not in WHITE_DROP_LEVELS:
+            raise ValueError("Configuracao invalida: white_drop_size precisa ser large, medium ou small.")
         if not isinstance(self.ink_curve, str) or self.ink_curve not in ink_curves.PRESETS:
             raise ValueError("Configuracao invalida: ink_curve precisa ser " + " ou ".join(sorted(ink_curves.PRESETS)) + ".")
         if not isinstance(self.ink_limit, dict) or set(self.ink_limit) != {"K", "C", "M", "Y"}:
