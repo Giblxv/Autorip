@@ -102,6 +102,39 @@ try {
     Invoke-RestMethod -Uri "$baseUrl/api/shutdown" -Method Post -ContentType 'application/json' `
         -Headers @{'X-Token' = $login.token} -Body '{}' | Out-Null
     if (-not $app.WaitForExit(30000) -or $app.ExitCode -ne 0) { throw 'O aplicativo instalado não encerrou corretamente.' }
+    # Reinstalação: atualizar mantém a configuração; remover e instalar do zero
+    # desinstala a versão anterior; /WIPECONFIG apaga só a configuração.
+    $appData = Join-Path $env:APPDATA 'AutoRIP'
+    $keepArt = Join-Path $appData 'impressos\arte-do-cliente.png'
+    New-Item -ItemType Directory -Force -Path (Split-Path $keepArt) | Out-Null
+    [System.IO.File]::WriteAllBytes($keepArt, [byte[]](1, 2, 3))
+    $marker = 'smoke-' + [guid]::NewGuid().ToString('N')
+    foreach ($step in @(
+            @{name = 'atualizar'; extra = @(); keepsConfig = $true},
+            @{name = 'remover e instalar'; extra = @('/CLEANINSTALL=1'); keepsConfig = $true},
+            @{name = 'remover, apagar configuração e instalar'; extra = @('/CLEANINSTALL=1', '/WIPECONFIG=1'); keepsConfig = $false})) {
+        $agentSettings = Get-Content -LiteralPath $agentConfig -Raw | ConvertFrom-Json
+        $agentSettings | Add-Member -NotePropertyName smoke_marker -NotePropertyValue $marker -Force
+        [System.IO.File]::WriteAllText($agentConfig, ($agentSettings | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+        $log = Join-Path $smokeRoot ('reinstall-' + [guid]::NewGuid().ToString('N') + '.log')
+        $again = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES',
+            '/NORESTART', '/SP-', '/NOICONS', '/TASKS=""', ('/DIR="{0}"' -f $installation), ('/LOG="{0}"' -f $log)) + $step.extra)
+        if ($again.ExitCode -ne 0) { throw "Reinstalação ($($step.name)) retornou $($again.ExitCode)." }
+        if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne
+            (Get-FileHash -LiteralPath $compiled -Algorithm SHA256).Hash) {
+            throw "Reinstalação ($($step.name)): executável incorreto."
+        }
+        if (-not (Test-Path -LiteralPath $agentConfig)) { throw "Reinstalação ($($step.name)): print-agent.json ausente." }
+        $kept = (Get-Content -LiteralPath $agentConfig -Raw | ConvertFrom-Json).smoke_marker -eq $marker
+        if ($kept -ne $step.keepsConfig) { throw "Reinstalação ($($step.name)): configuração mantida = $kept." }
+        $uninstallLog = Get-Content -LiteralPath $log -Raw
+        if (($step.extra.Count -gt 0) -ne ($uninstallLog -match 'AutoRIP-clean-install: uninstalling')) {
+            Write-Host $uninstallLog
+            throw "Reinstalação ($($step.name)): desinstalação anterior inesperada ou ausente."
+        }
+        if (-not (Test-Path -LiteralPath $keepArt)) { throw "Reinstalação ($($step.name)) apagou artes do usuário." }
+        Write-Host "Reinstalação aprovada: $($step.name)."
+    }
     Write-Host "SMOKE APROVADO: instalação íntegra, PrintExpAgent instalado, uipi_guard ativo, versão $ExpectedVersion, API protegida, porta real e encerramento."
 } finally {
     if ($null -ne $listener) { $listener.Stop() }

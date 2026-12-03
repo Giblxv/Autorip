@@ -1,6 +1,6 @@
 ; AutoRIP - instalador (Inno Setup 6). Compile com: ISCC installer.iss  (build_windows.bat ja faz isso)
 #define AppName "AutoRIP"
-#define AppVersion "0.8.64"
+#define AppVersion "0.8.65"
 #define AppExe "AutoRIP.exe"
 
 [Setup]
@@ -93,13 +93,194 @@ var
   AndroidQrImage, IosQrImage: TBitmapImage;
   AndroidQrLabel, IosQrLabel, MobileAppsNote: TNewStaticText;
   GoogleDriveRoot: String;
+  ExistingPage: TWizardPage;
+  UpdateRadio, CleanRadio: TNewRadioButton;
+  WipeConfigCheck: TNewCheckBox;
+  ExistingVersion, ExistingUninstaller: String;
 
 function GetDriveType(lpRootPathName: String): Cardinal;
   external 'GetDriveTypeW@kernel32.dll stdcall';
 
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B1F2D7C-4A0E-4C57-9E53-A07A4B1D0C11}_is1';
+
+{ Instalação anterior registrada pelo próprio Inno Setup (por usuário ou por máquina). }
+function FindExistingInstall(var Version, Uninstaller: String): Boolean;
+begin
+  Version := '';
+  Uninstaller := '';
+  if not RegQueryStringValue(HKCU, UninstallKey, 'UninstallString', Uninstaller) then
+    RegQueryStringValue(HKLM, UninstallKey, 'UninstallString', Uninstaller);
+  if not RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', Version) then
+    RegQueryStringValue(HKLM, UninstallKey, 'DisplayVersion', Version);
+  Uninstaller := RemoveQuotes(Uninstaller);
+  Result := (Uninstaller <> '') and FileExists(Uninstaller);
+end;
+
+{ Também pela linha de comando (instalação silenciosa e smoke do CI):
+  /CLEANINSTALL=1 remove a versão anterior; /WIPECONFIG=1 apaga a configuração. }
+function CleanInstallChosen: Boolean;
+begin
+  Result := (ExistingPage <> nil) and (CleanRadio.Checked or (ExpandConstant('{param:CLEANINSTALL|0}') = '1'));
+end;
+
+function WipeConfigChosen: Boolean;
+begin
+  Result := CleanInstallChosen() and (WipeConfigCheck.Checked or (ExpandConstant('{param:WIPECONFIG|0}') = '1'));
+end;
+
 function IsUpgrade: Boolean;
 begin
-  Result := FileExists(ExpandConstant('{userappdata}\AutoRIP\autorip.json'));
+  { Começar do zero apagando a configuração: refaça a configuração inicial. }
+  Result := (not WipeConfigChosen()) and FileExists(ExpandConstant('{userappdata}\AutoRIP\autorip.json'));
+end;
+
+procedure UpdateExistingChoice(Sender: TObject);
+begin
+  WipeConfigCheck.Enabled := CleanRadio.Checked;
+  if not CleanRadio.Checked then
+    WipeConfigCheck.Checked := False;
+end;
+
+procedure CreateExistingPage;
+var
+  Info, Note: TNewStaticText;
+  Caption: String;
+begin
+  if not FindExistingInstall(ExistingVersion, ExistingUninstaller) then
+    Exit;
+  if ExistingVersion = '' then
+    Caption := 'O AutoRIP já está instalado neste computador.'
+  else
+    Caption := 'O AutoRIP ' + ExistingVersion + ' já está instalado neste computador.';
+  Caption := Caption + ' Esta é a versão {#AppVersion}.';
+  ExistingPage := CreateCustomPage(wpWelcome, 'AutoRIP já instalado', 'Escolha como instalar a versão {#AppVersion}.');
+
+  Info := TNewStaticText.Create(ExistingPage);
+  Info.Parent := ExistingPage.Surface;
+  Info.Left := 0;
+  Info.Top := 0;
+  Info.Width := ExistingPage.SurfaceWidth;
+  Info.AutoSize := False;
+  Info.WordWrap := True;
+  Info.Height := ScaleY(32);
+  Info.Caption := Caption;
+
+  UpdateRadio := TNewRadioButton.Create(ExistingPage);
+  UpdateRadio.Parent := ExistingPage.Surface;
+  UpdateRadio.Left := 0;
+  UpdateRadio.Top := Info.Top + Info.Height + ScaleY(8);
+  UpdateRadio.Width := ExistingPage.SurfaceWidth;
+  UpdateRadio.Height := ScaleY(20);
+  UpdateRadio.Caption := 'Atualizar (recomendado): mantém configurações, senha, pastas e atalhos';
+  UpdateRadio.Font.Style := [fsBold];
+  UpdateRadio.Checked := True;
+  UpdateRadio.OnClick := @UpdateExistingChoice;
+
+  CleanRadio := TNewRadioButton.Create(ExistingPage);
+  CleanRadio.Parent := ExistingPage.Surface;
+  CleanRadio.Left := 0;
+  CleanRadio.Top := UpdateRadio.Top + UpdateRadio.Height + ScaleY(10);
+  CleanRadio.Width := ExistingPage.SurfaceWidth;
+  CleanRadio.Height := ScaleY(20);
+  CleanRadio.Caption := 'Remover a versão instalada e instalar a nova do zero';
+  CleanRadio.Font.Style := [fsBold];
+  CleanRadio.OnClick := @UpdateExistingChoice;
+
+  WipeConfigCheck := TNewCheckBox.Create(ExistingPage);
+  WipeConfigCheck.Parent := ExistingPage.Surface;
+  WipeConfigCheck.Left := ScaleX(20);
+  WipeConfigCheck.Top := CleanRadio.Top + CleanRadio.Height + ScaleY(6);
+  WipeConfigCheck.Width := ExistingPage.SurfaceWidth - ScaleX(20);
+  WipeConfigCheck.Height := ScaleY(20);
+  WipeConfigCheck.Caption := 'Também apagar configurações, senha do painel e contas das integrações';
+  WipeConfigCheck.Enabled := False;
+
+  Note := TNewStaticText.Create(ExistingPage);
+  Note.Parent := ExistingPage.Surface;
+  Note.Left := ScaleX(20);
+  Note.Top := WipeConfigCheck.Top + WipeConfigCheck.Height + ScaleY(6);
+  Note.Width := ExistingPage.SurfaceWidth - ScaleX(20);
+  Note.AutoSize := False;
+  Note.WordWrap := True;
+  Note.Height := ScaleY(60);
+  Note.Caption := 'O AutoRIP precisa estar fechado. Artes e arquivos .PRT nas pastas de entrada, saída, impressos, concluídos e erros nunca são apagados.';
+end;
+
+{ Configuração e estado do AutoRIP; as pastas de artes ficam intactas. }
+procedure WipeConfigFiles;
+var
+  Dir: String;
+  Names: array of String;
+  I: Integer;
+begin
+  Dir := ExpandConstant('{userappdata}\AutoRIP\');
+  SetArrayLength(Names, 10);
+  Names[0] := 'autorip.json';
+  Names[1] := 'auth.json';
+  Names[2] := 'hot_folders.json';
+  Names[3] := 'outbox.json';
+  Names[4] := 'trello_seen.json';
+  Names[5] := 'window.json';
+  Names[6] := 'panel.json';
+  Names[7] := 'print-agent.json';
+  Names[8] := 'logo.png';
+  Names[9] := 'watermark.png';
+  Log('AutoRIP-clean-install: removing configuration files from ' + Dir);
+  for I := 0 to GetArrayLength(Names) - 1 do
+    DeleteFile(Dir + Names[I]);
+end;
+
+{ Desinstala a versão anterior sem perguntas e espera terminar. O desinstalador
+  do Inno se copia para a pasta temporária e sai, então espere o registro sumir. }
+function RunPreviousUninstaller: String;
+var
+  ResultCode, Waited: Integer;
+  Version, Uninstaller: String;
+begin
+  Result := '';
+  Log('AutoRIP-clean-install: uninstalling previous version ' + ExistingVersion + ': ' + ExistingUninstaller);
+  if not Exec(ExistingUninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode) then
+  begin
+    Result := 'Não foi possível executar o desinstalador da versão anterior (' + SysErrorMessage(ResultCode) + ').';
+    Exit;
+  end;
+  Waited := 0;
+  { O desinstalador apaga o próprio unins*.exe por último. }
+  while (FindExistingInstall(Version, Uninstaller) or FileExists(ExistingUninstaller)) and (Waited < 240) do
+  begin
+    Sleep(500);
+    Waited := Waited + 1;
+  end;
+  if FindExistingInstall(Version, Uninstaller) or FileExists(ExistingUninstaller) then
+    Result := 'A versão anterior não foi removida. Feche o AutoRIP (e o agente do PrintExp) e execute o instalador de novo.';
+end;
+
+function ProcessRunning(const ExeName: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := Exec(ExpandConstant('{cmd}'), '/C tasklist /FI "IMAGENAME eq ' + ExeName + '" /NH | find /I "' + ExeName + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if CleanInstallChosen() then
+  begin
+    while ProcessRunning('{#AppExe}') or ProcessRunning('PrintExpAgent.exe') do
+      if WizardSilent() or (MsgBox('Feche o AutoRIP e o agente do PrintExp (inclusive o ícone perto do relógio) e clique em Repetir.',
+          mbError, MB_RETRYCANCEL) <> IDRETRY) then
+      begin
+        Result := 'Instalação cancelada: o AutoRIP continua aberto. Nada foi removido.';
+        Exit;
+      end;
+    Result := RunPreviousUninstaller();
+    if (Result = '') and WipeConfigChosen() then
+      WipeConfigFiles();
+  end;
 end;
 
 function FindPrintExp: String;
@@ -237,6 +418,8 @@ begin
   WizardForm.WelcomeLabel1.Font.Size := 16;
   WizardForm.FinishedHeadingLabel.Font.Name := 'Comic Sans MS';
   WizardForm.FinishedHeadingLabel.Font.Size := 16;
+
+  CreateExistingPage();
 
   FoldersPage := CreateInputDirPage(wpSelectTasks, CustomMessage('PgFoldersTitle'), CustomMessage('PgFoldersDesc'),
     CustomMessage('PgFoldersSub'), False, '');
