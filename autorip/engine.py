@@ -178,8 +178,10 @@ class _Screens(list):
     """Telas C, M, Y, K do caminho por tabela; `rows` = (linha inicial, invertida) de cada uma.
 
     Uma tela None é montada só se precisar (a grade inversa dispensa a tela da tira).
+    `out` (opcional): destino de cada tinta, já dentro do plano final da tira.
     """
     rows = None
+    out = None
 
 
 def _greater_tiled(values, band, y0):
@@ -694,18 +696,22 @@ class Rip:
         ratio = self.s.small_drop_ratio
         opaque_small, opaque_large = self._opaque_cutoffs(ratio, limits, curve)
         rows = screen_rows = getattr(ranks, "rows", None)
+        out = getattr(ranks, "out", None)
         partial = None
         if alpha is not None:
             # Transparência: a tinta depende só do par (alfa, CMYK) de 8 bits.
             # Alfa 255 = tabela opaca e alfa 0 = sem tinta; só a borda (0 < alfa < 255)
             # precisa da tabela (alfa, CMYK).
-            partial = np.nonzero((alpha != 0) & (alpha != 255)) if rows is not None else None
-            if partial is None or partial[0].size * 4 > alpha.size:
+            # 0 < alfa < 255  <=>  (alfa - 1) mod 256 < 254. Índices planos: o
+            # np.nonzero 2-D custa vários ms por tira mesmo com poucas bordas.
+            partial = (np.flatnonzero(np.subtract(alpha, 1, dtype=np.uint8) < 254)
+                       if rows is not None else None)
+            if partial is None or partial.size * 4 > alpha.size:
                 rows = None
         edge = None
-        if rows is not None and alpha is not None and partial[0].size:
-            ys, xs = partial
-            flat = np.add(np.multiply(ys, alpha.shape[1], dtype=np.intp), xs)
+        if rows is not None and alpha is not None and partial.size:
+            flat = partial
+            ys, xs = np.divmod(flat, alpha.shape[1])
             tile = None
             if self._opaque_ranks.shape == (256, 256):
                 # Índice na tela 256 × 256 em uint16: (y & 255) << 8 | (x & 255). A fase
@@ -740,7 +746,7 @@ class Rip:
                     values = np.bitwise_or(np.left_shift(alpha, 8, dtype=np.uint16), values, dtype=np.uint16)
                 small = small_lut[channel][values] > screen
                 large = large_lut[channel][values] > screen
-                levels.append(self._drop_levels(small, large))
+                levels.append(self._levels_into(small, large, None if out is None else out[channel]))
                 continue
             # corte[v] > limiar  <=>  v > inverso[limiar] (corte monotônico): compare
             # bytes com a grade inversa, sem buscar na tabela pixel a pixel.
@@ -748,7 +754,7 @@ class Rip:
             width = values.shape[1]
             small = _greater_tiled(values, self._inverse_band(inverse[0], width), y0)
             large = _greater_tiled(values, self._inverse_band(inverse[1], width), y0)
-            level = self._drop_levels(small, large)
+            level = self._levels_into(small, large, None if out is None else out[channel])
             del small, large
             if edge is not None:
                 # Bordas: índices planos (take/put 1-D) e limiar lido direto da tela 256×256.
@@ -858,11 +864,20 @@ class Rip:
 
     _builtin_thresholds = _thresholds
 
+    def _levels_into(self, small, large, out):
+        """_drop_levels escrito em `out`; respeita um _drop_levels substituído (2 argumentos)."""
+        if out is None:
+            return self._drop_levels(small, large)
+        if self._drop_levels is Rip._drop_levels:
+            return Rip._drop_levels(small, large, out)
+        out[...] = self._drop_levels(small, large)
+        return out
+
     @staticmethod
-    def _drop_levels(small, large):
+    def _drop_levels(small, large, out=None):
         # Mapas booleanos de mesma forma; saida privada com niveis 0, 1 ou 3.
         small, large = np.asarray(small), np.asarray(large)
-        levels = np.empty_like(large, dtype=np.uint8)
+        levels = np.empty_like(large, dtype=np.uint8) if out is None else out
         np.multiply(large, np.uint8(3), out=levels)
         np.maximum(levels, small, out=levels)
         return levels
@@ -1322,6 +1337,12 @@ class Rip:
                     color_thresholds.rows = [(a0 + o + (CHANNEL_SCREEN_ROWS[name] if span else 0),
                                               bool(span) and name in CHANNEL_SCREEN_INVERTED)
                                              for name in "CMYK"]
+                color_planes = None
+                if lookup and k1 > k0:
+                    # Níveis escritos direto no plano final da tira (halo zerado, não
+                    # tocado), sem cópia de um plano do núcleo para outro com halo.
+                    color_planes = [np.zeros((h, n_dots), np.uint8) for _ in range(4)]
+                    color_thresholds.out = [plane[o:o + (k1 - k0)] for plane in color_planes]
                 if not lookup:
                     color_levels = None
                 elif opaque:
@@ -1333,6 +1354,12 @@ class Rip:
                 for pl, name in enumerate(s.channel_order):          # plano -> tinta
                     if k1 == k0:
                         break
+                    if color_planes is not None:
+                        levels = color_levels[idx[name]]
+                        target = color_planes[idx[name]]
+                        if levels.base is target or levels is target:
+                            planes[pl] = target
+                            continue
                     levels = (color_levels[idx[name]] if color_levels is not None
                               else self._halftone(cmyk[..., idx[name]], k0, screens[name]))
                     if o == 0 and levels.shape[0] == h:
@@ -1342,7 +1369,7 @@ class Rip:
                         planes[pl][o:o + levels.shape[0]] = levels
                 # EDT usa buffers grandes: libere a cor e sua tela antes da morfologia.
                 white_arr = arr if white_u8 else None
-                del color_levels, color_thresholds, screens, thresholds, cmyk, rgb, arr, strip
+                del color_levels, color_planes, color_thresholds, screens, thresholds, cmyk, rgb, arr, strip
                 del color_strip, color_alpha
                 if white_u8:
                     full_u8 = np.zeros((h, n_dots), np.uint8)
