@@ -104,3 +104,22 @@ def test_prt_igual_em_folha_com_logos(tmp_path, monkeypatch):
     whole = Rip(settings).process(str(source), str(tmp_path / "inteira.PRT"), width_cm=10)
     with open(fast["output_path"], "rb") as a, open(whole["output_path"], "rb") as b:
         assert a.read() == b.read()
+
+
+@pytest.mark.parametrize("projection", [True, False])
+def test_colunas_usadas_contam_todas_as_bandas(projection):
+    from autorip.engine import _used_columns
+    pixels = np.zeros((4, 9, 4), np.uint8)
+    pixels[1, 2] = (9, 0, 0, 0)          # só cor (alfa 0): ainda é conteúdo
+    pixels[3, 5] = (0, 0, 0, 7)          # só alfa
+    pixels[0, 8] = (0, 0, 3, 0)
+    image = Image.frombuffer("RGBa", (9, 4), pixels.tobytes(), "raw", "RGBa", 0, 1)
+    if not projection:
+        class Raster:                    # Pillow sem getprojection: leitura do raster
+            im, width = object(), 9
+
+            def __array__(self, dtype=None, copy=None):
+                return pixels
+        image = Raster()
+    used = _used_columns(image)
+    assert used.tolist() == [False, False, True, False, False, True, False, False, True]
