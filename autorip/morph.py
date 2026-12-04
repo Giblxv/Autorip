@@ -34,16 +34,8 @@ def erode(mask, mm, dpi_x, dpi_y):
     if not radius or not mask.any():
         return mask
     if mask.all():
-        # O fundo mais próximo está em uma das quatro bordas externas.
-        axes = []
-        for size, step in zip(mask.shape, sampling):
-            distance = np.minimum(np.arange(1, size + 1, dtype=np.float64),
-                                  np.arange(size, 0, -1, dtype=np.float64))
-            distance *= step
-            np.square(distance, out=distance)
-            np.sqrt(distance, out=distance)
-            axes.append(distance > radius)
-        return axes[0][:, None] & axes[1][None, :]
+        rows, columns = _border_axes(mask.shape, radius, sampling)
+        return rows[:, None] & columns[None, :]
     bounds = _compact_bounds(mask)
     if bounds is not None:
         y0, y1, x0, x1 = bounds
@@ -51,6 +43,34 @@ def erode(mask, mm, dpi_x, dpi_y):
         out[y0:y1, x0:x1] = _erode_region(mask[y0:y1, x0:x1], radius, sampling)
         return out
     return _erode_region(mask, radius, sampling)
+
+
+def _border_axes(shape, radius, sampling):
+    """Erosão da máscara toda cheia: o fundo mais próximo está numa das quatro
+    bordas externas. Devolve (linhas, colunas) mantidas; o resultado é o produto."""
+    axes = []
+    for size, step in zip(shape, sampling):
+        distance = np.minimum(np.arange(1, size + 1, dtype=np.float64),
+                              np.arange(size, 0, -1, dtype=np.float64))
+        distance *= step
+        np.square(distance, out=distance)
+        np.sqrt(distance, out=distance)
+        axes.append(distance > radius)
+    return axes[0], axes[1]
+
+
+def close_and_erode_full(shape, fill_mm, choke_mm, dpi_x, dpi_y):
+    """close_and_erode de uma máscara toda cheia, fatorada em (linhas, colunas).
+
+    Fechar a máscara cheia a preserva; o recuo vem só das bordas externas.
+    O resultado de close_and_erode(np.ones(shape)) é linhas[:, None] & colunas.
+    """
+    probe = np.ones((1, 1), dtype=bool)
+    _parameters(probe, fill_mm, dpi_x, dpi_y)
+    _, choke, sampling = _parameters(probe, choke_mm, dpi_x, dpi_y)
+    if not choke:
+        return np.ones(shape[0], dtype=bool), np.ones(shape[1], dtype=bool)
+    return _border_axes(shape, choke, sampling)
 
 
 def _compact_bounds(mask):

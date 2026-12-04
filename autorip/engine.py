@@ -1270,6 +1270,26 @@ class Rip:
         s = self.s
         if s.white_density == 0 or not alpha.any():
             return np.zeros(alpha.shape, dtype=np.uint8)
+        if (alpha.dtype == np.bool_ and s.white_alpha_threshold > 0 and k1 > k0
+                and self._binary_white_native(thresholds) and self._drop_levels is Rip._drop_levels
+                and alpha.all()):
+            # Tira toda coberta (arte opaca): fechar a máscara cheia a preserva e o
+            # recuo só vem das bordas externas, um produto (linhas × colunas). O
+            # branco é o ladrilho da tela vezes as colunas mantidas; linhas recuadas
+            # e o halo ficam zero. Mesmos níveis, sem máscara nem morfologia na tira.
+            rows_kept, columns_kept = morph.close_and_erode_full(
+                alpha.shape, s.white_fill_holes_mm, s.white_choke_mm, s.dpi_x, s.dpi_y)
+            levels = np.zeros(alpha.shape, dtype=np.uint8)
+            band = self._inverse_band(self._binary_white_pattern(), alpha.shape[1])
+            ny = band.shape[0]
+            row, phase = k0, (y0 + k0) % ny
+            while row < k1:
+                count = min(ny - phase, k1 - row)
+                np.multiply(band[phase:phase + count], columns_kept, out=levels[row:row + count])
+                row += count
+                phase = 0
+            levels[k0:k1][~rows_kept[k0:k1]] = 0
+            return levels
         # fecha furos de meio-tom / areas claras: cobertura = alpha >= limiar
         original_mask = alpha >= s.white_alpha_threshold
         # Fechamento + recuo em bits, sem desempacotar entre as etapas (mesmo resultado).
@@ -1368,15 +1388,19 @@ class Rip:
         levels[k0:k1] = self._drop_levels(small, large)
         return levels
 
+    def _binary_white_native(self, thresholds):
+        """O branco binário pode usar a tela nativa (ladrilho de níveis)?"""
+        return (thresholds is None and self.noise is self._opaque_noise and not self.noise.flags.writeable
+                and getattr(self._halftone, "__func__", None) is Rip._builtin_halftone
+                and getattr(self._thresholds, "__func__", None) is Rip._builtin_thresholds)
+
     def _white_core_levels(self, a, original_mask, mask, y0, thresholds):
         s = self.s
         # niveis: borda (alpha parcial) = 1, miolo = 3
         # densidade 100% = tudo gota grande (3); abaixo disso: gotas pequenas + grandes esparsas
         if a.dtype == np.bool_ and s.white_alpha_threshold > 0:
             # Alfa binario: todo pixel preservado/preenchido usa a mesma densidade.
-            if (thresholds is None and self.noise is self._opaque_noise and not self.noise.flags.writeable
-                    and getattr(self._halftone, "__func__", None) is Rip._builtin_halftone
-                    and getattr(self._thresholds, "__func__", None) is Rip._builtin_thresholds):
+            if self._binary_white_native(thresholds):
                 return self._binary_white_levels(mask, y0)
             dens = np.where(mask, np.float32(s.white_density), np.float32(0))
         elif a.dtype == np.float32 and not s.legacy_edges:
