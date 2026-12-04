@@ -159,6 +159,20 @@ def _image_array(image, mode=None, transform=None):
             converted.close()
 
 
+def _used_columns(image):
+    """Colunas com algum byte diferente de zero (todas as bandas).
+
+    A projeção do Pillow (C, sem cópia) diz por coluna se há pixel diferente de
+    zero; sem ela, a leitura do raster inteiro, como antes.
+    """
+    projection = getattr(image.im, "getprojection", None)
+    if projection is not None:
+        columns = projection()[0]
+        if len(columns) == image.width:
+            return np.frombuffer(columns, np.uint8) != 0
+    return np.asarray(image).any(axis=(0, 2))
+
+
 def _column_runs(used, gap):
     """Trechos [x0, x1) de colunas usadas; buracos de até ``gap`` colunas são unidos."""
     index = np.flatnonzero(used)
@@ -204,8 +218,15 @@ class _SplitStrip:
         # Banda da vertical: largura da arte (não a do PRT), cópia pequena; a
         # horizontal sem box usa os mesmos coeficientes do resize único.
         with self.vertical.getchannel("a") as vertical_alpha, \
-                self._oriented(vertical_alpha.resize((self.width, self.height), Image.LANCZOS)) as band:
-            return _image_array(band)
+                vertical_alpha.resize((self.width, self.height), Image.LANCZOS) as band:
+            alpha = _image_array(band)
+        if not self.mirror:
+            return alpha
+        # Espelho no NumPy (cópia invertida, ~2× mais rápida que o transpose do
+        # Pillow seguido da conversão para array): mesmos bytes.
+        alpha = np.ascontiguousarray(alpha[:, ::-1])
+        alpha.setflags(write=False)
+        return alpha
 
     def crop(self, box):
         if tuple(box) != (0, self.core0, self.width, self.core1):
@@ -761,7 +782,7 @@ class Rip:
             y1 = min(im.height, math.ceil(box[3] + support) + 2)
             if y1 > y0:
                 with im.crop((0, y0, width, y1)) as rows:
-                    used = np.asarray(rows).any(axis=(0, 2))
+                    used = _used_columns(rows)
                 runs = _column_runs(used, Rip.VERTICAL_RUNS_GAP)
                 if sum(x1 - x0 for x0, x1 in runs) <= Rip.VERTICAL_RUNS_MAX_OCCUPANCY * width:
                     vertical = Image.new("RGBa", (width, h))
