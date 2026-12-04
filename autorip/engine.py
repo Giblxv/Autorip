@@ -106,20 +106,75 @@ def _render_plan(n_dots, n_rows, halo, geometry_budget=None):
     workers = min(cpus if parallel else 1, memory_workers,
                   (n_rows + strip_rows - 1) // strip_rows)
     return workers, strip_rows
+def _plane_with_zero_halo(height, width, start, stop):
+    """Plano uint8 com as linhas fora de [start, stop) zeradas; o meio fica por escrever.
+
+    np.zeros (calloc) zera o plano inteiro segurando o GIL; aqui só o halo é
+    zerado (atribuição NumPy, sem GIL) e o chamador escreve todo o meio.
+    """
+    plane = np.empty((height, width), np.uint8)
+    plane[:start] = 0
+    plane[stop:] = 0
+    return plane
+
+
+_ARRAY_MODES = {"L": (), "CMYK": (4,), "RGBA": (4,), "RGBX": (4,)}
+
+
+def _image_array(image, mode=None, transform=None):
+    """Raster do Pillow (convertido para ``mode`` ou pela transformação ICC) num array.
+
+    ``np.asarray``/``tobytes`` copiam o raster duas vezes segurando o GIL (o
+    codificador em pedaços e o join): com 4 workers, isso enfileirava as tiras.
+    Com ``convert_into`` (Pillow 13), o Pillow converte direto na memória do
+    array e o laço de conversão libera o GIL; o ICC escreve no mesmo lugar.
+    Sem ele (Pillow antigo), cai na cópia de antes. Mesmos bytes.
+    """
+    mode = mode or image.mode
+    width, height = image.size
+    convert_into = getattr(image.im, "convert_into", None)
+    direct = mode in _ARRAY_MODES and width > 0 and height > 0 and (
+        convert_into is not None if transform is None
+        else getattr(transform, "output_mode", None) == mode and hasattr(transform, "apply"))
+    if direct:
+        out = np.empty((height, width) + _ARRAY_MODES[mode], np.uint8)
+        with Image.frombuffer(mode, (width, height), out, "raw", mode, 0, 1) as target:
+            if transform is None:
+                convert_into(target.im)
+            else:
+                try:
+                    transform.apply(image, target)
+                except (TypeError, ValueError) as error:   # como ImageCms.applyTransform
+                    raise ImageCms.PyCMSError(error) from error
+        out.setflags(write=False)       # como o array de antes (bytes imutáveis)
+        return out
+    converted = (ImageCms.applyTransform(image, transform) if transform is not None
+                 else image if image.mode == mode else image.convert(mode))
+    try:
+        # O buffer bytes pertence ao array, independentemente do raster Pillow.
+        return np.frombuffer(converted.tobytes(), dtype=np.uint8).reshape(
+            (height, width) + _ARRAY_MODES.get(mode, (len(converted.getbands()),)))
+    finally:
+        if converted is not image:
+            converted.close()
+
+
 class _SplitStrip:
-    """Tira com a passada vertical feita; a horizontal sai por partes.
+    """Tira com a passada vertical feita; a horizontal só onde é usada.
 
     A horizontal do Pillow é independente por linha: a cor só a recebe no
-    núcleo (``crop``) e o halo, só no alfa (``alpha``). Imita o que o render usa
-    de PIL.Image (mode, width, transpose espelhado, crop do núcleo).
+    núcleo (``crop``). O alfa de todas as linhas vem de um resize único da banda
+    de alfa da arte (modo L, mesma conta canal a canal), sem tocar na cor do
+    halo. Imita o que o render usa de PIL.Image (mode, width, transpose
+    espelhado, crop do núcleo).
     """
 
-    def __init__(self, vertical, width, core0, core1):
+    def __init__(self, vertical, width, core0, core1, alpha_band=None, box=None):
         self.vertical, self.width, self.height = vertical, width, vertical.height
         self.mode = vertical.mode
         self.core0, self.core1 = core0, core1
+        self.alpha_band, self.box = alpha_band, box
         self.mirror = False
-        self._core = None
 
     def transpose(self, method):
         if method != Image.FLIP_LEFT_RIGHT:
@@ -127,42 +182,26 @@ class _SplitStrip:
         self.mirror = not self.mirror
         return self
 
-    def _horizontal(self, rows):
-        out = rows.resize((self.width, rows.height), Image.LANCZOS)
-        if self.mirror:
-            with out:
-                return out.transpose(Image.FLIP_LEFT_RIGHT)
-        return out
-
-    def _core_rows(self):
-        if self._core is None:
-            with self.vertical.crop((0, self.core0, self.vertical.width, self.core1)) as rows:
-                self._core = self._horizontal(rows)
-        return self._core
+    def _oriented(self, image):
+        if not self.mirror:
+            return image
+        with image:
+            return image.transpose(Image.FLIP_LEFT_RIGHT)
 
     def alpha(self):
-        """Alfa uint8 de todas as linhas (núcleo vindo da própria cor RGBa)."""
-        out = np.empty((self.height, self.width), np.uint8)
-        with self.vertical.getchannel("a") as band:
-            for y0, y1 in ((0, self.core0), (self.core1, self.height)):
-                if y1 > y0:
-                    with band.crop((0, y0, band.width, y1)) as rows, self._horizontal(rows) as part:
-                        out[y0:y1] = np.asarray(part)
-        with self._core_rows().getchannel("a") as core:
-            out[self.core0:self.core1] = np.asarray(core)
-        return out
+        """Alfa uint8 de todas as linhas da tira (com halo)."""
+        with self._oriented(self.alpha_band.resize((self.width, self.height), Image.LANCZOS,
+                                                   box=self.box)) as band:
+            return _image_array(band)
 
     def crop(self, box):
         if tuple(box) != (0, self.core0, self.width, self.core1):
             raise ValueError("a tira em duas passadas só entrega as linhas do núcleo.")
-        core, self._core = self._core_rows(), None   # propriedade passa ao chamador
-        return core
+        with self.vertical.crop((0, self.core0, self.vertical.width, self.core1)) as rows:
+            return self._oriented(rows.resize((self.width, rows.height), Image.LANCZOS))
 
     def close(self):
         self.vertical.close()
-        if self._core is not None:
-            self._core.close()
-            self._core = None
 
 
 class _CmykSource:
@@ -291,6 +330,7 @@ class Rip:
         self._threshold_noise32 = None
         self._threshold_cache = {}
         self._threshold_lock = threading.Lock()
+        self._split_alpha_lock = threading.Lock()
         self.transform = None
         self.icc_error = None
         self._source_transforms = threading.local()
@@ -658,7 +698,7 @@ class Rip:
         with source, source.resize(size, Image.LANCZOS, box=box) as whole, \
                 source.resize((23, 11), Image.LANCZOS, box=box) as vertical, \
                 vertical.resize(size, Image.LANCZOS) as split, \
-                vertical.getchannel("a") as band, band.resize(size, Image.LANCZOS) as alpha, \
+                source.getchannel("a") as band, band.resize(size, Image.LANCZOS, box=box) as alpha, \
                 whole.getchannel("a") as expected:
             return whole.tobytes() == split.tobytes() and alpha.tobytes() == expected.tobytes()
 
@@ -681,9 +721,19 @@ class Rip:
         shrink_y, shrink_x = im.height - h, im.width - n_dots
         if not (shrink_y > 0 and shrink_y > shrink_x * 2) or not Rip._pillow_vertical_first():
             return None
+        alpha = None
+        if im.mode == "RGBa":
+            # Banda de alfa da arte, extraída uma vez por trabalho (getchannel
+            # segura o GIL; por tira, disputava os workers).
+            with self._split_alpha_lock:
+                cached = self.__dict__.get("_split_alpha")
+                if cached is None or cached[0] is not im:
+                    cached = self.__dict__["_split_alpha"] = (im, im.getchannel("a"))
+            alpha = cached[1]
         sy = im.height / art_rows
-        vertical = im.resize((im.width, h), Image.LANCZOS, box=(0, row0 * sy, im.width, row1 * sy))
-        return _SplitStrip(vertical, n_dots, core0 - row0, core1 - row0)
+        box = (0, row0 * sy, im.width, row1 * sy)
+        vertical = im.resize((im.width, h), Image.LANCZOS, box=box)
+        return _SplitStrip(vertical, n_dots, core0 - row0, core1 - row0, alpha, box)
 
     # ---------- cor ----------
     @staticmethod
@@ -700,7 +750,7 @@ class Rip:
         # Leia somente A; os canais RGB seguem diretamente para o Pillow.
         # Em RGBa (pré-multiplicado) o alfa é a banda "a": o mesmo alfa do RGBA.
         with strip.getchannel("a" if strip.mode == "RGBa" else "A") as alpha:
-            return np.asarray(alpha)
+            return _image_array(alpha)
 
     def _to_cmyk(self, rgb: Image.Image) -> np.ndarray:
         if self.transform is not None:
@@ -788,13 +838,7 @@ class Rip:
         return tiled[phase:phase + height, :width]
 
     def _opaque_color_levels(self, rgb, ranks, alpha=None):
-        color = (ImageCms.applyTransform(rgb, self.transform) if self.transform is not None
-                 else rgb.convert("CMYK"))
-        try:
-            # O buffer bytes pertence ao array, independentemente do raster Pillow.
-            raw = np.frombuffer(color.tobytes(), dtype=np.uint8).reshape(color.height, color.width, 4)
-        finally:
-            color.close()
+        raw = _image_array(rgb, "CMYK", self.transform)
         limits = tuple(self.s.ink_limit.get(key, 100) / 100.0 for key in "CMYK")
         curve = self.s.ink_curve if ink_curves.curve(self.s.ink_curve) is not None else None
         ratio = self.s.small_drop_ratio
@@ -1334,6 +1378,7 @@ class Rip:
                 self._threshold_cache.clear()
             # Faixas inversas têm a largura do trabalho (256 linhas × pontos): idem.
             self.__dict__.pop("_inverse_bands", None)
+            self.__dict__.pop("_split_alpha", None)     # banda de alfa da arte deste trabalho
 
     def _render(self, im, a0, a1, top, art_rows, n_dots, labels):
         return self._render_rows(im, a0, a1, top, art_rows, n_dots, labels, a0, a1)
@@ -1449,7 +1494,9 @@ class Rip:
                 if lookup and k1 > k0:
                     # Níveis escritos direto no plano final da tira (halo zerado, não
                     # tocado), sem cópia de um plano do núcleo para outro com halo.
-                    color_planes = [np.zeros((h, n_dots), np.uint8) for _ in range(4)]
+                    # np.empty + zerar só o halo: o núcleo é todo escrito pelos níveis,
+                    # e np.zeros (calloc) segura o GIL enquanto zera o plano inteiro.
+                    color_planes = [_plane_with_zero_halo(h, n_dots, o, o + (k1 - k0)) for _ in range(4)]
                     color_thresholds.out = [plane[o:o + (k1 - k0)] for plane in color_planes]
                 if not lookup:
                     color_levels = None
@@ -1480,7 +1527,7 @@ class Rip:
                 del color_levels, color_planes, color_thresholds, screens, thresholds, cmyk, rgb, arr, strip
                 del color_strip, color_alpha
                 if white_u8:
-                    full_u8 = np.zeros((h, n_dots), np.uint8)
+                    full_u8 = _plane_with_zero_halo(h, n_dots, r0 - a0, r1 - a0)
                     full_u8[r0 - a0:r1 - a0] = white_arr
                     del white_arr, alpha
                     lvl = self._white_levels_u8(full_u8, a0, max(0, c0 - a0), max(0, min(h, c1 - a0)))

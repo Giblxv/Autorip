@@ -24,8 +24,12 @@ def plane_bytes_for(n_dots: int, align: int = 32) -> int:
     return dots // 4
 
 
-def pack2(a: np.ndarray, plane_bytes: int) -> np.ndarray:
-    """Codifica uma matriz 2-D com niveis inteiros 0..3 em quatro pontos por byte."""
+def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
+    """Codifica uma matriz 2-D com niveis inteiros 0..3 em quatro pontos por byte.
+
+    Com ``out`` (uint8, linhas × plane_bytes, pode ser uma vista com passo),
+    escreve nele e o devolve: o bloco do PRT recebe o plano sem cópia extra.
+    """
     a = np.asarray(a)
     if a.ndim != 2 or a.shape[0] <= 0 or a.shape[1] <= 0:
         raise ValueError("cada plano precisa ser uma matriz 2-D nao vazia.")
@@ -38,6 +42,9 @@ def pack2(a: np.ndarray, plane_bytes: int) -> np.ndarray:
         rows, dots = a.shape
         if maximum == 0:
             # A validacao ja provou que o plano esta vazio, sem outra varredura.
+            if out is not None:
+                out[...] = 0        # atribuição NumPy: sem o calloc de np.zeros
+                return out
             return np.zeros((rows, plane_bytes), dtype=np.uint8)
         full = plane_bytes * 4
         # A multiplicacao modifica somente esta copia privada, nunca os planos
@@ -52,6 +59,9 @@ def pack2(a: np.ndarray, plane_bytes: int) -> np.ndarray:
         # Para niveis 0..3, o byte alto do produto modulo 2**32 e
         # 64*a0 + 16*a1 + 4*a2 + a3, sem carries entre os termos.
         np.multiply(words, np.uint32(0x40100401), out=words)
+        if out is not None:
+            out[...] = data[:, 3::4]
+            return out
         return data[:, 3::4].copy()
     if not np.issubdtype(a.dtype, np.integer) or np.any(a < 0) or np.any(a > 3):
         raise ValueError("niveis do plano precisam ser inteiros entre 0 e 3.")
@@ -60,7 +70,11 @@ def pack2(a: np.ndarray, plane_bytes: int) -> np.ndarray:
     if dots < full:
         a = np.pad(a, ((0, 0), (0, full - dots)))
     a = a.astype(np.uint8, copy=False).reshape(rows, plane_bytes, 4)
-    return (a[..., 0] << 6) | (a[..., 1] << 4) | (a[..., 2] << 2) | a[..., 3]
+    packed = (a[..., 0] << 6) | (a[..., 1] << 4) | (a[..., 2] << 2) | a[..., 3]
+    if out is not None:
+        out[...] = packed
+        return out
+    return packed
 
 
 def unpack2(b: np.ndarray, n_dots: int) -> np.ndarray:
@@ -153,7 +167,7 @@ class PrtWriter:
             key = (plane.__array_interface__["data"][0], plane.strides, plane.dtype.str)
             previous = packed.get(key)
             if previous is None:
-                out[:, index, :] = pack2(plane, self.pb)
+                pack2(plane, self.pb, out=out[:, index, :])
                 packed[key] = index
             else:
                 out[:, index, :] = out[:, previous, :]
