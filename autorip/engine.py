@@ -894,6 +894,64 @@ class Rip:
             return levels
         return self._white_core_levels(alpha, original_mask, mask, y0, thresholds)
 
+    def _white_inverse(self):
+        """Grades inversas (gota pequena, grande) do branco sobre o alfa efetivo de 8 bits.
+
+        Volume do branco = (e/255)·densidade, com as mesmas operações float32 de
+        _white_core_levels e _halftone; e = alfa, 255 em furo preenchido, 0 fora da
+        máscara. None quando a tela não é a nativa ou o volume não é monotônico.
+        """
+        s = self.s
+        noise = self.noise
+        if (noise is not getattr(self, "_opaque_noise", None) or noise.flags.writeable
+                or getattr(self._halftone, "__func__", None) is not Rip._builtin_halftone
+                or getattr(self._thresholds, "__func__", None) is not Rip._builtin_thresholds
+                or type(s.small_drop_ratio) is not float or not .05 <= s.small_drop_ratio <= .95):
+            return None
+        key = (float(s.white_density), s.small_drop_ratio, id(noise))
+        cache = self.__dict__.setdefault("_white_inverse_cache", {})
+        cached = cache.get(key, cache)
+        if cached is not cache:
+            return cached
+        result = None
+        if noise.dtype in (np.float32, np.float64) and np.isfinite(noise).all() and noise.min() > 0:
+            r = s.small_drop_ratio
+            volume = np.multiply(np.arange(256, dtype=np.float32) / 255.0, np.float32(s.white_density))
+            small = np.divide(volume, r)
+            large = np.subtract(volume, r)
+            np.divide(large, 1.0 - r, out=large)
+            if np.all(np.diff(small) >= 0) and np.all(np.diff(large) >= 0) and small[0] == 0:
+                result = tuple((np.searchsorted(values, noise, side="right") - 1).astype(np.uint8)
+                               for values in (small, large))
+                for grid in result:
+                    grid.setflags(write=False)
+        if len(cache) > 16:
+            cache.clear()
+        cache[key] = result
+        return result
+
+    def _white_levels_u8(self, alpha, y0, k0, k1):
+        """Como _white_levels_rows com alfa uint8 (bordas como o FlexiPrint), sem float32."""
+        s = self.s
+        if s.white_density == 0 or not alpha.any():
+            return np.zeros(alpha.shape, dtype=np.uint8)
+        keep = (np.arange(256, dtype=np.float32) / 255.0) >= s.white_alpha_threshold
+        original_mask = keep[alpha]
+        mask = morph.close_holes(original_mask, s.white_fill_holes_mm, s.dpi_x, s.dpi_y)
+        mask = morph.erode(mask, s.white_choke_mm, s.dpi_x, s.dpi_y)
+        levels = np.zeros(alpha.shape, dtype=np.uint8)
+        if k1 <= k0:
+            return levels
+        core_mask = mask[k0:k1]
+        effective = np.where(original_mask[k0:k1], alpha[k0:k1], np.uint8(255))   # furo preenchido = cheio
+        effective[~core_mask] = 0
+        small_grid, large_grid = self._white_inverse()
+        width = alpha.shape[1]
+        small = _greater_tiled(effective, self._inverse_band(small_grid, width), y0 + k0)
+        large = _greater_tiled(effective, self._inverse_band(large_grid, width), y0 + k0)
+        levels[k0:k1] = self._drop_levels(small, large)
+        return levels
+
     def _white_core_levels(self, a, original_mask, mask, y0, thresholds):
         s = self.s
         # niveis: borda (alpha parcial) = 1, miolo = 3
@@ -1157,14 +1215,13 @@ class Rip:
                 opaque = strip.mode == "RGB"
                 arr = None if opaque else self._strip_alpha(strip)
             if opaque or arr.any():
-                alpha = None if opaque else arr.astype(np.float32) / 255.0
+                alpha = None
                 # Linhas de cor efetivamente gravadas: a interseção com o núcleo.
                 k0, k1 = max(r0, c0), min(r1, c1)
                 if k1 <= k0:
                     k0 = k1 = r0
                 color_strip = strip if (k0, k1) == (r0, r1) else strip.crop((0, k0 - r0, strip.width, k1 - r0))
                 rgb = color_strip if opaque or cmyk_source else self._strip_rgb(color_strip)
-                color_alpha = alpha if alpha is None or (k0, k1) == (r0, r1) else alpha[k0 - r0:k1 - r0]
                 lookup = ((opaque or (not s.legacy_edges and arr.dtype == np.uint8))
                           and not cmyk_source and (k1 - k0) * n_dots >= 512 * 1024
                           and type(s.small_drop_ratio) is float and .05 <= s.small_drop_ratio <= .95
@@ -1175,6 +1232,13 @@ class Rip:
                 span = CHANNEL_SCREEN_SPAN if s.channel_screens else 0
                 ranks = self._threshold_ranks(h + span, n_dots, a0) if lookup else None
                 lookup = ranks is not None
+                # Branco pelo alfa de 8 bits (grade inversa): sem alfa float32 da tira.
+                white_u8 = (not opaque and s.white_enabled and not s.legacy_edges and arr.dtype == np.uint8
+                            and getattr(self._white_levels, "__func__", None) is Rip._builtin_white_levels
+                            and self._white_inverse() is not None)
+                if not opaque and not (white_u8 and not cmyk_source and (lookup or k1 == k0)):
+                    alpha = arr.astype(np.float32) / 255.0
+                color_alpha = alpha if alpha is None or (k0, k1) == (r0, r1) else alpha[k0 - r0:k1 - r0]
                 if cmyk_source:
                     cmyk = None if k1 == k0 else self._cmyk_strip_levels(rgb)   # já pré-multiplicado
                 else:
@@ -1235,9 +1299,20 @@ class Rip:
                         planes[pl] = zero.copy()
                         planes[pl][o:o + levels.shape[0]] = levels
                 # EDT usa buffers grandes: libere a cor e sua tela antes da morfologia.
+                white_arr = arr if white_u8 else None
                 del ranks, color_levels, color_thresholds, screens, thresholds, cmyk, rgb, arr, strip
                 del color_strip, color_alpha
-                if s.white_enabled:
+                if white_u8:
+                    full_u8 = np.zeros((h, n_dots), np.uint8)
+                    full_u8[r0 - a0:r1 - a0] = white_arr
+                    del white_arr, alpha
+                    lvl = self._white_levels_u8(full_u8, a0, max(0, c0 - a0), max(0, min(h, c1 - a0)))
+                    drop = WHITE_DROP_LEVELS[s.white_drop_size]
+                    if drop is not None:
+                        lvl = np.where(lvl > 0, np.uint8(drop), np.uint8(0))
+                    for pidx in s.white_planes:
+                        planes[pidx] = lvl
+                elif s.white_enabled:
                     binary_alpha = (opaque and s.white_alpha_threshold > 0
                                     and getattr(self._white_levels, "__func__", None) is Rip._builtin_white_levels)
                     full_alpha = np.zeros((h, n_dots), np.bool_ if binary_alpha else np.float32)
