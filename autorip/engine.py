@@ -330,6 +330,23 @@ def _greater_tiled(values, band, y0):
     return out
 
 
+def _fully_opaque_rgba(image):
+    """RGBA (já convertido, chave de cor aplicada ao alfa) com o alfa todo 255.
+
+    As quatro bordas primeiro (recortes de 1 pixel): arte com fundo
+    transparente sai aqui, em microssegundos. Só a arte de bordas opacas paga
+    a passada inteira (getextrema, em C, sem cópia).
+    """
+    if not isinstance(image, Image.Image) or image.mode != "RGBA" or image.width <= 0 or image.height <= 0:
+        return False
+    width, height = image.size
+    for box in ((0, 0, width, 1), (0, height - 1, width, height), (0, 0, 1, height), (width - 1, 0, width, height)):
+        with image.crop(box) as edge:
+            if edge.getextrema()[3] != (255, 255):
+                return False
+    return image.getextrema()[3] == (255, 255)
+
+
 def _safe_source_dpi(value, default=DEFAULT_SOURCE_DPI):
     """Retorna um DPI finito e positivo; metadado ausente ou corrompido usa o padrão."""
     try:
@@ -606,6 +623,19 @@ class Rip:
                         im = self._source_rgb(source, in_place=True)
                     else:
                         im = self._source_rgba(source, in_place=True)
+                        if native_opaque and builtin_converter and _fully_opaque_rgba(im):
+                            # Alfa todo 255 depois da conversão nativa (RGBA exportado
+                            # "com transparência" sem transparência, paleta, cinza, chave
+                            # de cor sem uso): o caminho opaco dá os mesmos bytes (alfa
+                            # 255 reamostrado continua 255, cor pré-multiplicada = cor,
+                            # branco de alfa cheio = binário) sem o alfa, as bordas e a
+                            # morfologia do branco por tira. ICC e paleta já aplicados.
+                            rgba, im = im, None
+                            try:
+                                im = rgba.convert("RGB")
+                            finally:
+                                if rgba is not source:
+                                    rgba.close()
                     if dpi_assumed:
                         # Sinaliza ao painel que o tamanho usou o DPI padrão.
                         im.info[SOURCE_DPI_ASSUMED] = True
