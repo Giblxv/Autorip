@@ -33,3 +33,23 @@ def test_bordas_das_palavras(width):
     mask[2, 0] = mask[2, -1] = True
     widths = [70, 10, 0]
     np.testing.assert_array_equal(morph._dilate_by_shifts(mask, widths), _oracle(mask, widths))
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_erosao_sem_padding_igual_ao_oraculo(seed):
+    """Erosão: fora da imagem é fundo (border_value=0), sem cercar a máscara com padding."""
+    rng = np.random.default_rng(100 + seed)
+    h, w = int(rng.integers(1, 70)), int(rng.integers(1, 260))
+    mask = rng.random((h, w)) < rng.choice([0.6, 0.95, 0.999, 1.0])
+    sy, sx = (1 / float(rng.choice([300, 720, 2400])) for _ in range(2))
+    radius = float(rng.uniform(0, 0.02))
+    widths = morph._row_widths(radius, (sy, sx))
+    if not widths or not morph._use_shifts(widths):
+        pytest.skip("caminho da EDT")
+    ry, rx = len(widths) - 1, max(widths)
+    disc = np.zeros((2 * ry + 1, 2 * rx + 1), bool)
+    for dy, wd in enumerate(widths):
+        disc[ry + dy, rx - wd:rx + wd + 1] = True
+        disc[ry - dy, rx - wd:rx + wd + 1] = True
+    expected = ndi.binary_erosion(mask, structure=disc, border_value=0)
+    np.testing.assert_array_equal(morph._erode_region(mask, radius, (sy, sx)), expected)
