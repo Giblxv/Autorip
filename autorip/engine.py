@@ -898,6 +898,59 @@ class Rip:
         tiled = np.broadcast_to(ranks[None, :, None, :], (ry, ny, rx, nx)).reshape(ry * ny, rx * nx)
         return tiled[phase:phase + height, :width]
 
+    # Abaixo desta fração da largura com arte, a cor vai só nos blocos com alfa.
+    COLOR_RUNS_MAX_OCCUPANCY = 0.6
+
+    def _sparse_color_levels(self, rgb, ranks, alpha):
+        """_opaque_color_levels só nos blocos de colunas com alfa > 0.
+
+        Cor, tabela e tela são por pixel, e alfa 0 dá nível 0. A tela é
+        periódica na horizontal (período = largura da grade de limiares): blocos
+        alinhados a esse período, colados lado a lado, caem na mesma fase.
+        Assim a cor de um gang sheet (logos sobre fundo transparente) é
+        calculada só onde há arte. As colunas vazias recebem zero. Mesmos níveis.
+        """
+        out = getattr(ranks, "out", None)
+        base = self._opaque_ranks
+        width = alpha.shape[1]
+        if (out is None or not isinstance(base, np.ndarray) or alpha.dtype != np.uint8
+                or self._drop_levels is not Rip._drop_levels):
+            return self._opaque_color_levels(rgb, ranks, alpha)
+        period = base.shape[1]
+        blocks = (width + period - 1) // period
+        if blocks < 3:
+            return self._opaque_color_levels(rgb, ranks, alpha)
+        used = np.zeros(blocks * period, np.bool_)
+        np.any(alpha, axis=0, out=used[:width])
+        runs = [(x0 * period, min(width, x1 * period))
+                for x0, x1 in _column_runs(used.reshape(blocks, period).any(axis=1), 0)]
+        compact = sum(x1 - x0 for x0, x1 in runs)
+        if compact > self.COLOR_RUNS_MAX_OCCUPANCY * width:
+            return self._opaque_color_levels(rgb, ranks, alpha)
+        for plane in out:
+            plane[...] = 0
+        if not runs:
+            return list(out)
+        height = alpha.shape[0]
+        compact_alpha = np.empty((height, compact), np.uint8)
+        compact_out = [np.empty((height, compact), np.uint8) for _ in out]
+        with Image.new(rgb.mode, (compact, height)) as compact_rgb:
+            cx = 0
+            for x0, x1 in runs:
+                with rgb.crop((x0, 0, x1, height)) as part:
+                    compact_rgb.paste(part, (cx, 0))
+                compact_alpha[:, cx:cx + x1 - x0] = alpha[:, x0:x1]
+                cx += x1 - x0
+            compact_ranks = _Screens(ranks)
+            compact_ranks.rows, compact_ranks.out = ranks.rows, compact_out
+            levels = self._opaque_color_levels(compact_rgb, compact_ranks, compact_alpha)
+        for plane, level in zip(out, levels):
+            cx = 0
+            for x0, x1 in runs:
+                plane[:, x0:x1] = level[:, cx:cx + x1 - x0]
+                cx += x1 - x0
+        return list(out)
+
     def _opaque_color_levels(self, rgb, ranks, alpha=None):
         raw = _image_array(rgb, "CMYK", self.transform)
         limits = tuple(self.s.ink_limit.get(key, 100) / 100.0 for key in "CMYK")
@@ -1563,7 +1616,7 @@ class Rip:
                 elif opaque:
                     color_levels = self._opaque_color_levels(rgb, color_thresholds)
                 else:
-                    color_levels = self._opaque_color_levels(
+                    color_levels = self._sparse_color_levels(
                         rgb, color_thresholds, arr if (k0, k1) == (r0, r1) else arr[k0 - r0:k1 - r0])
                 idx = {"C": 0, "M": 1, "Y": 2, "K": 3}            # ordem do array CMYK do Pillow
                 for pl, name in enumerate(s.channel_order):          # plano -> tinta

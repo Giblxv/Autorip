@@ -236,9 +236,17 @@ def test_niveis_escritos_direto_no_plano_da_tira(tmp_path, monkeypatch, opaque):
         source = rgb
     produced, checked = {}, []      # tiras renderizadas em paralelo: uma entrada por thread
     original_levels, original_rows = Rip._opaque_color_levels, Rip._render_rows
+    original_sparse = Rip._sparse_color_levels
 
     def levels_spy(self, rgb, ranks, alpha=None):
         result = original_levels(self, rgb, ranks, alpha)
+        produced[threading.get_ident()] = result
+        return result
+
+    def sparse_spy(self, rgb, ranks, alpha):
+        # A cor por blocos chama _opaque_color_levels em buffers compactos; o que
+        # chega ao plano da tira é o retorno daqui (registrado por último).
+        result = original_sparse(self, rgb, ranks, alpha)
         produced[threading.get_ident()] = result
         return result
 
@@ -255,6 +263,7 @@ def test_niveis_escritos_direto_no_plano_da_tira(tmp_path, monkeypatch, opaque):
         return planes
 
     monkeypatch.setattr(Rip, "_opaque_color_levels", levels_spy)
+    monkeypatch.setattr(Rip, "_sparse_color_levels", sparse_spy)
     monkeypatch.setattr(Rip, "_render_rows", rows_spy)
     _bytes(tmp_path, source, "direto-no-plano")
     assert checked and any(checked)       # inclui tiras com halo
