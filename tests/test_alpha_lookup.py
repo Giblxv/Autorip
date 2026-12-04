@@ -200,3 +200,26 @@ def test_tela_adiada_igual_a_tela_da_tira():
         expected = tall[o + shift:][:h - 2 * o]
         got = rip._threshold_ranks(h - 2 * o, n_dots, a0 + o + shift)
         np.testing.assert_array_equal(got, expected)
+
+
+def test_bordas_com_tela_fora_de_256_igual_ao_caminho_direto(tmp_path, monkeypatch):
+    """Índice uint16 só vale na tela 256 × 256; outra tela usa o módulo por pixel."""
+    source = _art_bordas(tmp_path)
+    rng = np.random.default_rng(3)
+    ranks = rng.permutation(65536)[:96 * 160].reshape(96, 160)
+    noise = ((ranks + .5) / 65536).astype(np.float64)
+    noise.setflags(write=False)
+    settings = dict(label_enabled=False, dpi_x=360, dpi_y=720, auto_rotate=False)
+
+    def run(name, direct):
+        rip = Rip(Settings(**settings))
+        rip.noise = rip._opaque_noise = noise
+        if direct:
+            monkeypatch.setattr(Rip, "_threshold_ranks", lambda self, *a: None)
+        out = rip.process(str(source), str(tmp_path / f"{name}.PRT"), width_cm=20)["output_path"]
+        monkeypatch.undo()
+        assert isinstance(rip._opaque_ranks, np.ndarray) is (not direct)
+        with open(out, "rb") as f:
+            return f.read()
+
+    assert run("tabela", False) == run("direto", True)

@@ -42,10 +42,11 @@ def test_erosao_sem_padding_igual_ao_oraculo(seed):
     h, w = int(rng.integers(1, 70)), int(rng.integers(1, 260))
     mask = rng.random((h, w)) < rng.choice([0.6, 0.95, 0.999, 1.0])
     sy, sx = (1 / float(rng.choice([300, 720, 2400])) for _ in range(2))
-    radius = float(rng.uniform(0, 0.02))
-    widths = morph._row_widths(radius, (sy, sx))
-    if not widths or not morph._use_shifts(widths):
-        pytest.skip("caminho da EDT")
+    while True:  # sorteia até cair no caminho por deslocamentos (não na EDT)
+        radius = float(rng.uniform(0, 0.02))
+        widths = morph._row_widths(radius, (sy, sx))
+        if widths and morph._use_shifts(widths):
+            break
     ry, rx = len(widths) - 1, max(widths)
     disc = np.zeros((2 * ry + 1, 2 * rx + 1), bool)
     for dy, wd in enumerate(widths):
