@@ -159,6 +159,17 @@ def _image_array(image, mode=None, transform=None):
             converted.close()
 
 
+def _column_runs(used, gap):
+    """Trechos [x0, x1) de colunas usadas; buracos de até ``gap`` colunas são unidos."""
+    index = np.flatnonzero(used)
+    if not len(index):
+        return []
+    breaks = np.flatnonzero(np.diff(index) > gap + 1)
+    starts = np.concatenate(([index[0]], index[breaks + 1]))
+    ends = np.concatenate((index[breaks], [index[-1]])) + 1
+    return list(zip(starts.tolist(), ends.tolist()))
+
+
 class _SplitStrip:
     """Tira com a passada vertical feita; a horizontal só onde é usada.
 
@@ -724,8 +735,66 @@ class Rip:
             return None
         sy = im.height / art_rows
         box = (0, row0 * sy, im.width, row1 * sy)
-        vertical = im.resize((im.width, h), Image.LANCZOS, box=box)
+        vertical = self._vertical_pass(im, h, box)
         return _SplitStrip(vertical, n_dots, core0 - row0, core1 - row0)
+
+    # Abaixo desta fração de colunas com arte, a vertical vai só nos trechos.
+    VERTICAL_RUNS_MAX_OCCUPANCY = 0.7
+    VERTICAL_RUNS_GAP = 32          # buracos de até 32 colunas vazias não separam trechos
+
+    @staticmethod
+    def _vertical_pass(im, h, box):
+        """Passada vertical da tira, só nas colunas com arte quando compensa.
+
+        A vertical do Pillow é independente por coluna, e coluna toda zero
+        (RGBa: cor e alfa) sai zero. Cada trecho é reamostrado com o mesmo box em
+        y e x inteiro (a horizontal de escala 1 é identidade) e colado numa
+        imagem zerada: bytes idênticos ao resize da largura inteira. Em folhas
+        com muitos logos sobre fundo transparente, a maior parte das colunas
+        de uma tira é vazia.
+        """
+        width = im.width
+        if im.mode == "RGBa" and width >= 4 * Rip.VERTICAL_RUNS_GAP and Rip._pillow_column_runs():
+            scale = (box[3] - box[1]) / h
+            support = 3.0 * max(scale, 1.0)        # Lanczos: a = 3
+            y0 = max(0, math.floor(box[1] - support) - 2)
+            y1 = min(im.height, math.ceil(box[3] + support) + 2)
+            if y1 > y0:
+                with im.crop((0, y0, width, y1)) as rows:
+                    used = np.asarray(rows).any(axis=(0, 2))
+                runs = _column_runs(used, Rip.VERTICAL_RUNS_GAP)
+                if sum(x1 - x0 for x0, x1 in runs) <= Rip.VERTICAL_RUNS_MAX_OCCUPANCY * width:
+                    vertical = Image.new("RGBa", (width, h))
+                    for x0, x1 in runs:
+                        with im.resize((x1 - x0, h), Image.LANCZOS, box=(x0, box[1], x1, box[3])) as part:
+                            vertical.paste(part, (x0, 0))
+                    return vertical
+        return im.resize((width, h), Image.LANCZOS, box=box)
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _pillow_column_runs():
+        """A vertical por trechos de colunas reproduz a da largura inteira?
+
+        Prova com conteúdo aleatório e colunas vazias (ampliação e redução na
+        vertical): um Pillow cuja horizontal de escala 1 não seja identidade, ou
+        cujo box mude a vertical, falha aqui e fica no resize inteiro.
+        """
+        rng = np.random.default_rng(5)
+        pixels = rng.integers(0, 256, (97, 300, 4), dtype=np.uint8)
+        pixels[:, :41] = 0
+        pixels[:, 130:205] = 0
+        with Image.fromarray(pixels, "RGBA") as rgba, rgba.convert("RGBa") as source:
+            for box, h in (((0, 10.37, 300, 31.91), 77), ((0, 3.2, 300, 90.6), 23)):
+                runs = [(41, 130), (205, 300)]
+                with source.resize((300, h), Image.LANCZOS, box=box) as whole, \
+                        Image.new("RGBa", (300, h)) as split:
+                    for x0, x1 in runs:
+                        with source.resize((x1 - x0, h), Image.LANCZOS, box=(x0, box[1], x1, box[3])) as part:
+                            split.paste(part, (x0, 0))
+                    if whole.tobytes() != split.tobytes():
+                        return False
+        return True
 
     # ---------- cor ----------
     @staticmethod
