@@ -584,10 +584,13 @@ class Rip:
         rgb.info.clear()
         return rgb
 
+    _builtin_strip_rgb = _strip_rgb
+
     @staticmethod
     def _strip_alpha(strip):
         # Leia somente A; os canais RGB seguem diretamente para o Pillow.
-        with strip.getchannel("A") as alpha:
+        # Em RGBa (pré-multiplicado) o alfa é a banda "a": o mesmo alfa do RGBA.
+        with strip.getchannel("a" if strip.mode == "RGBa" else "A") as alpha:
             return np.asarray(alpha)
 
     def _to_cmyk(self, rgb: Image.Image) -> np.ndarray:
@@ -696,6 +699,11 @@ class Rip:
             partial = np.nonzero((alpha != 0) & (alpha != 255)) if rows is not None else None
             if partial is None or partial[0].size * 4 > alpha.size:
                 rows = None
+        edge = None
+        if rows is not None and alpha is not None and partial[0].size:
+            ys, xs = partial
+            flat = np.add(np.multiply(ys, alpha.shape[1], dtype=np.intp), xs)
+            edge = (flat, np.left_shift(alpha.ravel().take(flat), 8, dtype=np.uint16), ys, xs)
         if rows is not None:
             # Canais contíguos; alfa 0 vira valor 0, que nunca passa do inverso (>= 0).
             raw = np.ascontiguousarray(raw.transpose(2, 0, 1))
@@ -727,15 +735,19 @@ class Rip:
             large = _greater_tiled(values, self._inverse_band(inverse[1], width), y0)
             level = self._drop_levels(small, large)
             del small, large
-            if alpha is not None:
-                ys, xs = partial
-                if ys.size:
-                    small_lut, large_lut = self._alpha_cutoffs(ratio, limits, curve)
-                    index = np.bitwise_or(np.left_shift(alpha[ys, xs], 8, dtype=np.uint16), values[ys, xs],
-                                          dtype=np.uint16)
-                    edge = screen[ys, xs]
-                    level[ys, xs] = self._drop_levels(small_lut[channel][index] > edge,
-                                                      large_lut[channel][index] > edge)
+            if edge is not None:
+                # Bordas: índices planos (take/put 1-D) e limiar lido direto da tela 256×256.
+                flat, edge_alpha, ys, xs = edge
+                small_lut, large_lut = self._alpha_cutoffs(ratio, limits, curve)
+                index = np.bitwise_or(edge_alpha, values.ravel().take(flat), dtype=np.uint16)
+                base = self._opaque_ranks
+                ny, nx = base.shape
+                tile_index = np.add(np.multiply((ys + y0) % ny, nx), xs % nx)
+                threshold = base.ravel().take(tile_index)
+                if rows[channel][1]:
+                    threshold = np.uint16(65535) - threshold
+                level.ravel()[flat] = self._drop_levels(small_lut[channel].take(index) > threshold,
+                                                        large_lut[channel].take(index) > threshold)
             levels.append(level)
         return levels
 
@@ -936,7 +948,9 @@ class Rip:
         if s.white_density == 0 or not alpha.any():
             return np.zeros(alpha.shape, dtype=np.uint8)
         keep = (np.arange(256, dtype=np.float32) / 255.0) >= s.white_alpha_threshold
-        original_mask = keep[alpha]
+        # keep é monotônico (alfa >= limiar): um limite em bytes substitui a tabela.
+        first = int(np.argmax(keep)) if keep.any() else 256
+        original_mask = (alpha >= first) if first < 256 else np.zeros(alpha.shape, np.bool_)
         mask = morph.close_holes(original_mask, s.white_fill_holes_mm, s.dpi_x, s.dpi_y)
         mask = morph.erode(mask, s.white_choke_mm, s.dpi_x, s.dpi_y)
         levels = np.zeros(alpha.shape, dtype=np.uint8)
@@ -1204,8 +1218,9 @@ class Rip:
         if r1 > r0:
             strip = self._resample_strip(im, n_dots, art_rows, r0 - top, r1 - top)
             cmyk_source = isinstance(strip, _CmykSource)
-            if strip.mode == "RGBa":
-                strip = strip.convert("RGBA")
+            # RGBa -> RGBA só altera a cor (o alfa é o mesmo): converta apenas as
+            # linhas de cor, não o halo, que só precisa do alfa.
+            premultiplied = not cmyk_source and strip.mode == "RGBa"
             if s.mirror:
                 strip = strip.transpose(Image.FLIP_LEFT_RIGHT)
             if cmyk_source:
@@ -1221,7 +1236,17 @@ class Rip:
                 if k1 <= k0:
                     k0 = k1 = r0
                 color_strip = strip if (k0, k1) == (r0, r1) else strip.crop((0, k0 - r0, strip.width, k1 - r0))
-                rgb = color_strip if opaque or cmyk_source else self._strip_rgb(color_strip)
+                if premultiplied and self._strip_rgb is Rip._builtin_strip_rgb:
+                    # RGBa -> RGB direto é idêntico a RGBa -> RGBA -> RGB, em uma conversão.
+                    rgb = color_strip.convert("RGB")
+                    rgb.info.clear()
+                else:
+                    if premultiplied:
+                        unpremultiplied = color_strip.convert("RGBA")
+                        if color_strip is not strip:
+                            color_strip.close()
+                        color_strip = unpremultiplied
+                    rgb = color_strip if opaque or cmyk_source else self._strip_rgb(color_strip)
                 lookup = ((opaque or (not s.legacy_edges and arr.dtype == np.uint8))
                           and not cmyk_source and (k1 - k0) * n_dots >= 512 * 1024
                           and type(s.small_drop_ratio) is float and .05 <= s.small_drop_ratio <= .95
