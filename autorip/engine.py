@@ -706,7 +706,13 @@ class Rip:
         if rows is not None and alpha is not None and partial[0].size:
             ys, xs = partial
             flat = np.add(np.multiply(ys, alpha.shape[1], dtype=np.intp), xs)
-            edge = (flat, np.left_shift(alpha.ravel().take(flat), 8, dtype=np.uint16), ys, xs)
+            tile = None
+            if self._opaque_ranks.shape == (256, 256):
+                # Índice na tela 256 × 256 em uint16: (y & 255) << 8 | (x & 255). A fase
+                # vertical de cada tinta vira uma soma módulo 65536, sem % por pixel.
+                tile = np.left_shift(np.bitwise_and(ys, 255).astype(np.uint16), 8)
+                np.bitwise_or(tile, np.bitwise_and(xs, 255).astype(np.uint16), out=tile)
+            edge = (flat, np.left_shift(alpha.ravel().take(flat), 8, dtype=np.uint16), ys, xs, tile)
         if rows is not None:
             # Canais contíguos; alfa 0 vira valor 0, que nunca passa do inverso (>= 0).
             raw = np.ascontiguousarray(raw.transpose(2, 0, 1))
@@ -746,12 +752,15 @@ class Rip:
             del small, large
             if edge is not None:
                 # Bordas: índices planos (take/put 1-D) e limiar lido direto da tela 256×256.
-                flat, edge_alpha, ys, xs = edge
+                flat, edge_alpha, ys, xs, tile = edge
                 small_lut, large_lut = self._alpha_cutoffs(ratio, limits, curve)
                 index = np.bitwise_or(edge_alpha, values.ravel().take(flat), dtype=np.uint16)
                 base = self._opaque_ranks
                 ny, nx = base.shape
-                tile_index = np.add(np.multiply((ys + y0) % ny, nx), xs % nx)
+                if tile is not None:
+                    tile_index = np.add(tile, np.uint16((y0 % 256) << 8), dtype=np.uint16)
+                else:
+                    tile_index = np.add(np.multiply((ys + y0) % ny, nx), xs % nx)
                 threshold = base.ravel().take(tile_index)
                 if rows[channel][1]:
                     threshold = np.uint16(65535) - threshold
