@@ -972,7 +972,28 @@ class Rip:
                 cx += x1 - x0
         return list(out)
 
+    # Arte opaca: a cor vai em blocos de linhas (CMYK e telas no cache).
+    OPAQUE_COLOR_CHUNK_ROWS = 32
+
     def _opaque_color_levels(self, rgb, ranks, alpha=None):
+        rows = getattr(ranks, "rows", None)
+        out = getattr(ranks, "out", None)
+        chunk = self.OPAQUE_COLOR_CHUNK_ROWS
+        if alpha is None and rows is not None and out is not None and rgb.height >= 2 * chunk:
+            # Cor, tabela e tela são por pixel (a tela pela linha absoluta): blocos
+            # de linhas, com a fase de cada tela deslocada, dão os mesmos níveis.
+            # O CMYK da tira inteira (4 bytes por ponto) não sai mais do cache.
+            for r0 in range(0, rgb.height, chunk):
+                r1 = min(rgb.height, r0 + chunk)
+                part_ranks = _Screens(None if screen is None else screen[r0:r1] for screen in ranks)
+                part_ranks.rows = [(start + r0, inverted) for start, inverted in rows]
+                part_ranks.out = [plane[r0:r1] for plane in out]
+                with rgb.crop((0, r0, rgb.width, r1)) as part:
+                    self._opaque_color_rows(part, part_ranks, None)
+            return list(out)
+        return self._opaque_color_rows(rgb, ranks, alpha)
+
+    def _opaque_color_rows(self, rgb, ranks, alpha=None):
         raw = _image_array(rgb, "CMYK", self.transform)
         limits = tuple(self.s.ink_limit.get(key, 100) / 100.0 for key in "CMYK")
         curve = self.s.ink_curve if ink_curves.curve(self.s.ink_curve) is not None else None
