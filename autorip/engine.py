@@ -746,7 +746,7 @@ class Rip:
                     values = np.bitwise_or(np.left_shift(alpha, 8, dtype=np.uint16), values, dtype=np.uint16)
                 small = small_lut[channel][values] > screen
                 large = large_lut[channel][values] > screen
-                levels.append(self._drop_levels(small, large, None if out is None else out[channel]))
+                levels.append(self._levels_into(small, large, None if out is None else out[channel]))
                 continue
             # corte[v] > limiar  <=>  v > inverso[limiar] (corte monotônico): compare
             # bytes com a grade inversa, sem buscar na tabela pixel a pixel.
@@ -754,7 +754,7 @@ class Rip:
             width = values.shape[1]
             small = _greater_tiled(values, self._inverse_band(inverse[0], width), y0)
             large = _greater_tiled(values, self._inverse_band(inverse[1], width), y0)
-            level = self._drop_levels(small, large, None if out is None else out[channel])
+            level = self._levels_into(small, large, None if out is None else out[channel])
             del small, large
             if edge is not None:
                 # Bordas: índices planos (take/put 1-D) e limiar lido direto da tela 256×256.
@@ -863,6 +863,15 @@ class Rip:
         return tiled[phase:phase + height, :width]
 
     _builtin_thresholds = _thresholds
+
+    def _levels_into(self, small, large, out):
+        """_drop_levels escrito em `out`; respeita um _drop_levels substituído (2 argumentos)."""
+        if out is None:
+            return self._drop_levels(small, large)
+        if self._drop_levels is Rip._drop_levels:
+            return Rip._drop_levels(small, large, out)
+        out[...] = self._drop_levels(small, large)
+        return out
 
     @staticmethod
     def _drop_levels(small, large, out=None):
