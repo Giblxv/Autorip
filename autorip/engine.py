@@ -106,6 +106,65 @@ def _render_plan(n_dots, n_rows, halo, geometry_budget=None):
     workers = min(cpus if parallel else 1, memory_workers,
                   (n_rows + strip_rows - 1) // strip_rows)
     return workers, strip_rows
+class _SplitStrip:
+    """Tira com a passada vertical feita; a horizontal sai por partes.
+
+    A horizontal do Pillow é independente por linha: a cor só a recebe no
+    núcleo (``crop``) e o halo, só no alfa (``alpha``). Imita o que o render usa
+    de PIL.Image (mode, width, transpose espelhado, crop do núcleo).
+    """
+
+    def __init__(self, vertical, width, core0, core1):
+        self.vertical, self.width, self.height = vertical, width, vertical.height
+        self.mode = vertical.mode
+        self.core0, self.core1 = core0, core1
+        self.mirror = False
+        self._core = None
+
+    def transpose(self, method):
+        if method != Image.FLIP_LEFT_RIGHT:
+            raise ValueError("a tira em duas passadas só espelha na horizontal.")
+        self.mirror = not self.mirror
+        return self
+
+    def _horizontal(self, rows):
+        out = rows.resize((self.width, rows.height), Image.LANCZOS)
+        if self.mirror:
+            with out:
+                return out.transpose(Image.FLIP_LEFT_RIGHT)
+        return out
+
+    def _core_rows(self):
+        if self._core is None:
+            with self.vertical.crop((0, self.core0, self.vertical.width, self.core1)) as rows:
+                self._core = self._horizontal(rows)
+        return self._core
+
+    def alpha(self):
+        """Alfa uint8 de todas as linhas (núcleo vindo da própria cor RGBa)."""
+        out = np.empty((self.height, self.width), np.uint8)
+        with self.vertical.getchannel("a") as band:
+            for y0, y1 in ((0, self.core0), (self.core1, self.height)):
+                if y1 > y0:
+                    with band.crop((0, y0, band.width, y1)) as rows, self._horizontal(rows) as part:
+                        out[y0:y1] = np.asarray(part)
+        with self._core_rows().getchannel("a") as core:
+            out[self.core0:self.core1] = np.asarray(core)
+        return out
+
+    def crop(self, box):
+        if tuple(box) != (0, self.core0, self.width, self.core1):
+            raise ValueError("a tira em duas passadas só entrega as linhas do núcleo.")
+        core, self._core = self._core_rows(), None   # propriedade passa ao chamador
+        return core
+
+    def close(self):
+        self.vertical.close()
+        if self._core is not None:
+            self._core.close()
+            self._core = None
+
+
 class _CmykSource:
     """Arte já em CMYK (pré-multiplicado pelo alfa) e alfa separado.
 
@@ -580,6 +639,51 @@ class Rip:
         sy = im.height / art_rows
         box = (0, row0 * sy, im.width, row1 * sy)
         return im.resize((n_dots, row1 - row0), Image.LANCZOS, box=box)
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _pillow_vertical_first():
+        """Este Pillow faz a passada vertical antes da horizontal neste regime?
+
+        O Pillow 13 reamostra primeiro na vertical quando a altura encolhe mais
+        que o dobro do que a largura encolhe (caso das tiras: poucas linhas de uma
+        imagem alta, largura ampliada). Aí a horizontal é linha a linha sobre o
+        resultado da vertical e pode ser separada sem mudar um byte. Versões que
+        façam outra ordem falham nesta prova (conteúdo aleatório) e ficam no
+        resize único.
+        """
+        rng = np.random.default_rng(7)
+        source = Image.fromarray(rng.integers(0, 256, (61, 23, 4), dtype=np.uint8), "RGBa")
+        box, size = (0, 10.37, 23, 14.91), (57, 11)
+        with source, source.resize(size, Image.LANCZOS, box=box) as whole, \
+                source.resize((23, 11), Image.LANCZOS, box=box) as vertical, \
+                vertical.resize(size, Image.LANCZOS) as split, \
+                vertical.getchannel("a") as band, band.resize(size, Image.LANCZOS) as alpha, \
+                whole.getchannel("a") as expected:
+            return whole.tobytes() == split.tobytes() and alpha.tobytes() == expected.tobytes()
+
+    def _split_strip(self, im, n_dots, art_rows, row0, row1, core0, core1):
+        """Reamostragem da tira em duas passadas, a horizontal só onde é usada.
+
+        Devolve None quando o resize único deve ser mantido. A cor só é gravada
+        no núcleo [core0, core1); o halo serve só ao alfa do branco. Com a vertical
+        primeiro (mesmo box, mesmos coeficientes), a horizontal RGBa fica no
+        núcleo e o halo recebe só a do alfa: bytes idênticos ao resize único.
+        """
+        h = row1 - row0
+        if (im.mode not in ("RGBa", "RGB") or n_dots == im.width
+                or not row0 <= core0 < core1 <= row1 or (core0, core1) == (row0, row1)
+                or self._resample_strip is not Rip._resample_strip
+                or self._strip_alpha is not Rip._strip_alpha):
+            return None
+        # Regra de ordem do Pillow (Resample.c): vertical primeiro se a altura
+        # encolhe mais que o dobro do que a largura encolhe.
+        shrink_y, shrink_x = im.height - h, im.width - n_dots
+        if not (shrink_y > 0 and shrink_y > shrink_x * 2) or not Rip._pillow_vertical_first():
+            return None
+        sy = im.height / art_rows
+        vertical = im.resize((im.width, h), Image.LANCZOS, box=(0, row0 * sy, im.width, row1 * sy))
+        return _SplitStrip(vertical, n_dots, core0 - row0, core1 - row0)
 
     # ---------- cor ----------
     @staticmethod
@@ -1249,7 +1353,14 @@ class Rip:
         planes = [zero] * 12
         r0, r1 = max(a0, top), min(a1, top + art_rows)
         if r1 > r0:
-            strip = self._resample_strip(im, n_dots, art_rows, r0 - top, r1 - top)
+            # Linhas de cor efetivamente gravadas: a interseção com o núcleo.
+            k0, k1 = max(r0, c0), min(r1, c1)
+            if k1 <= k0:
+                k0 = k1 = r0
+            strip = self._split_strip(im, n_dots, art_rows, r0 - top, r1 - top, k0 - top, k1 - top)
+            split = strip is not None
+            if not split:
+                strip = self._resample_strip(im, n_dots, art_rows, r0 - top, r1 - top)
             cmyk_source = isinstance(strip, _CmykSource)
             # RGBa -> RGBA só altera a cor (o alfa é o mesmo): converta apenas as
             # linhas de cor, não o halo, que só precisa do alfa.
@@ -1261,14 +1372,11 @@ class Rip:
                 arr = None if opaque else np.asarray(strip.alpha)
             else:
                 opaque = strip.mode == "RGB"
-                arr = None if opaque else self._strip_alpha(strip)
+                arr = None if opaque else strip.alpha() if split else self._strip_alpha(strip)
             if opaque or arr.any():
                 alpha = None
-                # Linhas de cor efetivamente gravadas: a interseção com o núcleo.
-                k0, k1 = max(r0, c0), min(r1, c1)
-                if k1 <= k0:
-                    k0 = k1 = r0
-                color_strip = strip if (k0, k1) == (r0, r1) else strip.crop((0, k0 - r0, strip.width, k1 - r0))
+                color_strip = (strip if (k0, k1) == (r0, r1) and not split
+                               else strip.crop((0, k0 - r0, strip.width, k1 - r0)))
                 if premultiplied and self._strip_rgb is Rip._builtin_strip_rgb:
                     # RGBa -> RGB direto é idêntico a RGBa -> RGBA -> RGB, em uma conversão.
                     rgb = color_strip.convert("RGB")
