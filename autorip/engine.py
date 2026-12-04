@@ -330,6 +330,23 @@ def _greater_tiled(values, band, y0):
     return out
 
 
+def _fully_opaque_rgba(image):
+    """RGBA sem chave de cor com o alfa todo 255.
+
+    As quatro bordas primeiro (recortes de 1 pixel): arte com fundo
+    transparente sai aqui, em microssegundos. Só a arte de bordas opacas paga
+    a passada inteira (getextrema, em C, sem cópia).
+    """
+    if image.mode != "RGBA" or "transparency" in image.info or image.width <= 0 or image.height <= 0:
+        return False
+    width, height = image.size
+    for box in ((0, 0, width, 1), (0, height - 1, width, height), (0, 0, 1, height), (width - 1, 0, width, height)):
+        with image.crop(box) as edge:
+            if edge.getextrema()[3] != (255, 255):
+                return False
+    return image.getextrema()[3] == (255, 255)
+
+
 def _safe_source_dpi(value, default=DEFAULT_SOURCE_DPI):
     """Retorna um DPI finito e positivo; metadado ausente ou corrompido usa o padrão."""
     try:
@@ -604,6 +621,17 @@ class Rip:
                     builtin_converter = getattr(self._source_rgba, "__func__", None) is Rip._builtin_source_rgba
                     if native_opaque and source.mode == "RGB" and not has_alpha and builtin_converter:
                         im = self._source_rgb(source, in_place=True)
+                    elif native_opaque and builtin_converter and _fully_opaque_rgba(source):
+                        # Canal alfa todo 255 (PNG exportado "com transparência" sem
+                        # transparência): o caminho opaco dá os mesmos bytes (alfa 255
+                        # reamostrado continua 255, cor pré-multiplicada = cor) e evita
+                        # o alfa, as bordas e a morfologia do branco por tira.
+                        rgb = source.convert("RGB")
+                        try:
+                            im = self._source_rgb(rgb, in_place=True)
+                        finally:
+                            if im is not rgb:
+                                rgb.close()
                     else:
                         im = self._source_rgba(source, in_place=True)
                     if dpi_assumed:
