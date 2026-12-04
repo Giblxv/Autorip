@@ -599,6 +599,11 @@ class Rip:
         if curve is not None:
             for channel, name in enumerate("CMYK"):
                 values[:, channel] = ink_curves.apply_values(curve, values[:, channel], name)
+        return Rip._cutoffs_from_volumes(values, ratio)
+
+    @staticmethod
+    def _cutoffs_from_volumes(values, ratio):
+        """Volumes float32 (n, 4) -> contagens (4, n) de limiares abaixo de cada volume."""
         def cutoff(probability):
             count = np.ceil(probability.astype(np.float64) * 65536 - .5)
             return np.clip(count, 0, 65536).T.astype(np.uint32, order="C")
@@ -607,6 +612,24 @@ class Rip:
         small.setflags(write=False)
         large.setflags(write=False)
         return small, large
+
+    @staticmethod
+    @lru_cache(maxsize=16)
+    def _alpha_cutoffs(ratio, limits, curve=None):
+        """Como _opaque_cutoffs, para arte com transparência: índice alfa·256 + CMYK.
+
+        Repete exatamente as operações float32 do caminho direto: CMYK/255,
+        limite de tinta, CMYK·(alfa/255) e então a curva (alfa antes da curva).
+        """
+        values = np.arange(256, dtype=np.float32)[:, None] / 255.0
+        values = values * np.asarray(limits, dtype=np.float32)
+        np.clip(values, 0, 1, out=values)
+        alpha = np.arange(256, dtype=np.float32) / 255.0
+        volumes = (values[None, :, :] * alpha[:, None, None]).reshape(65536, 4)
+        if curve is not None:
+            for channel, name in enumerate("CMYK"):
+                volumes[:, channel] = ink_curves.apply_values(curve, volumes[:, channel], name)
+        return Rip._cutoffs_from_volumes(volumes, ratio)
 
     def _threshold_ranks(self, height, width, y0):
         ranks = self._opaque_ranks
@@ -633,7 +656,7 @@ class Rip:
         tiled = np.broadcast_to(ranks[None, :, None, :], (ry, ny, rx, nx)).reshape(ry * ny, rx * nx)
         return tiled[phase:phase + height, :width]
 
-    def _opaque_color_levels(self, rgb, ranks):
+    def _opaque_color_levels(self, rgb, ranks, alpha=None):
         color = (ImageCms.applyTransform(rgb, self.transform) if self.transform is not None
                  else rgb.convert("CMYK"))
         try:
@@ -643,10 +666,18 @@ class Rip:
             color.close()
         limits = tuple(self.s.ink_limit.get(key, 100) / 100.0 for key in "CMYK")
         curve = self.s.ink_curve if ink_curves.curve(self.s.ink_curve) is not None else None
-        small_lut, large_lut = self._opaque_cutoffs(self.s.small_drop_ratio, limits, curve)
+        if alpha is None:
+            small_lut, large_lut = self._opaque_cutoffs(self.s.small_drop_ratio, limits, curve)
+            offset = None
+        else:
+            # Transparência: a tinta depende só do par (alfa, CMYK) de 8 bits.
+            small_lut, large_lut = self._alpha_cutoffs(self.s.small_drop_ratio, limits, curve)
+            offset = np.left_shift(alpha, 8, dtype=np.uint16)
         levels = []
         for channel in range(4):
             values = raw[..., channel]
+            if offset is not None:
+                values = np.bitwise_or(offset, values, dtype=np.uint16)
             # Uma grade para todas as tintas, ou uma por tinta (C, M, Y, K).
             screen = ranks[channel] if isinstance(ranks, (list, tuple)) else ranks
             small = small_lut[channel][values] > screen
@@ -1037,7 +1068,8 @@ class Rip:
                 color_strip = strip if (k0, k1) == (r0, r1) else strip.crop((0, k0 - r0, strip.width, k1 - r0))
                 rgb = color_strip if opaque or cmyk_source else self._strip_rgb(color_strip)
                 color_alpha = alpha if alpha is None or (k0, k1) == (r0, r1) else alpha[k0 - r0:k1 - r0]
-                lookup = (opaque and not cmyk_source and (k1 - k0) * n_dots >= 512 * 1024
+                lookup = ((opaque or (not s.legacy_edges and arr.dtype == np.uint8))
+                          and not cmyk_source and (k1 - k0) * n_dots >= 512 * 1024
                           and type(s.small_drop_ratio) is float and .05 <= s.small_drop_ratio <= .95
                           and self.noise is getattr(self, "_opaque_noise", None) and not self.noise.flags.writeable
                           and getattr(self._to_cmyk, "__func__", None) is Rip._builtin_to_cmyk
@@ -1083,7 +1115,13 @@ class Rip:
                         screens[name] = (np.uint16(65535) - screens[name] if lookup
                                          else np.subtract(1, screens[name], dtype=screens[name].dtype))
                 color_thresholds = [screens[name] for name in "CMYK"]
-                color_levels = self._opaque_color_levels(rgb, color_thresholds) if lookup else None
+                if not lookup:
+                    color_levels = None
+                elif opaque:
+                    color_levels = self._opaque_color_levels(rgb, color_thresholds)
+                else:
+                    color_levels = self._opaque_color_levels(
+                        rgb, color_thresholds, arr if (k0, k1) == (r0, r1) else arr[k0 - r0:k1 - r0])
                 idx = {"C": 0, "M": 1, "Y": 2, "K": 3}            # ordem do array CMYK do Pillow
                 for pl, name in enumerate(s.channel_order):          # plano -> tinta
                     if k1 == k0:
