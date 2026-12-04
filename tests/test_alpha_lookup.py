@@ -148,3 +148,23 @@ def test_comparacao_ladrilhada(y0, height):
     values = rng.integers(0, 256, (height, 37), dtype=np.uint8)
     rows = (y0 + np.arange(height)) % 256
     np.testing.assert_array_equal(engine._greater_tiled(values, band, y0), values > band[rows])
+
+
+def test_faixas_inversas_liberadas_ao_fim_do_trabalho(tmp_path):
+    rip = Rip(Settings(label_enabled=False, dpi_x=360, dpi_y=720, auto_rotate=False))
+    source = tmp_path / "opaca.png"
+    Image.open(_art_bordas(tmp_path)).convert("RGB").save(source, dpi=(150, 150))
+    seen = []
+    original = Rip._inverse_band
+
+    def spy(self, grid, width):
+        seen.append(width)
+        return original(self, grid, width)
+
+    Rip._inverse_band = spy
+    try:
+        rip.process(str(source), str(tmp_path / "a.PRT"), width_cm=20)
+    finally:
+        Rip._inverse_band = original
+    assert seen
+    assert not rip.__dict__.get("_inverse_bands")

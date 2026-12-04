@@ -1123,6 +1123,8 @@ class Rip:
             # Grades de limiar valem por trabalho: não retenha RAM entre artes.
             with self._threshold_lock:
                 self._threshold_cache.clear()
+            # Faixas inversas têm a largura do trabalho (256 linhas × pontos): idem.
+            self.__dict__.pop("_inverse_bands", None)
 
     def _render(self, im, a0, a1, top, art_rows, n_dots, labels):
         return self._render_rows(im, a0, a1, top, art_rows, n_dots, labels, a0, a1)
