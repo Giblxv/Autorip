@@ -125,13 +125,28 @@ def _dilate_by_shifts(mask, widths):
     descartados no fim, então o resultado é idêntico ao da versão em bool.
     """
     mask = np.ascontiguousarray(mask, dtype=bool)
+    width = mask.shape[1]
+    return _unpack(_dilate_packed(_pack(mask), width, widths), width)
+
+
+def _pack(mask):
+    """Linhas de bits (bit i da palavra = pixel i), zeros além da largura."""
     height, width = mask.shape
-    words = (width + 63) // 64
     packed = np.packbits(mask, axis=1, bitorder="little")
-    source = np.zeros((height, words * 8), np.uint8)
+    source = np.zeros((height, (width + 63) // 64 * 8), np.uint8)
     source[:, :packed.shape[1]] = packed
-    del packed
-    source = source.view("<u8")
+    return source.view("<u8")
+
+
+def _unpack(words, width):
+    result = np.unpackbits(words.view(np.uint8), axis=1, count=width, bitorder="little")
+    return result.view(bool)
+
+
+def _dilate_packed(source, width, widths):
+    """_dilate_by_shifts sobre palavras (bits além da largura podem vir ligados e
+    espalham só para a borda direita, que quem chama descarta ou zera)."""
+    height = source.shape[0]
     horizontal = source.copy()
     reached = 0
     out = np.zeros_like(source)
@@ -146,8 +161,61 @@ def _dilate_by_shifts(mask, widths):
         elif dy < height:
             np.bitwise_or(out[dy:], horizontal[:-dy], out=out[dy:])
             np.bitwise_or(out[:-dy], horizontal[dy:], out=out[:-dy])
-    result = np.unpackbits(out.view(np.uint8), axis=1, count=width, bitorder="little")
-    return result.view(bool)
+    return out
+
+
+def _column_words(width, x0, x1):
+    """Palavras com os bits das colunas [x0, x1) ligados (bits além da largura zerados)."""
+    keep = np.zeros(width, dtype=bool)
+    keep[max(x0, 0):max(min(x1, width), 0)] = True
+    return _pack(keep[None, :])[0]
+
+
+def _erode_packed(source, width, widths):
+    """Erosão em palavras com o exterior como fundo (igual a _erode_region)."""
+    # Os bits além da largura viram fundo, o que já é verdade fora da imagem.
+    background = np.invert(source)
+    out = _dilate_packed(background, width, widths)
+    del background
+    np.invert(out, out=out)
+    reach_y, reach_x = len(widths) - 1, widths[0]
+    if reach_y:
+        out[:reach_y] = 0
+        out[-reach_y:] = 0
+    out &= _column_words(width, reach_x, width - reach_x)
+    return out
+
+
+def close_and_erode(mask, fill_mm, choke_mm, dpi_x, dpi_y):
+    """erode(close_holes(mask, fill_mm), choke_mm), sem desempacotar entre as etapas."""
+    mask, fill, sampling = _parameters(mask, fill_mm, dpi_x, dpi_y)
+    _, choke, _ = _parameters(mask, choke_mm, dpi_x, dpi_y)
+    fill_widths = _row_widths(fill, sampling) if fill else None
+    choke_widths = _row_widths(choke, sampling) if choke else None
+    if (not fill or not choke or not fill_widths or not choke_widths
+            or not _use_shifts(fill_widths) or not _use_shifts(choke_widths)
+            or not mask.any() or mask.all()):
+        return erode(close_holes(mask, fill_mm, dpi_x, dpi_y), choke_mm, dpi_x, dpi_y)
+    bounds = _compact_bounds(mask)
+    y0, y1, x0, x1 = bounds if bounds is not None else (0, mask.shape[0], 0, mask.shape[1])
+    region = mask[y0:y1, x0:x1]
+    # Mesma moldura do close_holes: o fechamento não vê as bordas da imagem.
+    ry = math.ceil(fill * dpi_y) + 1
+    rx = math.ceil(fill * dpi_x) + 1
+    padded = np.pad(region, ((ry, ry), (rx, rx)), constant_values=False)
+    width = padded.shape[1]
+    words = _pack(padded)
+    del padded
+    words = _dilate_packed(words, width, fill_widths)
+    words = _erode_packed(words, width, fill_widths)
+    # O fechamento por um disco simétrico não sai da caixa da região (um ponto fora
+    # dela é a ponta de um disco que não toca a máscara): a moldura continua fundo,
+    # como fora do recorte em erode() — a erosão do recuo pode seguir na moldura.
+    words = _erode_packed(words, width, choke_widths)
+    result = _unpack(words, width)[ry:ry + region.shape[0], rx:rx + region.shape[1]]
+    out = np.zeros(mask.shape, dtype=bool)
+    out[y0:y1, x0:x1] = result
+    return out
 
 
 def _or_shifted(dst, src, shift):
