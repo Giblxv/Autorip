@@ -65,10 +65,19 @@ def _compact_bounds(mask):
 def _erode_region(mask, radius, sampling):
     widths = _row_widths(radius, sampling)
     if _use_shifts(widths):
-        # Fora da imagem é fundo: mantém o pixel sem fundo a até `radius`.
-        pad_y, pad_x = len(widths), widths[0] + 1
-        background = np.pad(~mask, ((pad_y, pad_y), (pad_x, pad_x)), constant_values=True)
-        return ~_dilate_by_shifts(background, widths)[pad_y:-pad_y, pad_x:-pad_x]
+        # Mantém o pixel sem fundo a até `radius`. Fora da imagem é fundo: em vez
+        # de cercar a máscara com fundo, zere a faixa da borda que o disco alcança
+        # (R = len(widths) - 1 linhas e widths[0] colunas), o mesmo resultado.
+        out = _dilate_by_shifts(~mask, widths)
+        np.logical_not(out, out=out)
+        reach_y, reach_x = len(widths) - 1, widths[0]
+        if reach_y:
+            out[:reach_y] = False
+            out[-reach_y:] = False
+        if reach_x:
+            out[:, :reach_x] = False
+            out[:, -reach_x:] = False
+        return out
     padded = np.pad(mask, 1, constant_values=False)
     distance = _distance(padded, sampling=sampling)
     return (distance > radius)[1:-1, 1:-1]

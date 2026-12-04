@@ -175,7 +175,10 @@ def needs_rotation(width_cm, height_cm, max_width_cm):
 
 
 class _Screens(list):
-    """Telas C, M, Y, K do caminho por tabela; `rows` = (linha inicial, invertida) de cada uma."""
+    """Telas C, M, Y, K do caminho por tabela; `rows` = (linha inicial, invertida) de cada uma.
+
+    Uma tela None é montada só se precisar (a grade inversa dispensa a tela da tira).
+    """
     rows = None
 
 
@@ -690,7 +693,7 @@ class Rip:
         curve = self.s.ink_curve if ink_curves.curve(self.s.ink_curve) is not None else None
         ratio = self.s.small_drop_ratio
         opaque_small, opaque_large = self._opaque_cutoffs(ratio, limits, curve)
-        rows = getattr(ranks, "rows", None)
+        rows = screen_rows = getattr(ranks, "rows", None)
         partial = None
         if alpha is not None:
             # Transparência: a tinta depende só do par (alfa, CMYK) de 8 bits.
@@ -717,6 +720,12 @@ class Rip:
             inverse = None if rows is None else self._inverse_screens(
                 (ratio, limits, curve), channel, rows[channel][1], opaque_small[channel], opaque_large[channel])
             if inverse is None:
+                if screen is None:
+                    # Tela adiada: só a tabela (sem grade inversa) lê o limiar pixel a pixel.
+                    start, inverted = screen_rows[channel]
+                    screen = self._threshold_ranks(values.shape[0], values.shape[1], start)
+                    if inverted:
+                        screen = np.uint16(65535) - screen
                 if alpha is None:
                     small_lut, large_lut = opaque_small, opaque_large
                 else:
@@ -1255,8 +1264,8 @@ class Rip:
                           and getattr(self._halftone, "__func__", None) is Rip._builtin_halftone
                           and getattr(self._thresholds, "__func__", None) is Rip._builtin_thresholds)
                 span = CHANNEL_SCREEN_SPAN if s.channel_screens else 0
-                ranks = self._threshold_ranks(h + span, n_dots, a0) if lookup else None
-                lookup = ranks is not None
+                # Só valida a tela aqui; o caminho por tabela monta cada tela se precisar.
+                lookup = lookup and self._threshold_ranks(1, 1, 0) is not None
                 # Branco pelo alfa de 8 bits (grade inversa): sem alfa float32 da tira.
                 white_u8 = (not opaque and s.white_enabled and not s.legacy_edges and arr.dtype == np.uint8
                             and getattr(self._white_levels, "__func__", None) is Rip._builtin_white_levels
@@ -1291,15 +1300,14 @@ class Rip:
                         np.multiply(full, a, out=cmyk)
                         del full, a
                 o = k0 - a0
-                thresholds = ranks if lookup else self._thresholds(h + span, n_dots, a0)
+                thresholds = None if lookup else self._thresholds(h + span, n_dots, a0)
                 # Uma grade alta; cada tinta usa a sua fatia (mesma tela, outra fase).
-                screens = {name: thresholds[o + (CHANNEL_SCREEN_ROWS[name] if span else 0):][:k1 - k0]
+                screens = {name: None if lookup else thresholds[o + (CHANNEL_SCREEN_ROWS[name] if span else 0):][:k1 - k0]
                            for name in "CMYK"}
-                if span:
+                if span and not lookup:
                     for name in CHANNEL_SCREEN_INVERTED:
                         # Limiar t -> 1 - t, exato: (k + 0,5)/65536 -> (65535 - k + 0,5)/65536.
-                        screens[name] = (np.uint16(65535) - screens[name] if lookup
-                                         else np.subtract(1, screens[name], dtype=screens[name].dtype))
+                        screens[name] = np.subtract(1, screens[name], dtype=screens[name].dtype)
                 color_thresholds = _Screens(screens[name] for name in "CMYK")
                 if lookup:
                     color_thresholds.rows = [(a0 + o + (CHANNEL_SCREEN_ROWS[name] if span else 0),
@@ -1325,7 +1333,7 @@ class Rip:
                         planes[pl][o:o + levels.shape[0]] = levels
                 # EDT usa buffers grandes: libere a cor e sua tela antes da morfologia.
                 white_arr = arr if white_u8 else None
-                del ranks, color_levels, color_thresholds, screens, thresholds, cmyk, rgb, arr, strip
+                del color_levels, color_thresholds, screens, thresholds, cmyk, rgb, arr, strip
                 del color_strip, color_alpha
                 if white_u8:
                     full_u8 = np.zeros((h, n_dots), np.uint8)

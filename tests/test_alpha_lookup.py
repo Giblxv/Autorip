@@ -168,3 +168,35 @@ def test_faixas_inversas_liberadas_ao_fim_do_trabalho(tmp_path):
         Rip._inverse_band = original
     assert seen
     assert not rip.__dict__.get("_inverse_bands")
+
+
+@pytest.mark.parametrize("opaque", [False, True])
+def test_grade_inversa_nao_monta_tela_da_tira(tmp_path, monkeypatch, opaque):
+    """Com grade inversa, a tela uint16 da tira (altura × largura) nem é montada."""
+    source = _art_bordas(tmp_path)
+    if opaque:
+        rgb = tmp_path / "opaca.png"
+        Image.open(source).convert("RGB").save(rgb, dpi=(150, 150))
+        source = rgb
+    sizes = []
+    original = Rip._threshold_ranks
+
+    def spy(self, height, width, y0):
+        sizes.append(height * width)
+        return original(self, height, width, y0)
+
+    monkeypatch.setattr(Rip, "_threshold_ranks", spy)
+    _bytes(tmp_path, source, "adiada")
+    assert sizes and max(sizes) == 1
+
+
+def test_tela_adiada_igual_a_tela_da_tira():
+    """Fallback da tabela: a tela montada sob demanda = fatia da grade alta de antes."""
+    rip = Rip(Settings(label_enabled=False))
+    a0, h, n_dots, o = 300, 700, 1000, 89
+    tall = rip._threshold_ranks(h + engine.CHANNEL_SCREEN_SPAN, n_dots, a0)
+    for name in "CMYK":
+        shift = engine.CHANNEL_SCREEN_ROWS[name]
+        expected = tall[o + shift:][:h - 2 * o]
+        got = rip._threshold_ranks(h - 2 * o, n_dots, a0 + o + shift)
+        np.testing.assert_array_equal(got, expected)
