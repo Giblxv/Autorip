@@ -223,3 +223,38 @@ def test_bordas_com_tela_fora_de_256_igual_ao_caminho_direto(tmp_path, monkeypat
             return f.read()
 
     assert run("tabela", False) == run("direto", True)
+
+
+@pytest.mark.parametrize("opaque", [False, True])
+def test_niveis_escritos_direto_no_plano_da_tira(tmp_path, monkeypatch, opaque):
+    """Caminho por tabela: os níveis de cor são vistas do plano final (sem cópia do núcleo)."""
+    import threading
+    source = _art_bordas(tmp_path)
+    if opaque:
+        rgb = tmp_path / "opaca.png"
+        Image.open(source).convert("RGB").save(rgb, dpi=(150, 150))
+        source = rgb
+    produced, checked = {}, []      # tiras renderizadas em paralelo: uma entrada por thread
+    original_levels, original_rows = Rip._opaque_color_levels, Rip._render_rows
+
+    def levels_spy(self, rgb, ranks, alpha=None):
+        result = original_levels(self, rgb, ranks, alpha)
+        produced[threading.get_ident()] = result
+        return result
+
+    def rows_spy(self, *args):
+        produced.pop(threading.get_ident(), None)
+        planes = original_rows(self, *args)
+        levels = produced.pop(threading.get_ident(), None)
+        if levels is not None:
+            names = {"C": 0, "M": 1, "Y": 2, "K": 3}
+            for plane, name in zip(planes, self.s.channel_order):
+                level = levels[names[name]]
+                assert level.base is plane or level is plane
+                checked.append(level.shape[0] < plane.shape[0])
+        return planes
+
+    monkeypatch.setattr(Rip, "_opaque_color_levels", levels_spy)
+    monkeypatch.setattr(Rip, "_render_rows", rows_spy)
+    _bytes(tmp_path, source, "direto-no-plano")
+    assert checked and any(checked)       # inclui tiras com halo
