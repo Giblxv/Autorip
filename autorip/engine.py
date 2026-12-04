@@ -1210,7 +1210,43 @@ class Rip:
     _builtin_halftone = _halftone
 
     # ---------- branco ----------
+    def _binary_white_pattern(self):
+        """Níveis do branco de densidade uniforme numa célula da tela (ny × nx).
+
+        Com o volume constante, o nível de cada ponto só depende do limiar da
+        sua célula do ruído: a tira é este ladrilho (na fase da linha) vezes a
+        máscara. Mesmas contas float32 de _binary_white_levels.
+        """
+        noise = self.noise
+        key = (float(self.s.white_density), self.s.small_drop_ratio, id(noise))
+        cached = self.__dict__.get("_binary_white_cache")
+        if cached is not None and cached[0] == key and cached[1] is noise:
+            return cached[2]
+        ny, nx = noise.shape
+        volume = np.asarray([self.s.white_density], dtype=np.float32)
+        r = self.s.small_drop_ratio
+        # Duas células na largura: o mesmo caminho (e dtype) das grades das tiras.
+        thresholds = self._thresholds(ny, 2 * nx, 0)[:, :nx]
+        small = (volume / r) > thresholds
+        large = ((volume - r) / (1.0 - r)) > thresholds
+        pattern = Rip._drop_levels(small, large)
+        pattern.setflags(write=False)
+        self._binary_white_cache = (key, noise, pattern)
+        return pattern
+
     def _binary_white_levels(self, mask, y0):
+        if self._drop_levels is Rip._drop_levels:
+            band = self._inverse_band(self._binary_white_pattern(), mask.shape[1])
+            out = np.empty(mask.shape, np.uint8)
+            ny = band.shape[0]
+            row, height, phase = 0, mask.shape[0], y0 % ny
+            while row < height:
+                count = min(ny - phase, height - row)
+                # Fora da máscara o nível é 0 (nível × False).
+                np.multiply(band[phase:phase + count], mask[row:row + count], out=out[row:row + count])
+                row += count
+                phase = 0
+            return out
         # Calcule as mesmas probabilidades float32 uma vez para a densidade
         # uniforme. Arrays de tamanho 1 preservam a promocao de dtype do NumPy.
         volume = np.asarray([self.s.white_density], dtype=np.float32)
