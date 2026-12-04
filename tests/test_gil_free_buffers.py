@@ -77,24 +77,36 @@ def test_plano_com_halo_zerado(monkeypatch, start, stop):
     assert (plane[start:stop] == 0xAB).all()          # o meio fica para o chamador
 
 
-def test_banda_de_alfa_extraida_uma_vez_por_trabalho(tmp_path, monkeypatch):
+def test_alfa_vem_da_passada_vertical_sem_banda_da_arte(tmp_path, monkeypatch):
     rng = np.random.default_rng(8)
     pixels = rng.integers(0, 256, (640, 200, 4), dtype=np.uint8)
     source = tmp_path / "alta.png"
     Image.fromarray(pixels, "RGBA").save(source, dpi=(150, 150))
-    calls = []
-    original = Image.Image.getchannel
+    calls, resizes = [], []
+    original, original_resize = Image.Image.getchannel, Image.Image.resize
 
     def spy(self, channel):
         calls.append((self.mode, channel, self.size))
         return original(self, channel)
 
+    def spy_resize(self, size, *args, **kwargs):
+        resizes.append((self.mode, self.size, size))
+        return original_resize(self, size, *args, **kwargs)
+
     monkeypatch.setattr(Image.Image, "getchannel", spy)
+    monkeypatch.setattr(Image.Image, "resize", spy_resize)
     rip = Rip(Settings(label_enabled=False, dpi_x=360, dpi_y=720, auto_rotate=False))
     rip.process(str(source), str(tmp_path / "a.PRT"), width_cm=10)
     if Rip._pillow_vertical_first():
-        # Arte inteira (200 × 640): uma vez no trabalho, não uma por tira ou worker.
-        assert calls.count(("RGBa", "a", (200, 640))) == 1
+        # Nada de banda da arte inteira (200 × 640) nem resize L a partir dela:
+        # o alfa é a banda "a" de cada passada vertical (largura da arte).
+        assert ("RGBa", "a", (200, 640)) not in calls
+        bands = [c for c in calls if c[:2] == ("RGBa", "a") and c[2][0] == 200]
+        assert bands and all(height < 640 for _, _, (_, height) in bands)
+        assert not [r for r in resizes if r[0] == "L" and r[1] == (200, 640)]
+        # Cada banda vertical só é ampliada na horizontal (altura preservada).
+        assert all(size[1] == shape[1] for mode, shape, size in resizes
+                   if mode == "L" and shape[0] == 200)
     assert "_split_alpha" not in rip.__dict__
 
 

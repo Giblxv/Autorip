@@ -163,17 +163,17 @@ class _SplitStrip:
     """Tira com a passada vertical feita; a horizontal só onde é usada.
 
     A horizontal do Pillow é independente por linha: a cor só a recebe no
-    núcleo (``crop``). O alfa de todas as linhas vem de um resize único da banda
-    de alfa da arte (modo L, mesma conta canal a canal), sem tocar na cor do
-    halo. Imita o que o render usa de PIL.Image (mode, width, transpose
-    espelhado, crop do núcleo).
+    núcleo (``crop``). O alfa de todas as linhas é a banda "a" da passada
+    vertical, ampliada só na horizontal (modo L, mesma conta canal a canal): a
+    vertical não é refeita para o alfa, e a cor do halo não é tocada. Imita o
+    que o render usa de PIL.Image (mode, width, transpose espelhado, crop do
+    núcleo).
     """
 
-    def __init__(self, vertical, width, core0, core1, alpha_band=None, box=None):
+    def __init__(self, vertical, width, core0, core1):
         self.vertical, self.width, self.height = vertical, width, vertical.height
         self.mode = vertical.mode
         self.core0, self.core1 = core0, core1
-        self.alpha_band, self.box = alpha_band, box
         self.mirror = False
 
     def transpose(self, method):
@@ -190,8 +190,10 @@ class _SplitStrip:
 
     def alpha(self):
         """Alfa uint8 de todas as linhas da tira (com halo)."""
-        with self._oriented(self.alpha_band.resize((self.width, self.height), Image.LANCZOS,
-                                                   box=self.box)) as band:
+        # Banda da vertical: largura da arte (não a do PRT), cópia pequena; a
+        # horizontal sem box usa os mesmos coeficientes do resize único.
+        with self.vertical.getchannel("a") as vertical_alpha, \
+                self._oriented(vertical_alpha.resize((self.width, self.height), Image.LANCZOS)) as band:
             return _image_array(band)
 
     def crop(self, box):
@@ -330,7 +332,6 @@ class Rip:
         self._threshold_noise32 = None
         self._threshold_cache = {}
         self._threshold_lock = threading.Lock()
-        self._split_alpha_lock = threading.Lock()
         self.transform = None
         self.icc_error = None
         self._source_transforms = threading.local()
@@ -698,7 +699,7 @@ class Rip:
         with source, source.resize(size, Image.LANCZOS, box=box) as whole, \
                 source.resize((23, 11), Image.LANCZOS, box=box) as vertical, \
                 vertical.resize(size, Image.LANCZOS) as split, \
-                source.getchannel("a") as band, band.resize(size, Image.LANCZOS, box=box) as alpha, \
+                vertical.getchannel("a") as band, band.resize(size, Image.LANCZOS) as alpha, \
                 whole.getchannel("a") as expected:
             return whole.tobytes() == split.tobytes() and alpha.tobytes() == expected.tobytes()
 
@@ -721,19 +722,10 @@ class Rip:
         shrink_y, shrink_x = im.height - h, im.width - n_dots
         if not (shrink_y > 0 and shrink_y > shrink_x * 2) or not Rip._pillow_vertical_first():
             return None
-        alpha = None
-        if im.mode == "RGBa":
-            # Banda de alfa da arte, extraída uma vez por trabalho (getchannel
-            # segura o GIL; por tira, disputava os workers).
-            with self._split_alpha_lock:
-                cached = self.__dict__.get("_split_alpha")
-                if cached is None or cached[0] is not im:
-                    cached = self.__dict__["_split_alpha"] = (im, im.getchannel("a"))
-            alpha = cached[1]
         sy = im.height / art_rows
         box = (0, row0 * sy, im.width, row1 * sy)
         vertical = im.resize((im.width, h), Image.LANCZOS, box=box)
-        return _SplitStrip(vertical, n_dots, core0 - row0, core1 - row0, alpha, box)
+        return _SplitStrip(vertical, n_dots, core0 - row0, core1 - row0)
 
     # ---------- cor ----------
     @staticmethod
@@ -1378,7 +1370,6 @@ class Rip:
                 self._threshold_cache.clear()
             # Faixas inversas têm a largura do trabalho (256 linhas × pontos): idem.
             self.__dict__.pop("_inverse_bands", None)
-            self.__dict__.pop("_split_alpha", None)     # banda de alfa da arte deste trabalho
 
     def _render(self, im, a0, a1, top, art_rows, n_dots, labels):
         return self._render_rows(im, a0, a1, top, art_rows, n_dots, labels, a0, a1)

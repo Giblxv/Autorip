@@ -108,3 +108,25 @@ def test_prt_igual_com_e_sem_tira_em_duas_passadas(tmp_path, monkeypatch, opaque
     monkeypatch.undo()
     assert any(used)
     assert split == _bytes(tmp_path, source, "uma", disable=True, monkeypatch=monkeypatch, **kw)
+
+
+@vertical_first
+@pytest.mark.parametrize("mirror", [False, True])
+def test_alfa_da_vertical_com_bordas_duras(mirror):
+    # Alfa 0/255 em blocos: o Lanczos oscila e corta em 0 e 255 nas bordas.
+    rng = np.random.default_rng(11)
+    pixels = rng.integers(0, 256, (240, 70, 4), dtype=np.uint8)
+    pixels[..., 3] = np.where((np.arange(240)[:, None] // 9 + np.arange(70) // 7) % 3 == 0, 0, 255)
+    im = Image.fromarray(pixels, "RGBA").convert("RGBa")
+    n_dots, art_rows = 173, 1111
+    rip = Rip(Settings(label_enabled=False))
+    for row0, row1 in [(0, 57), (300, 377), (1040, 1111)]:
+        core0, core1 = row0 + (row0 > 0) * 3, row1 - (row1 < art_rows) * 3 - (row1 == art_rows)
+        split = rip._split_strip(im, n_dots, art_rows, row0, row1, core0, core1)
+        whole = Rip._resample_strip(im, n_dots, art_rows, row0, row1)
+        if mirror:
+            whole, split = whole.transpose(Image.FLIP_LEFT_RIGHT), split.transpose(Image.FLIP_LEFT_RIGHT)
+        alpha = split.alpha()
+        assert alpha.shape == (row1 - row0, n_dots)
+        np.testing.assert_array_equal(alpha, Rip._strip_alpha(whole))
+        split.close()
