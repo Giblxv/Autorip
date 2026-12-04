@@ -21,16 +21,18 @@ def _image(mode, w, h, seed):
 
 
 def test_prova_distingue_a_ordem_das_passadas():
-    """A prova só passa com a vertical primeiro: a horizontal primeiro dá outros bytes."""
+    """As duas ordens dão bytes diferentes na prova; o resize é uma delas e a prova diz qual."""
     rng = np.random.default_rng(7)
     source = Image.fromarray(rng.integers(0, 256, (61, 23, 4), dtype=np.uint8), "RGBa")
     box, size = (0, 10.37, 23, 14.91), (57, 11)
-    whole = source.resize(size, Image.LANCZOS, box=box)
+    whole = source.resize(size, Image.LANCZOS, box=box).tobytes()
     horizontal = source.resize((57, 61), Image.LANCZOS)
-    horizontal_first = horizontal.resize(size, Image.LANCZOS, box=(0, 10.37, 57, 14.91))
-    assert whole.tobytes() != horizontal_first.tobytes()
+    horizontal_first = horizontal.resize(size, Image.LANCZOS, box=(0, 10.37, 57, 14.91)).tobytes()
     vertical = source.resize((23, 11), Image.LANCZOS, box=box)
-    assert Rip._pillow_vertical_first() is (vertical.resize(size, Image.LANCZOS).tobytes() == whole.tobytes())
+    vertical_first = vertical.resize(size, Image.LANCZOS).tobytes()
+    assert horizontal_first != vertical_first
+    assert whole in (horizontal_first, vertical_first)
+    assert Rip._pillow_vertical_first() is (whole == vertical_first)
 
 
 @vertical_first
