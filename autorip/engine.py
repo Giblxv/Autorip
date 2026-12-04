@@ -914,8 +914,8 @@ class Rip:
             return np.zeros(alpha.shape, dtype=np.uint8)
         # fecha furos de meio-tom / areas claras: cobertura = alpha >= limiar
         original_mask = alpha >= s.white_alpha_threshold
-        mask = morph.close_holes(original_mask, s.white_fill_holes_mm, s.dpi_x, s.dpi_y)
-        mask = morph.erode(mask, s.white_choke_mm, s.dpi_x, s.dpi_y)
+        # Fechamento + recuo em bits, sem desempacotar entre as etapas (mesmo resultado).
+        mask = morph.close_and_erode(original_mask, s.white_fill_holes_mm, s.white_choke_mm, s.dpi_x, s.dpi_y)
         if (k0, k1) != (0, alpha.shape[0]):
             levels = np.zeros(alpha.shape, dtype=np.uint8)
             core = self._white_core_levels(alpha[k0:k1], original_mask[k0:k1], mask[k0:k1], y0 + k0,
@@ -969,8 +969,8 @@ class Rip:
         # keep é monotônico (alfa >= limiar): um limite em bytes substitui a tabela.
         first = int(np.argmax(keep)) if keep.any() else 256
         original_mask = (alpha >= first) if first < 256 else np.zeros(alpha.shape, np.bool_)
-        mask = morph.close_holes(original_mask, s.white_fill_holes_mm, s.dpi_x, s.dpi_y)
-        mask = morph.erode(mask, s.white_choke_mm, s.dpi_x, s.dpi_y)
+        # Fechamento + recuo em bits, sem desempacotar entre as etapas (mesmo resultado).
+        mask = morph.close_and_erode(original_mask, s.white_fill_holes_mm, s.white_choke_mm, s.dpi_x, s.dpi_y)
         levels = np.zeros(alpha.shape, dtype=np.uint8)
         if k1 <= k0:
             return levels
