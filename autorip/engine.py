@@ -174,6 +174,25 @@ def needs_rotation(width_cm, height_cm, max_width_cm):
     return height_cm > width_cm + 1e-6 or width_cm > max_width_cm + 1e-6
 
 
+class _Screens(list):
+    """Telas C, M, Y, K do caminho por tabela; `rows` = (linha inicial, invertida) de cada uma."""
+    rows = None
+
+
+def _greater_tiled(values, band, y0):
+    """values > band[(y0 + i) % ny], comparando blocos de linhas sem copiar a grade."""
+    out = np.empty(values.shape, np.bool_)
+    ny = band.shape[0]
+    row, height = 0, values.shape[0]
+    phase = y0 % ny
+    while row < height:
+        count = min(ny - phase, height - row)
+        np.greater(values[row:row + count], band[phase:phase + count], out=out[row:row + count])
+        row += count
+        phase = 0
+    return out
+
+
 def _safe_source_dpi(value, default=DEFAULT_SOURCE_DPI):
     """Retorna um DPI finito e positivo; metadado ausente ou corrompido usa o padrão."""
     try:
@@ -666,24 +685,100 @@ class Rip:
             color.close()
         limits = tuple(self.s.ink_limit.get(key, 100) / 100.0 for key in "CMYK")
         curve = self.s.ink_curve if ink_curves.curve(self.s.ink_curve) is not None else None
-        if alpha is None:
-            small_lut, large_lut = self._opaque_cutoffs(self.s.small_drop_ratio, limits, curve)
-            offset = None
-        else:
+        ratio = self.s.small_drop_ratio
+        opaque_small, opaque_large = self._opaque_cutoffs(ratio, limits, curve)
+        rows = getattr(ranks, "rows", None)
+        partial = None
+        if alpha is not None:
             # Transparência: a tinta depende só do par (alfa, CMYK) de 8 bits.
-            small_lut, large_lut = self._alpha_cutoffs(self.s.small_drop_ratio, limits, curve)
-            offset = np.left_shift(alpha, 8, dtype=np.uint16)
+            # Alfa 255 = tabela opaca e alfa 0 = sem tinta; só a borda (0 < alfa < 255)
+            # precisa da tabela (alfa, CMYK).
+            partial = np.nonzero((alpha != 0) & (alpha != 255)) if rows is not None else None
+            if partial is None or partial[0].size * 4 > alpha.size:
+                rows = None
+        if rows is not None:
+            # Canais contíguos; alfa 0 vira valor 0, que nunca passa do inverso (>= 0).
+            raw = np.ascontiguousarray(raw.transpose(2, 0, 1))
+            if alpha is not None:
+                np.copyto(raw, 0, where=(alpha == 0)[None])
         levels = []
         for channel in range(4):
-            values = raw[..., channel]
-            if offset is not None:
-                values = np.bitwise_or(offset, values, dtype=np.uint16)
+            values = raw[channel] if rows is not None else raw[..., channel]
             # Uma grade para todas as tintas, ou uma por tinta (C, M, Y, K).
             screen = ranks[channel] if isinstance(ranks, (list, tuple)) else ranks
-            small = small_lut[channel][values] > screen
-            large = large_lut[channel][values] > screen
-            levels.append(self._drop_levels(small, large))
+            inverse = None if rows is None else self._inverse_screens(
+                (ratio, limits, curve), channel, rows[channel][1], opaque_small[channel], opaque_large[channel])
+            if inverse is None:
+                if alpha is None:
+                    small_lut, large_lut = opaque_small, opaque_large
+                else:
+                    small_lut, large_lut = self._alpha_cutoffs(ratio, limits, curve)
+                    # Alfa 0 dá tinta 0 na tabela, com ou sem o valor zerado acima.
+                    values = np.bitwise_or(np.left_shift(alpha, 8, dtype=np.uint16), values, dtype=np.uint16)
+                small = small_lut[channel][values] > screen
+                large = large_lut[channel][values] > screen
+                levels.append(self._drop_levels(small, large))
+                continue
+            # corte[v] > limiar  <=>  v > inverso[limiar] (corte monotônico): compare
+            # bytes com a grade inversa, sem buscar na tabela pixel a pixel.
+            y0 = rows[channel][0]
+            width = values.shape[1]
+            small = _greater_tiled(values, self._inverse_band(inverse[0], width), y0)
+            large = _greater_tiled(values, self._inverse_band(inverse[1], width), y0)
+            level = self._drop_levels(small, large)
+            del small, large
+            if alpha is not None:
+                ys, xs = partial
+                if ys.size:
+                    small_lut, large_lut = self._alpha_cutoffs(ratio, limits, curve)
+                    index = np.bitwise_or(np.left_shift(alpha[ys, xs], 8, dtype=np.uint16), values[ys, xs],
+                                          dtype=np.uint16)
+                    edge = screen[ys, xs]
+                    level[ys, xs] = self._drop_levels(small_lut[channel][index] > edge,
+                                                      large_lut[channel][index] > edge)
+            levels.append(level)
         return levels
+
+    def _inverse_band(self, grid, width):
+        """Grade inversa 256 × width (ladrilhada na horizontal), reaproveitada no trabalho."""
+        cache = self.__dict__.setdefault("_inverse_bands", {})
+        key = (id(grid), width)
+        band = cache.get(key)
+        if band is None or band[0] is not grid:
+            reps = (width + grid.shape[1] - 1) // grid.shape[1]
+            tiled = np.ascontiguousarray(np.tile(grid, (1, reps))[:, :width])
+            tiled.setflags(write=False)
+            if len(cache) > 32:
+                cache.clear()
+            band = cache[key] = (grid, tiled)
+        return band[1]
+
+    def _inverse_screens(self, key, channel, inverted, small_cut, large_cut):
+        """Grades 256×256 uint8: maior valor de 8 bits cujo corte não passa do limiar.
+
+        Só vale com cortes monotônicos e corte[0] = 0 (sem tinta no 0); senão, None.
+        """
+        base = self._opaque_ranks
+        if not isinstance(base, np.ndarray):
+            return None
+        cache = self.__dict__.setdefault("_inverse_cache", {})
+        full = (key, channel, inverted, id(base))
+        cached = cache.get(full, cache)
+        if cached is not cache:
+            return cached
+        result = None
+        if (small_cut[0] == 0 and large_cut[0] == 0
+                and np.all(np.diff(small_cut.astype(np.int64)) >= 0)
+                and np.all(np.diff(large_cut.astype(np.int64)) >= 0)):
+            tile = (np.uint16(65535) - base) if inverted else base
+            result = tuple((np.searchsorted(cut, tile, side="right") - 1).astype(np.uint8)
+                           for cut in (small_cut, large_cut))
+            for grid in result:
+                grid.setflags(write=False)
+        if len(cache) > 64:
+            cache.clear()
+        cache[full] = result
+        return result
 
     def _thresholds(self, height, width, y0):
         noise = self.noise
@@ -1114,7 +1209,11 @@ class Rip:
                         # Limiar t -> 1 - t, exato: (k + 0,5)/65536 -> (65535 - k + 0,5)/65536.
                         screens[name] = (np.uint16(65535) - screens[name] if lookup
                                          else np.subtract(1, screens[name], dtype=screens[name].dtype))
-                color_thresholds = [screens[name] for name in "CMYK"]
+                color_thresholds = _Screens(screens[name] for name in "CMYK")
+                if lookup:
+                    color_thresholds.rows = [(a0 + o + (CHANNEL_SCREEN_ROWS[name] if span else 0),
+                                              bool(span) and name in CHANNEL_SCREEN_INVERTED)
+                                             for name in "CMYK"]
                 if not lookup:
                     color_levels = None
                 elif opaque:
