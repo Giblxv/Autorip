@@ -186,10 +186,33 @@ def _erode_packed(source, width, widths):
     return out
 
 
+def _separate_column_groups(mask, reach):
+    """Trechos [x0, x1) de colunas com primeiro plano separados por mais de ``reach``
+    colunas vazias; None se houver um só (nada a separar)."""
+    used = np.flatnonzero(mask.any(axis=0))
+    if not len(used):
+        return None
+    breaks = np.flatnonzero(np.diff(used) > reach + 1)
+    if not len(breaks):
+        return None
+    starts = np.concatenate(([used[0]], used[breaks + 1]))
+    ends = np.concatenate((used[breaks], [used[-1]])) + 1
+    return list(zip(starts.tolist(), ends.tolist()))
+
+
 def close_and_erode(mask, fill_mm, choke_mm, dpi_x, dpi_y):
     """erode(close_holes(mask, fill_mm), choke_mm), sem desempacotar entre as etapas."""
     mask, fill, sampling = _parameters(mask, fill_mm, dpi_x, dpi_y)
     _, choke, _ = _parameters(mask, choke_mm, dpi_x, dpi_y)
+    groups = _separate_column_groups(mask, 2 * math.ceil(fill * dpi_x) + math.ceil(choke * dpi_x) + 2)
+    if groups is not None:
+        # Grupos de colunas mais distantes que o alcance das três etapas não se
+        # influenciam: fora da imagem e entre grupos é fundo, e o fechamento não
+        # sai das colunas do grupo. Cada um roda sozinho, na própria largura.
+        out = np.zeros(mask.shape, dtype=bool)
+        for x0, x1 in groups:
+            out[:, x0:x1] = close_and_erode(mask[:, x0:x1], fill_mm, choke_mm, dpi_x, dpi_y)
+        return out
     fill_widths = _row_widths(fill, sampling) if fill else None
     choke_widths = _row_widths(choke, sampling) if choke else None
     if (not fill or not choke or not fill_widths or not choke_widths

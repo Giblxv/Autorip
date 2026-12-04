@@ -109,3 +109,31 @@ def test_drop_levels_substituido_mantem_caminho_inteiro(monkeypatch):
     with Image.new("RGB", (2000, 4)) as rgb:
         rip._sparse_color_levels(rgb, ranks, alpha)
     assert widths == [2000]
+
+
+@pytest.mark.parametrize("options", [
+    dict(),
+    dict(white_density=.45, white_alpha_threshold=.3),
+    dict(white_fill_holes_mm=0, white_choke_mm=.5),
+    dict(white_drop_size="small"),
+])
+@pytest.mark.parametrize("seed", range(3))
+def test_branco_por_blocos_igual(monkeypatch, options, seed):
+    rng = np.random.default_rng(50 + seed)
+    rip = Rip(Settings(label_enabled=False, **options))
+    if rip._white_inverse() is None:
+        pytest.skip("grade inversa do branco indisponível nesta configuração")
+    h, w = 420, 2100
+    alpha = np.zeros((h, w), np.uint8)
+    for _ in range(5):                       # logos: miolo cheio, bordas parciais, furos
+        y, x = int(rng.integers(0, h - 200)), int(rng.integers(0, w - 200))
+        logo = np.full((int(rng.integers(120, 200)), int(rng.integers(40, 200))), 255, np.uint8)
+        logo[rng.random(logo.shape) < .002] = 0          # furos esparsos
+        logo[:3] = rng.integers(1, 255, logo[:3].shape, dtype=np.uint8)
+        alpha[y:y + logo.shape[0], x:x + logo.shape[1]] = logo
+    k0, k1, y0 = 40, 380, int(rng.integers(0, 5000))
+    sparse = rip._white_levels_u8(alpha, y0, k0, k1)
+    monkeypatch.setattr(Rip, "COLOR_RUNS_MAX_OCCUPANCY", -1.0)
+    dense = rip._white_levels_u8(alpha, y0, k0, k1)
+    np.testing.assert_array_equal(sparse, dense)
+    assert dense.any()
