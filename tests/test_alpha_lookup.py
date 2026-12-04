@@ -76,3 +76,95 @@ def test_tabela_cobre_todos_os_pares():
     assert not small[:, :256].any() and not large[:, :256].any()
     np.testing.assert_array_equal(small[:, 255 * 256:], opaque_small)
     np.testing.assert_array_equal(large[:, 255 * 256:], opaque_large)
+
+
+def _art_bordas(tmp_path):
+    """Arte quase toda opaca, com furos (alfa 0) e bordas finas de alfa parcial."""
+    rng = np.random.default_rng(9)
+    h, w = 1200, 1800
+    base = rng.integers(0, 256, (24, 36, 3), dtype=np.uint8)
+    rgb = np.asarray(Image.fromarray(base).resize((w, h), Image.BICUBIC))
+    yy, xx = np.mgrid[0:h, 0:w]
+    r = np.hypot(yy - h / 2, xx - w / 2)
+    alpha = np.full((h, w), 255, np.uint8)
+    alpha[r > 560] = 0
+    ring = (r > 540) & (r <= 560)
+    alpha[ring] = (255 * (560 - r[ring]) / 20).astype(np.uint8)
+    alpha[(yy // 150 + xx // 150) % 5 == 0] = 0
+    path = tmp_path / "bordas.png"
+    Image.fromarray(np.dstack([rgb, alpha]), "RGBA").save(path, dpi=(150, 150))
+    return path
+
+
+@pytest.mark.parametrize("kw", [
+    {},
+    {"ink_curve": "linear", "small_drop_ratio": 0.25},
+    {"ink_limit": {"C": 70, "M": 100, "Y": 90, "K": 55}, "mirror": False},
+    {"channel_screens": False},
+])
+@pytest.mark.parametrize("opaque", [False, True])
+def test_grade_inversa_igual_ao_caminho_direto(tmp_path, monkeypatch, kw, opaque):
+    source = _art_bordas(tmp_path)
+    if opaque:
+        rgb = tmp_path / "opaca.png"
+        Image.open(source).convert("RGB").save(rgb, dpi=(150, 150))
+        source = rgb
+    used = []
+    original = Rip._inverse_screens
+
+    def spy(self, *args):
+        result = original(self, *args)
+        used.append(result is not None)
+        return result
+
+    monkeypatch.setattr(Rip, "_inverse_screens", spy)
+    fast = _bytes(tmp_path, source, "inversa", **kw)
+    assert used and all(used)
+    monkeypatch.undo()
+    direct = _bytes(tmp_path, source, "direto", direct=True, monkeypatch=monkeypatch, **kw)
+    assert fast == direct
+
+
+def test_corte_nao_monotonico_usa_tabela(tmp_path):
+    rip = Rip(Settings(label_enabled=False))
+    rip._threshold_ranks(4, 4, 0)
+    cut = np.array([0, 5, 3] + [9] * 253, np.uint32)
+    assert rip._inverse_screens(("x",), 0, False, cut, cut) is None
+    ok = np.arange(256, dtype=np.uint32) * 256
+    small, large = rip._inverse_screens(("y",), 0, False, ok, ok)
+    base = rip._opaque_ranks
+    v = np.arange(256, dtype=np.uint8)
+    for k in (0, 1, 255, 256, 65535):
+        pos = np.argwhere(base == k)
+        if len(pos):
+            y, x = pos[0]
+            np.testing.assert_array_equal(v > small[y, x], ok[v] > k)
+
+
+@pytest.mark.parametrize("y0,height", [(0, 1), (0, 256), (255, 2), (100, 700), (513, 300)])
+def test_comparacao_ladrilhada(y0, height):
+    rng = np.random.default_rng(y0 + height)
+    band = rng.integers(0, 256, (256, 37), dtype=np.uint8)
+    values = rng.integers(0, 256, (height, 37), dtype=np.uint8)
+    rows = (y0 + np.arange(height)) % 256
+    np.testing.assert_array_equal(engine._greater_tiled(values, band, y0), values > band[rows])
+
+
+def test_faixas_inversas_liberadas_ao_fim_do_trabalho(tmp_path):
+    rip = Rip(Settings(label_enabled=False, dpi_x=360, dpi_y=720, auto_rotate=False))
+    source = tmp_path / "opaca.png"
+    Image.open(_art_bordas(tmp_path)).convert("RGB").save(source, dpi=(150, 150))
+    seen = []
+    original = Rip._inverse_band
+
+    def spy(self, grid, width):
+        seen.append(width)
+        return original(self, grid, width)
+
+    Rip._inverse_band = spy
+    try:
+        rip.process(str(source), str(tmp_path / "a.PRT"), width_cm=20)
+    finally:
+        Rip._inverse_band = original
+    assert seen
+    assert not rip.__dict__.get("_inverse_bands")
