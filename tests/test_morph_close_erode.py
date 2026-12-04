@@ -73,3 +73,55 @@ def test_fechamento_fica_na_caixa_da_regiao():
         inside = np.zeros_like(closed)
         inside[20 + rows[0]:21 + rows[-1], 20 + cols[0]:21 + cols[-1]] = True
         assert not (closed & ~inside).any()
+
+
+def _groups(rng, h, w, gaps):
+    """Ilhas de primeiro plano em faixas de colunas, com vãos de larguras dadas."""
+    mask = np.zeros((h, w), bool)
+    x = int(rng.integers(0, 4))
+    for gap in gaps:
+        width = int(rng.integers(1, 40))
+        block = rng.random((h, width)) < rng.choice([0.3, 0.8, 1.0])
+        if rng.random() < 0.3:
+            block[: int(rng.integers(0, h))] = False      # ilha que não ocupa todas as linhas
+        mask[:, x:x + width] = block[:, : max(0, min(width, w - x))]
+        x += width + gap
+        if x >= w:
+            break
+    return mask
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_grupos_de_colunas_igual_a_composicao(seed):
+    rng = np.random.default_rng(1000 + seed)
+    dpi_x = float(rng.choice([300, 720, 1440]))
+    dpi_y = float(rng.choice([720, 2400]))
+    fill = float(rng.choice([0, 0.1, 0.3, 0.5]))
+    choke = float(rng.choice([0, 0.1, 0.3]))
+    reach = 2 * int(np.ceil(fill / 25.4 * dpi_x)) + int(np.ceil(choke / 25.4 * dpi_x)) + 2
+    # Vãos em volta do alcance: logo abaixo (um grupo só), no limite e acima.
+    gaps = [int(g) for g in rng.choice([1, reach - 1, reach, reach + 1, reach + 2, 3 * reach], 6)]
+    mask = _groups(rng, int(rng.integers(5, 80)), 400, gaps)
+    expected = morph.erode(morph.close_holes(mask, fill, dpi_x, dpi_y), choke, dpi_x, dpi_y)
+    np.testing.assert_array_equal(morph.close_and_erode(mask, fill, choke, dpi_x, dpi_y), expected)
+
+
+def test_grupos_separados_rodam_sozinhos(monkeypatch):
+    mask = np.zeros((50, 600), bool)
+    mask[5:45, 20:80] = True
+    mask[10:30, 300:340] = True
+    mask[:, 520:600] = True                 # encostado na borda direita, todas as linhas
+    expected = morph.erode(morph.close_holes(mask, 0.3, 720, 2400), 0.3, 720, 2400)
+    widths = []
+    original = morph.close_and_erode
+
+    def spy(m, *args):
+        widths.append(m.shape[1])
+        return original(m, *args)
+
+    monkeypatch.setattr(morph, "close_and_erode", spy)
+    got = original(mask, 0.3, 0.3, 720, 2400)
+    assert widths == [60, 40, 80]
+    np.testing.assert_array_equal(got, expected)
+    assert morph._separate_column_groups(np.zeros((3, 9), bool), 2) is None
+    assert morph._separate_column_groups(mask[:, :100], 5) is None

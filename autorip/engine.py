@@ -1039,17 +1039,20 @@ class Rip:
 
     def _inverse_band(self, grid, width):
         """Grade inversa 256 × width (ladrilhada na horizontal), reaproveitada no trabalho."""
+        # Uma faixa por grade, na maior largura pedida: as larguras menores (blocos
+        # compactos da cor e do branco, que mudam a cada tira) são o começo dela,
+        # pois o ladrilho é periódico. Sem refazer o np.tile por largura.
         cache = self.__dict__.setdefault("_inverse_bands", {})
-        key = (id(grid), width)
+        key = id(grid)
         band = cache.get(key)
-        if band is None or band[0] is not grid:
+        if band is None or band[0] is not grid or band[1].shape[1] < width:
             reps = (width + grid.shape[1] - 1) // grid.shape[1]
             tiled = np.ascontiguousarray(np.tile(grid, (1, reps))[:, :width])
             tiled.setflags(write=False)
             if len(cache) > 32:
                 cache.clear()
             band = cache[key] = (grid, tiled)
-        return band[1]
+        return band[1] if band[1].shape[1] == width else band[1][:, :width]
 
     def _inverse_screens(self, key, channel, inverted, small_cut, large_cut):
         """Grades 256×256 uint8: maior valor de 8 bits cujo corte não passa do limiar.
@@ -1252,10 +1255,36 @@ class Rip:
         if k1 <= k0:
             return levels
         core_mask = mask[k0:k1]
-        effective = np.where(original_mask[k0:k1], alpha[k0:k1], np.uint8(255))   # furo preenchido = cheio
-        effective[~core_mask] = 0
         small_grid, large_grid = self._white_inverse()
         width = alpha.shape[1]
+        period = small_grid.shape[1]
+        blocks = (width + period - 1) // period
+        if (blocks >= 3 and large_grid.shape[1] == period
+                and self._drop_levels is Rip._drop_levels):
+            # Fora da máscara o nível é 0 (0 nunca passa da grade inversa): só os
+            # blocos do período da tela com máscara, colados na mesma fase.
+            used = np.zeros(blocks * period, np.bool_)
+            np.any(core_mask, axis=0, out=used[:width])
+            runs = [(x0 * period, min(width, x1 * period))
+                    for x0, x1 in _column_runs(used.reshape(blocks, period).any(axis=1), 0)]
+            compact = sum(x1 - x0 for x0, x1 in runs)
+            if compact <= self.COLOR_RUNS_MAX_OCCUPANCY * width:
+                if not runs:
+                    return levels
+                part_mask = np.concatenate([core_mask[:, x0:x1] for x0, x1 in runs], axis=1)
+                effective = np.concatenate([np.where(original_mask[k0:k1, x0:x1], alpha[k0:k1, x0:x1],
+                                                     np.uint8(255)) for x0, x1 in runs], axis=1)
+                effective[~part_mask] = 0
+                small = _greater_tiled(effective, self._inverse_band(small_grid, compact), y0 + k0)
+                large = _greater_tiled(effective, self._inverse_band(large_grid, compact), y0 + k0)
+                part = Rip._drop_levels(small, large)
+                cx = 0
+                for x0, x1 in runs:
+                    levels[k0:k1, x0:x1] = part[:, cx:cx + x1 - x0]
+                    cx += x1 - x0
+                return levels
+        effective = np.where(original_mask[k0:k1], alpha[k0:k1], np.uint8(255))   # furo preenchido = cheio
+        effective[~core_mask] = 0
         small = _greater_tiled(effective, self._inverse_band(small_grid, width), y0 + k0)
         large = _greater_tiled(effective, self._inverse_band(large_grid, width), y0 + k0)
         levels[k0:k1] = self._drop_levels(small, large)
