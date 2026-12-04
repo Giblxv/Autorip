@@ -111,24 +111,58 @@ def _dilate_by_shifts(mask, widths):
 
     Percorre dy do maior para o menor: a largura horizontal só cresce, então
     um único buffer acumula a dilatação horizontal sem cópias por largura.
+    Trabalha em bits (64 pixels por palavra): os mesmos ORs, 8× menos memória
+    lida e escrita. Bits além da largura nunca voltam como origem e são
+    descartados no fim, então o resultado é idêntico ao da versão em bool.
     """
     mask = np.ascontiguousarray(mask, dtype=bool)
     height, width = mask.shape
-    horizontal = mask.copy()
+    words = (width + 63) // 64
+    packed = np.packbits(mask, axis=1, bitorder="little")
+    source = np.zeros((height, words * 8), np.uint8)
+    source[:, :packed.shape[1]] = packed
+    del packed
+    source = source.view("<u8")
+    horizontal = source.copy()
     reached = 0
-    out = np.zeros_like(mask)
+    out = np.zeros_like(source)
     for dy in range(len(widths) - 1, -1, -1):
         while reached < widths[dy]:
             reached += 1
             if reached < width:
-                np.logical_or(horizontal[:, reached:], mask[:, :-reached], out=horizontal[:, reached:])
-                np.logical_or(horizontal[:, :-reached], mask[:, reached:], out=horizontal[:, :-reached])
+                _or_shifted(horizontal, source, reached)
+                _or_shifted(horizontal, source, -reached)
         if dy == 0:
-            np.logical_or(out, horizontal, out=out)
+            np.bitwise_or(out, horizontal, out=out)
         elif dy < height:
-            np.logical_or(out[dy:], horizontal[:-dy], out=out[dy:])
-            np.logical_or(out[:-dy], horizontal[dy:], out=out[:-dy])
-    return out
+            np.bitwise_or(out[dy:], horizontal[:-dy], out=out[dy:])
+            np.bitwise_or(out[:-dy], horizontal[dy:], out=out[:-dy])
+    result = np.unpackbits(out.view(np.uint8), axis=1, count=width, bitorder="little")
+    return result.view(bool)
+
+
+def _or_shifted(dst, src, shift):
+    """dst[:, x + shift] |= src[:, x] em linhas de palavras de 64 bits (bit i = pixel i)."""
+    words = src.shape[1]
+    q, r = divmod(abs(shift), 64)
+    if q >= words:
+        return
+    if shift > 0:
+        if r == 0:
+            np.bitwise_or(dst[:, q:], src[:, :words - q], out=dst[:, q:])
+            return
+        np.bitwise_or(dst[:, q:], np.left_shift(src[:, :words - q], np.uint64(r)), out=dst[:, q:])
+        if q + 1 < words:
+            np.bitwise_or(dst[:, q + 1:], np.right_shift(src[:, :words - q - 1], np.uint64(64 - r)),
+                          out=dst[:, q + 1:])
+    else:
+        if r == 0:
+            np.bitwise_or(dst[:, :words - q], src[:, q:], out=dst[:, :words - q])
+            return
+        np.bitwise_or(dst[:, :words - q], np.right_shift(src[:, q:], np.uint64(r)), out=dst[:, :words - q])
+        if q + 1 < words:
+            np.bitwise_or(dst[:, :words - q - 1], np.left_shift(src[:, q + 1:], np.uint64(64 - r)),
+                          out=dst[:, :words - q - 1])
 
 
 def _within(mask, radius, sampling):
