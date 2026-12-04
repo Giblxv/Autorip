@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageCms
 
+from autorip import engine
 from autorip.config import Settings
 from autorip.engine import Rip
 
@@ -31,6 +32,19 @@ def _pair(tmp_path, size=(500, 380), icc=None, exif_orientation=None):
     return opaque, with_alpha
 
 
+def _spy(monkeypatch):
+    """Respostas da detecção de alfa cheio (True = caminho opaco)."""
+    answers = []
+    original = engine._fully_opaque_rgba
+
+    def spy(image):
+        answers.append(original(image))
+        return answers[-1]
+
+    monkeypatch.setattr(engine, "_fully_opaque_rgba", spy)
+    return answers
+
+
 def _render(tmp_path, source, settings, name, width_cm=10):
     info = Rip(settings).process(str(source), str(tmp_path / name), width_cm=width_cm)
     return (tmp_path / name).read_bytes(), info
@@ -53,11 +67,9 @@ def test_prt_igual_ao_da_arte_rgb(tmp_path, monkeypatch, options):
     opaque, with_alpha = _pair(tmp_path)
     settings = Settings(label_enabled=False, auto_rotate=False, dpi_x=720, dpi_y=1200, **options)
     expected, _ = _render(tmp_path, opaque, settings, "rgb.PRT")
-    calls = []
-    original = Rip._source_rgb
-    monkeypatch.setattr(Rip, "_source_rgb", lambda self, source, **k: calls.append(source.mode) or original(self, source, **k))
+    answers = _spy(monkeypatch)
     actual, info = _render(tmp_path, with_alpha, settings, "rgba.PRT")
-    assert calls == ["RGB"]             # foi pelo caminho opaco
+    assert answers == [True]            # foi pelo caminho opaco
     assert info["has_alpha"] is True    # o arquivo continua declarado com alfa
     assert actual == expected
 
@@ -91,11 +103,9 @@ def test_um_pixel_transparente_mantem_o_caminho_rgba(tmp_path, monkeypatch, alph
     pixels[40, 30, 3] = alpha_value
     source = tmp_path / "quase.png"
     Image.fromarray(pixels, "RGBA").save(source, dpi=(150, 150))
-    calls = []
-    original = Rip._source_rgb
-    monkeypatch.setattr(Rip, "_source_rgb", lambda self, *a, **k: calls.append(1) or original(self, *a, **k))
+    answers = _spy(monkeypatch)
     Rip(Settings(label_enabled=False)).process(str(source), str(tmp_path / "q.PRT"), width_cm=5)
-    assert calls == []
+    assert answers == [False]
 
 
 def test_conversor_substituido_continua_recebendo_rgba(tmp_path):
@@ -122,6 +132,52 @@ def test_deteccao_do_alfa_cheio(y, x):
         assert not _fully_opaque_rgba(almost)
     with Image.fromarray(pixels[..., :3], "RGB") as rgb:
         assert not _fully_opaque_rgba(rgb)
-    with Image.fromarray(np.full((80, 60, 4), 255, np.uint8), "RGBA") as keyed:
-        keyed.info["transparency"] = (1, 2, 3)
-        assert not _fully_opaque_rgba(keyed)
+    assert not _fully_opaque_rgba(None)
+
+
+def _modes(tmp_path):
+    rng = np.random.default_rng(8)
+    base = Image.fromarray(rng.integers(0, 256, (300, 240, 3), dtype=np.uint8), "RGB")
+    gray = base.convert("L")
+    palette = base.quantize(200)               # índices 0..199
+    return {
+        "P": (palette, {}, palette.convert("RGB")),
+        "P_chave_sem_uso": (palette, {"transparency": 255}, palette.convert("RGB")),
+        "L": (gray, {}, gray.convert("RGB")),
+        "LA": (gray.convert("LA"), {}, gray.convert("RGB")),
+        "RGB_chave_sem_uso": (base, {"transparency": (1, 2, 3)}, base),
+    }
+
+
+@pytest.mark.parametrize("mode", ["P", "P_chave_sem_uso", "L", "LA", "RGB_chave_sem_uso"])
+@pytest.mark.parametrize("options", [dict(), dict(white_density=.5, mirror=False)])
+def test_outros_modos_sem_transparencia(tmp_path, monkeypatch, mode, options):
+    image, extra, reference = _modes(tmp_path)[mode]
+    if mode == "RGB_chave_sem_uso":
+        pixels = np.asarray(image).copy()
+        pixels[(pixels == (1, 2, 3)).all(-1)] = (1, 2, 4)        # a cor da chave não aparece
+        image = reference = Image.fromarray(pixels, "RGB")
+    source = tmp_path / f"{mode}.png"
+    image.save(source, dpi=(150, 150), **extra)
+    rgb = tmp_path / "rgb.png"
+    reference.save(rgb, dpi=(150, 150))
+    settings = Settings(label_enabled=False, auto_rotate=False, dpi_x=720, dpi_y=1200, **options)
+    expected, _ = _render(tmp_path, rgb, settings, "rgb.PRT")
+    answers = _spy(monkeypatch)
+    actual, info = _render(tmp_path, source, settings, "modo.PRT")
+    assert answers == [True]
+    assert actual == expected
+
+
+def test_paleta_com_transparencia_usada_mantem_o_caminho_rgba(tmp_path, monkeypatch):
+    rng = np.random.default_rng(2)
+    palette = Image.fromarray(rng.integers(0, 256, (90, 70, 3), dtype=np.uint8), "RGB").quantize(64)
+    pixels = np.asarray(palette).copy()
+    pixels[10:20, 10:20] = 7
+    source = tmp_path / "p.png"
+    with Image.fromarray(pixels, "P") as keyed:
+        keyed.putpalette(palette.getpalette())
+        keyed.save(source, transparency=7, dpi=(150, 150))
+    answers = _spy(monkeypatch)
+    Rip(Settings(label_enabled=False)).process(str(source), str(tmp_path / "p.PRT"), width_cm=5)
+    assert answers == [False]

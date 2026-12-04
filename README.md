@@ -120,7 +120,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
-- **0.8.87:** PNG RGBA com o alfa todo 255 (exportado "com transparência" sem transparência) vai pelo caminho opaco; arte de 40 × 30 cm: ~33% mais rápida com 4 núcleos e ~42% com 1; PRT idêntico ao da arte RGB equivalente (e ao de antes). [Notas](docs/releases/v0.8.87.md).
+- **0.8.87:** PNG sem transparência de fato (RGBA com alfa todo 255, paleta, cinza, chave de cor sem uso) vai pelo caminho opaco; arte de 40 × 30 cm: ~33% mais rápida com 4 núcleos e ~42% com 1; PRT idêntico ao da arte RGB equivalente (e ao de antes). [Notas](docs/releases/v0.8.87.md).
 - **0.8.86:** branco da tira toda coberta (arte opaca) sem máscara nem morfologia na tira: recuo das bordas fatorado em linhas × colunas; arte RGB 40 × 30 cm: ~8–11% mais rápida com 1, 2 e 4 núcleos; PRT idêntico. [Notas](docs/releases/v0.8.86.md).
 - **0.8.85:** branco da arte opaca pelo ladrilho de níveis da tela (sem limiares float32 da tira inteira); arte RGB 40 × 30 cm: ~7–11% mais rápida com 1, 2 e 4 núcleos; PRT idêntico. [Notas](docs/releases/v0.8.85.md).
 - **0.8.84:** cor da arte opaca em blocos de 32 linhas (CMYK e telas no cache); arte RGB 40 × 30 cm: ~5% mais rápida com 1, 2 e 4 núcleos e ~8% menos CPU; PRT idêntico. [Notas](docs/releases/v0.8.84.md).
