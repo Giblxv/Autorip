@@ -78,3 +78,28 @@ def test_grade_inversa_do_branco():
         np.testing.assert_array_equal(np.arange(256) > small[y, x], np.divide(volume, r) > t)
         np.testing.assert_array_equal(np.arange(256) > large[y, x],
                                       np.divide(np.subtract(volume, r), 1.0 - r) > t)
+
+
+def test_conversao_direta_rgba_premultiplicado_igual_a_duas_etapas(tmp_path, monkeypatch):
+    """RGBa -> RGB direto (só nas linhas de cor) = RGBa -> RGBA -> RGB da tira inteira."""
+    source = _art(tmp_path)
+    fast = _bytes(tmp_path, source, "direta")
+    # _strip_rgb substituído desativa o atalho; a conversão volta a ser em duas etapas.
+    calls = []
+    builtin = Rip._builtin_strip_rgb
+
+    def two_steps_rgb(strip):
+        calls.append(strip.mode)
+        return builtin(strip)
+
+    monkeypatch.setattr(Rip, "_strip_rgb", staticmethod(two_steps_rgb))
+    two_steps = _bytes(tmp_path, source, "duas")
+    assert calls and set(calls) == {"RGBA"}
+    assert fast == two_steps
+
+
+def test_alfa_de_rgba_premultiplicado():
+    rng = np.random.default_rng(4)
+    rgba = Image.fromarray(rng.integers(0, 256, (40, 60, 4), dtype=np.uint8), "RGBA")
+    premultiplied = rgba.convert("RGBa")
+    np.testing.assert_array_equal(Rip._strip_alpha(premultiplied), Rip._strip_alpha(premultiplied.convert("RGBA")))
