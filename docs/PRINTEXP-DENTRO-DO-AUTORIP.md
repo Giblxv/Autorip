@@ -1,9 +1,20 @@
 # PrintExp dentro do AutoRIP
 
-Na janela do AutoRIP no Windows, o botão **🖨 PrintExp** abre uma aba com o
+Na janela do AutoRIP no Windows, o botão **🖨 PrintExp** abre a aba com o
 próprio PrintExp encaixado: é o mesmo programa, com os mesmos parâmetros, só
-que dentro da janela do AutoRIP. **✕ Voltar ao AutoRIP** (ou `Esc`) devolve o
-PrintExp à janela normal dele.
+que dentro da janela do AutoRIP.
+
+- **Fica na aba o tempo todo.** Com o PrintExp aberto, o AutoRIP o encaixa
+  sozinho (quando você está usando o AutoRIP) e o mantém encaixado.
+- **← AutoRIP** (ou `Esc`) volta para a fila sem desencaixar: o PrintExp fica
+  logo atrás da janela do AutoRIP, e o botão 🖨 PrintExp o mostra de novo na
+  hora, sem minimizar nem piscar.
+- Se você trouxer o PrintExp para a frente pela barra de tarefas ou por
+  Alt+Tab, o AutoRIP abre a aba PrintExp.
+- **Desencaixar** devolve a janela normal do PrintExp (título, bordas e
+  posição de antes) até você abrir a aba de novo.
+- **Diagnóstico** lista as janelas do PrintExp que o AutoRIP enxerga e copia o
+  texto, para enviar ao suporte se a aba ficar vazia.
 
 ## Requisitos
 
@@ -39,6 +50,11 @@ PrintExp já está aberto, nada é aberto de novo: o AutoRIP só encaixa a janel
 
 ## Como funciona e por que é seguro
 
+- O AutoRIP escolhe a janela principal do PrintExp (a maior janela de programa
+  do processo PrintExp). Janelas invisíveis, de ferramenta, pequenas e diálogos
+  ficam de fora; em programas Delphi, a janela de aplicação invisível de
+  tamanho zero é ignorada. Depois de encaixar, o AutoRIP confere se a janela
+  apareceu na aba; se não, devolve tudo ao normal e avisa.
 - A janela principal do PrintExp perde a barra de título e as bordas. Ela fica
   posicionada exatamente sobre a área da aba e acompanha o AutoRIP quando ele é
   movido, redimensionado ou maximizado.
@@ -46,7 +62,7 @@ PrintExp já está aberto, nada é aberto de novo: o AutoRIP só encaixa a janel
   tarefas).
 - Diálogos do PrintExp (alinhamento, limpeza, configurações) abrem como sempre,
   por cima.
-- **O PrintExp nunca é fechado pelo AutoRIP.** Ao sair da aba ou fechar o
+- **O PrintExp nunca é fechado pelo AutoRIP.** Ao desencaixar ou fechar o
   AutoRIP, a janela volta ao normal, com título, bordas e a posição de antes.
 - A janela **não** vira filha da janela do AutoRIP (`SetParent`). Se virasse,
   um fechamento ou travamento do AutoRIP destruiria a janela do PrintExp junto,

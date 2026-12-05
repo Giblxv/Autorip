@@ -38,6 +38,12 @@ FRAME_STYLES = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAX
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 0x1, 0x2, 0x4, 0x10
 SWP_FRAMECHANGED, SWP_SHOWWINDOW, SWP_NOOWNERZORDER = 0x20, 0x40, 0x200
 HWND_TOP = 0
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+DWMWA_CLOAKED = 14
+# Menor janela aceita como "a janela do PrintExp". Programas em Delphi têm uma
+# janela de aplicação visível de tamanho zero, dona da janela principal real.
+MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT = 200, 150
 SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOW, SW_SHOWMINNOACTIVE, SW_RESTORE = 0, 4, 5, 7, 9
 ERROR_ACCESS_DENIED = 5
 MARKER_FILE = "printexp_overlay.json"
@@ -79,6 +85,14 @@ class Win32:
         user32.GetWindow.restype = wintypes.HWND
         user32.GetForegroundWindow.restype = wintypes.HWND
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        try:
+            self.dwmapi = ctypes.WinDLL("dwmapi")
+            self.dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                                          ctypes.c_void_p, wintypes.DWORD]
+        except OSError:
+            self.dwmapi = None
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
@@ -86,7 +100,7 @@ class Win32:
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
     def windows(self):
-        """Janelas de nível superior: lista de (hwnd, pid, visível, tem dono)."""
+        """Janelas de nível superior: lista de (hwnd, pid, visível, dono ou 0)."""
         ctypes, wintypes = self.ctypes, self.wintypes
         found = []
         callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -95,7 +109,7 @@ class Win32:
             pid = wintypes.DWORD()
             self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             found.append((hwnd, pid.value, bool(self.user32.IsWindowVisible(hwnd)),
-                          bool(self.user32.GetWindow(hwnd, 4))))       # GW_OWNER
+                          self.user32.GetWindow(hwnd, 4) or 0))        # GW_OWNER
             return True
 
         self.user32.EnumWindows(callback_type(collect), 0)
@@ -117,6 +131,36 @@ class Win32:
 
     def get_style(self, hwnd):
         return int(self.user32.GetWindowLongPtrW(hwnd, GWL_STYLE)) & 0xFFFFFFFF
+
+    def ex_style(self, hwnd):
+        return int(self.user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
+
+    def is_visible(self, hwnd):
+        return bool(self.user32.IsWindowVisible(hwnd))
+
+    def is_cloaked(self, hwnd):
+        if self.dwmapi is None:
+            return False
+        value = self.wintypes.DWORD(0)
+        result = self.dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, self.ctypes.byref(value),
+                                                   self.ctypes.sizeof(value))
+        return result == 0 and value.value != 0
+
+    def title(self, hwnd):
+        buffer = self.ctypes.create_unicode_buffer(256)
+        self.user32.GetWindowTextW(hwnd, buffer, 256)
+        return buffer.value
+
+    def class_name(self, hwnd):
+        buffer = self.ctypes.create_unicode_buffer(256)
+        self.user32.GetClassNameW(hwnd, buffer, 256)
+        return buffer.value
+
+    def is_elevated(self):
+        try:
+            return bool(self.ctypes.windll.shell32.IsUserAnAdmin())
+        except (AttributeError, OSError):
+            return None
 
     def set_style(self, hwnd, style):
         self.ctypes.set_last_error(0)
@@ -195,6 +239,7 @@ class PrintExpOverlay:
     """Encaixa a janela do PrintExp sobre uma área da janela do AutoRIP."""
 
     POLL_SECONDS = 0.05
+    RESTORE_SECONDS = 0.4
 
     def __init__(self, win32=None, home=None, settings=None, start_file=None):
         self.win32 = default_win32() if win32 is None else win32
@@ -207,6 +252,7 @@ class PrintExpOverlay:
         self.original = None            # (estilo, retângulo) antes do encaixe
         self.area = None                # (x, y, largura, altura) em pixels do cliente do host
         self.hidden = False
+        self.front = True               # aba PrintExp aberta (False: atrás do AutoRIP)
         self._thread = None
         self._stop = threading.Event()
         self.restore_leftover()
@@ -215,23 +261,52 @@ class PrintExpOverlay:
     def supported(self):
         return self.win32 is not None
 
-    def find_window(self):
-        """Maior janela visível, sem dono, de um processo PrintExp."""
-        if self.win32 is None:
+    def _app_window_area(self, hwnd, owner):
+        """Área da janela se ela é uma janela principal de programa; senão None.
+
+        Fica de fora: janela invisível, encoberta (cloaked), de ferramenta,
+        pequena demais (a janela de aplicação de tamanho zero do Delphi) e
+        diálogo (dono visível de tamanho normal). Uma janela cujo dono é
+        invisível ou de tamanho zero (Delphi, VB) conta como principal.
+        Minimizada conta com área mínima: qualquer janela normal ganha dela.
+        """
+        win32 = self.win32
+        if not win32.is_visible(hwnd) or win32.is_cloaked(hwnd) or win32.ex_style(hwnd) & WS_EX_TOOLWINDOW:
             return None
-        best, best_area = None, -1
+        if owner and win32.is_window(owner):
+            if win32.is_minimized(owner):
+                return None                     # diálogo de uma janela minimizada
+            if win32.is_visible(owner):
+                _ox, _oy, owner_width, owner_height = win32.window_rect(owner)
+                if owner_width >= MIN_WINDOW_WIDTH and owner_height >= MIN_WINDOW_HEIGHT:
+                    return None                 # diálogo de uma janela normal
+        if win32.is_minimized(hwnd):
+            return 1
+        _x, _y, width, height = win32.window_rect(hwnd)
+        if width < MIN_WINDOW_WIDTH or height < MIN_WINDOW_HEIGHT:
+            return None
+        return width * height
+
+    def _largest_window(self, accept_pid):
+        best, best_area = None, 0
         names = {}
-        for hwnd, pid, visible, owned in self.win32.windows():
-            if not visible or owned:
+        for hwnd, pid, visible, owner in self.win32.windows():
+            if not visible:
                 continue
             if pid not in names:
-                names[pid] = self.win32.process_name(pid)
-            if not _is_printexp(names[pid]):
+                names[pid] = accept_pid(pid)
+            if not names[pid]:
                 continue
-            _x, _y, width, height = self.win32.window_rect(hwnd)
-            if width * height > best_area:
-                best, best_area = hwnd, width * height
+            area = self._app_window_area(hwnd, owner)
+            if area is not None and area > best_area:
+                best, best_area = hwnd, area
         return best
+
+    def find_window(self):
+        """Janela principal do PrintExp (a maior janela de programa de um processo PrintExp)."""
+        if self.win32 is None:
+            return None
+        return self._largest_window(lambda pid: _is_printexp(self.win32.process_name(pid)))
 
     def launch(self):
         """Abre o PrintExp pelo atalho/executável existente. Devolve o caminho usado."""
@@ -255,28 +330,65 @@ class PrintExpOverlay:
         return path
 
     def find_own_window(self, pid=None):
-        """Janela principal do AutoRIP (maior janela visível, sem dono, deste processo)."""
+        """Janela principal do AutoRIP (a maior janela de programa deste processo)."""
         if self.win32 is None:
             return None
         pid = os.getpid() if pid is None else pid
-        best, best_area = None, -1
-        for hwnd, owner_pid, visible, owned in self.win32.windows():
-            if owner_pid != pid or not visible or owned:
+        return self._largest_window(lambda owner_pid: owner_pid == pid)
+
+    def diagnose(self):
+        """Texto com as janelas dos processos PrintExp, para o operador enviar ao suporte."""
+        win32 = self.win32
+        if win32 is None:
+            return "Diagnóstico só no Windows."
+        lines = [f"AutoRIP como administrador: {win32.is_elevated()}"]
+        chosen = self.find_window()
+        with self.lock:
+            lines.append(f"Encaixada agora: {self.target}  área: {self.area}")
+        names = {}
+        for hwnd, pid, visible, owner in win32.windows():
+            if pid not in names:
+                names[pid] = win32.process_name(pid)
+            if not _is_printexp(names[pid]):
                 continue
-            _x, _y, width, height = self.win32.window_rect(hwnd)
-            if width * height > best_area:
-                best, best_area = hwnd, width * height
-        return best
+            try:
+                x, y, width, height = win32.window_rect(hwnd)
+                details = (f"{'>>' if hwnd == chosen else '  '} hwnd={hwnd} pid={pid} "
+                           f"exe={names[pid].replace(chr(92), '/').rsplit('/', 1)[-1]} "
+                           f"classe={win32.class_name(hwnd)!r} título={win32.title(hwnd)!r} "
+                           f"visível={visible} dono={owner} min={win32.is_minimized(hwnd)} "
+                           f"cloaked={win32.is_cloaked(hwnd)} ex=0x{win32.ex_style(hwnd):08X} "
+                           f"estilo=0x{win32.get_style(hwnd):08X} ret=({x},{y},{width}x{height})")
+            except Exception as exc:  # noqa: BLE001 - diagnóstico não pode falhar
+                details = f"   hwnd={hwnd} erro={exc!r}"
+            lines.append(details)
+        if len(lines) == 2:
+            lines.append("Nenhuma janela de processo PrintExp encontrada.")
+        return "\n".join(lines)
 
     # ---------- encaixe ----------
     def status(self):
         with self.lock:
             embedded = self.target is not None and self.win32 is not None and self.win32.is_window(self.target)
-            return dict(supported=self.supported(), embedded=bool(embedded),
+            # O operador trouxe o PrintExp para a frente (barra de tarefas, Alt+Tab)
+            # com a aba do AutoRIP aberta: o painel troca para a aba PrintExp.
+            wants_front = bool(embedded and not self.front and self.win32.foreground() == self.target)
+            return dict(supported=self.supported(), embedded=bool(embedded), front=bool(embedded and self.front),
+                        wants_front=wants_front,
                         running=self.find_window() is not None if not embedded else True)
 
-    def show(self, host, area):
-        """Encaixa (ou reposiciona) o PrintExp sobre ``area`` da janela ``host``."""
+    def send_back(self):
+        """Aba AutoRIP: o PrintExp continua encaixado, logo atrás da janela do AutoRIP."""
+        with self.lock:
+            self.front = False
+            if self.target is not None and self.win32 is not None and self.win32.is_window(self.target):
+                self._place()
+
+    def show(self, host, area, front=True):
+        """Encaixa (ou reposiciona) o PrintExp sobre ``area`` da janela ``host``.
+
+        ``front`` False: encaixa atrás do AutoRIP (aba AutoRIP aberta).
+        """
         if self.win32 is None:
             raise EmbedError("O PrintExp dentro do AutoRIP só funciona no Windows, com a janela do AutoRIP.")
         x, y, width, height = (int(round(value)) for value in area)
@@ -289,11 +401,17 @@ class PrintExpOverlay:
                 target = self.find_window()
                 if target is None:
                     raise EmbedError("O PrintExp não está aberto.")
+                if self.win32.is_minimized(target):
+                    # Restaure antes de escolher: no Delphi, a janela minimizada é a
+                    # da aplicação; a principal só reaparece depois de restaurar.
+                    self.win32.show(target, SW_RESTORE)
+                    time.sleep(self.RESTORE_SECONDS)
+                    target = self.find_window()
+                    if target is None or self.win32.is_minimized(target):
+                        raise EmbedError("O PrintExp está minimizado. Restaure a janela dele e tente de novo.")
                 style = self.win32.get_style(target)
                 rect = self.win32.window_rect(target)
                 try:
-                    if self.win32.is_minimized(target):
-                        self.win32.show(target, SW_RESTORE)
                     self.win32.set_style(target, style & ~FRAME_STYLES)
                 except OSError as exc:
                     raise EmbedError(ADMIN_MESSAGE if exc.args and exc.args[0] == ERROR_ACCESS_DENIED
@@ -303,7 +421,12 @@ class PrintExpOverlay:
             self.host = host
             self.area = (x, y, width, height)
             self.hidden = False
-            self._place(activate=True)
+            self.front = bool(front)
+            self._place(activate=self.front)
+            if not self._placed_ok():
+                self.release()
+                raise EmbedError("A janela do PrintExp não apareceu na aba (o Windows não deixou "
+                                 "mover ou mostrar). Clique em “Diagnóstico” e envie o texto ao suporte.")
             if self._thread is None or not self._thread.is_alive() or self._stop.is_set():
                 # Cada thread tem o próprio sinal de parada: uma thread antiga que
                 # ainda está saindo (release logo antes) não leva a nova junto.
@@ -311,6 +434,16 @@ class PrintExpOverlay:
                 self._thread = threading.Thread(target=self._follow, args=(self._stop,),
                                                 name="autorip-printexp", daemon=True)
                 self._thread.start()
+
+    def _placed_ok(self):
+        """A janela encaixada está visível e cobre a maior parte da área."""
+        target, area = self.target, self.area
+        if target is None or area is None or not self.win32.is_window(target):
+            return False
+        if self.win32.is_minimized(self.host):
+            return True
+        _x, _y, width, height = self.win32.window_rect(target)
+        return (self.win32.is_visible(target) and width * 2 >= area[2] and height * 2 >= area[3])
 
     def release(self):
         """Devolve o PrintExp ao normal (título, bordas, posição original)."""
@@ -336,6 +469,7 @@ class PrintExpOverlay:
     def _forget(self):
         self.host = self.target = self.original = self.area = None
         self.hidden = False
+        self.front = True
 
     def _place(self, activate=False):
         """Com o lock: posiciona o PrintExp sobre a área, logo acima do AutoRIP."""
@@ -354,11 +488,15 @@ class PrintExpOverlay:
         cx, cy, _cw, _ch = self.win32.client_origin_size(host)
         x, y, width, height = area
         flags = SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED | (0 if activate else SWP_NOACTIVATE)
-        if self.win32.foreground() == host:
+        if self.win32.foreground() == host and self.front:
             # AutoRIP em primeiro plano: suba o PrintExp para o topo (logo acima
             # do AutoRIP), sem ativá-lo. Baixar o AutoRIP até o PrintExp o
             # deixaria atrás de outros programas.
             after = HWND_TOP
+        elif self.win32.foreground() == host:
+            # Aba AutoRIP: o PrintExp fica encaixado logo abaixo do AutoRIP,
+            # escondido por ele, sem minimizar (troca de aba instantânea).
+            after = host
         else:
             flags |= SWP_NOZORDER
             after = 0
@@ -380,7 +518,7 @@ class PrintExpOverlay:
                     return
                 state = (self.win32.client_origin_size(self.host) if self.win32.is_window(self.host) else None,
                          self.win32.is_minimized(self.host) if self.host else True,
-                         self.win32.foreground(), self.area)
+                         self.win32.foreground(), self.area, self.front)
                 if state != last:
                     self._place()
                     last = state
@@ -410,9 +548,9 @@ class PrintExpOverlay:
 
     def _belongs_to_printexp(self, hwnd):
         """A janela ainda é de um processo PrintExp (o identificador pode ter sido reutilizado)."""
-        for handle, pid, _visible, owned in self.win32.windows():
+        for handle, pid, _visible, _owner in self.win32.windows():
             if handle == hwnd:
-                return not owned and _is_printexp(self.win32.process_name(pid))
+                return _is_printexp(self.win32.process_name(pid))
         return False
 
     def restore_leftover(self):
@@ -477,14 +615,21 @@ class PanelApi:
     def printexp_open(self):
         return self._call(lambda: dict(launched=self._overlay.launch()))
 
-    def printexp_show(self, x, y, width, height, inner_width):
+    def printexp_back(self):
+        return self._call(self._overlay.send_back)
+
+    def printexp_show(self, x, y, width, height, inner_width, front=True):
         def show():
             host = self._overlay.find_own_window()
             if host is None:
                 raise EmbedError("Janela do AutoRIP não encontrada.")
             _cx, _cy, client_width, _ch = self._overlay.win32.client_origin_size(host)
-            self._overlay.show(host, area_in_pixels((x, y, width, height), inner_width, client_width))
+            self._overlay.show(host, area_in_pixels((x, y, width, height), inner_width, client_width),
+                               front=bool(front))
         return self._call(show)
 
     def printexp_hide(self):
         return self._call(self._overlay.release)
+
+    def printexp_diagnose(self):
+        return self._call(lambda: dict(text=self._overlay.diagnose()))
