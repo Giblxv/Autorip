@@ -21,6 +21,11 @@ PREVIOUS_DEFAULTS = {2: {"white_choke_mm": 0.10}}
 # Nível 2-bit do PRT para cada tamanho de gota do branco (None = meio-tom padrão).
 WHITE_DROP_LEVELS = {"large": None, "medium": 2, "small": 1}
 
+# Tipos de impressão. "dtf": filme para tecido (branco atrás da cor, espelhado).
+# "dtf_uv": adesivo UV (filme A + B): branco, cor e verniz por cima; o verniz
+# é uma cópia da camada de branco gravada no canal ``varnish_plane``.
+PRINT_MODES = ("dtf", "dtf_uv")
+
 
 @dataclass
 class Settings:
@@ -66,6 +71,11 @@ class Settings:
     white_drop_size: str = "large"
     white_fill_holes_mm: float = 0.30
     white_planes: list = field(default_factory=lambda: [4])
+    # Tipo de impressão (ver PRINT_MODES). No DTF UV, o verniz recebe a mesma
+    # camada do branco (mesmo recuo, furos fechados, densidade e gota) no plano
+    # ``varnish_plane`` do PRT.
+    print_mode: str = "dtf"
+    varnish_plane: int = 5
     offline_mode: bool = True
     printexp_host: str = ""
     printexp_port: int = 9100
@@ -176,6 +186,15 @@ class Settings:
             raise ValueError("Configuracao invalida: white_planes aceita canais unicos de 4 a 11.")
         if self.white_enabled and not self.white_planes:
             raise ValueError("Configuracao invalida: selecione pelo menos um canal de branco ou desative o branco automatico.")
+        if not isinstance(self.print_mode, str) or self.print_mode not in PRINT_MODES:
+            raise ValueError("Configuracao invalida: print_mode precisa ser dtf ou dtf_uv.")
+        if type(self.varnish_plane) is not int or not 4 <= self.varnish_plane <= 11:
+            raise ValueError("Configuracao invalida: varnish_plane aceita um canal de 4 a 11.")
+        if self.print_mode == "dtf_uv":
+            if not self.white_enabled:
+                raise ValueError("Configuracao invalida: o DTF UV copia a camada de branco para o verniz; ative o branco automatico.")
+            if self.varnish_plane in self.white_planes:
+                raise ValueError("Configuracao invalida: o canal do verniz precisa ser diferente dos canais de branco.")
         if type(self.defaults_version) is not int or self.defaults_version < 1:
             raise ValueError("Configuracao invalida: defaults_version precisa ser inteiro positivo.")
         if not isinstance(self.white_drop_size, str) or self.white_drop_size not in WHITE_DROP_LEVELS:

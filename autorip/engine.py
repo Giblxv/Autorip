@@ -1654,6 +1654,17 @@ class Rip:
             # Faixas inversas têm a largura do trabalho (256 linhas × pontos): idem.
             self.__dict__.pop("_inverse_bands", None)
 
+    def _white_layer_planes(self):
+        """Planos do PRT que recebem a camada de branco (e, no DTF UV, o verniz).
+
+        No DTF UV o verniz é a mesma camada do branco, no canal ``varnish_plane``:
+        o gravador do PRT detecta o plano repetido e só o copia (sem recodificar).
+        """
+        s = self.s
+        if getattr(s, "print_mode", "dtf") == "dtf_uv":
+            return [*s.white_planes, s.varnish_plane]
+        return s.white_planes
+
     def _render(self, im, a0, a1, top, art_rows, n_dots, labels):
         return self._render_rows(im, a0, a1, top, art_rows, n_dots, labels, a0, a1)
 
@@ -1808,7 +1819,7 @@ class Rip:
                     drop = WHITE_DROP_LEVELS[s.white_drop_size]
                     if drop is not None:
                         lvl = np.where(lvl > 0, np.uint8(drop), np.uint8(0))
-                    for pidx in s.white_planes:
+                    for pidx in self._white_layer_planes():
                         planes[pidx] = lvl
                 elif s.white_enabled:
                     binary_alpha = (opaque and s.white_alpha_threshold > 0
@@ -1824,7 +1835,7 @@ class Rip:
                     if drop is not None:
                         # Mesma cobertura do meio-tom; toda gota do branco com o tamanho escolhido.
                         lvl = np.where(lvl > 0, np.uint8(drop), np.uint8(0))
-                    for pidx in s.white_planes:
+                    for pidx in self._white_layer_planes():
                         planes[pidx] = lvl
         for (ly, lx, lab) in labels:                 # etiqueta em K (plano 0)
             ys, ye = max(ly, a0), min(ly + lab.shape[0], a1)
