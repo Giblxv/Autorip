@@ -96,4 +96,6 @@ body.ripping #head{opacity:1;animation:headPass 1.6s cubic-bezier(.45,0,.55,1) i
 #pePanel .pe-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 14px;border-bottom:3px solid var(--c);background:#140a26;color:#fff}
 #pePanel .pe-bar span{flex:1;min-width:200px;font-size:14px;opacity:.9}
 #peArea{flex:1;min-height:0}
+#peDiag{margin:14px;padding:12px;max-height:calc(100% - 28px);overflow:auto;white-space:pre-wrap;font:12px/1.5 Consolas,monospace;color:#e8e2ff;background:#140a26;border:1px solid #3a2a5c;border-radius:8px;user-select:text}
+#peDiag[hidden]{display:none}
 #openPrintExp[hidden]{display:none}
