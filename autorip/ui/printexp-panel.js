@@ -1,11 +1,11 @@
 "use strict";
 // Aba PrintExp: só na janela nativa do AutoRIP (pywebview). O Python encaixa a
 // janela do PrintExp sobre #peArea; fechar a aba devolve o PrintExp ao normal.
-let peOpen=false,peTimer=0,peBusy=false,peResize=null;
+let peOpen=false,peTimer=0,peBusy=false,pePending=false,peResize=null;
 function peApi(){const api=window.pywebview&&window.pywebview.api;return api&&typeof api.printexp_show==="function"?api:null}
 function peText(text){const el=document.getElementById("peMsg");if(el)el.textContent=text}
 async function peSync(force){
- if(!peOpen||peBusy)return;const api=peApi();if(!api)return;peBusy=true;
+ if(!peOpen)return;if(peBusy){if(force)pePending=true;return}const api=peApi();if(!api)return;peBusy=true;pePending=false;
  try{
   const st=await api.printexp_status();if(!peOpen)return;
   if(!st.ok){peText(st.error);return}
@@ -16,7 +16,7 @@ async function peSync(force){
   const res=await api.printexp_show(r.left,r.top,r.width,r.height,window.innerWidth);if(!peOpen){await api.printexp_hide();return}
   peText(res.ok?"PrintExp encaixado. É o mesmo programa de sempre; “Voltar ao AutoRIP” devolve a janela normal dele.":res.error);
  }catch(e){peText("Não foi possível falar com o PrintExp: "+e)}
- finally{peBusy=false}}
+ finally{peBusy=false;if(pePending&&peOpen){pePending=false;peSync(true)}}}
 async function openPrintExp(){if(!peApi())return;peOpen=true;document.getElementById("pePanel").hidden=false;peText("Procurando o PrintExp…");
  await peSync(true);clearInterval(peTimer);peTimer=setInterval(()=>peSync(false),1000)}
 async function closePrintExp(){peOpen=false;clearInterval(peTimer);document.getElementById("pePanel").hidden=true;const api=peApi();if(api){try{await api.printexp_hide()}catch(e){}}}

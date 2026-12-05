@@ -37,6 +37,7 @@ WS_MAXIMIZEBOX = 0x00010000
 FRAME_STYLES = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 0x1, 0x2, 0x4, 0x10
 SWP_FRAMECHANGED, SWP_SHOWWINDOW, SWP_NOOWNERZORDER = 0x20, 0x40, 0x200
+HWND_TOP = 0
 SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOW, SW_SHOWMINNOACTIVE, SW_RESTORE = 0, 4, 5, 7, 9
 ERROR_ACCESS_DENIED = 5
 MARKER_FILE = "printexp_overlay.json"
@@ -303,9 +304,12 @@ class PrintExpOverlay:
             self.area = (x, y, width, height)
             self.hidden = False
             self._place(activate=True)
-            if self._thread is None or not self._thread.is_alive():
-                self._stop.clear()
-                self._thread = threading.Thread(target=self._follow, name="autorip-printexp", daemon=True)
+            if self._thread is None or not self._thread.is_alive() or self._stop.is_set():
+                # Cada thread tem o próprio sinal de parada: uma thread antiga que
+                # ainda está saindo (release logo antes) não leva a nova junto.
+                self._stop = threading.Event()
+                self._thread = threading.Thread(target=self._follow, args=(self._stop,),
+                                                name="autorip-printexp", daemon=True)
                 self._thread.start()
 
     def release(self):
@@ -350,21 +354,25 @@ class PrintExpOverlay:
         cx, cy, _cw, _ch = self.win32.client_origin_size(host)
         x, y, width, height = area
         flags = SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED | (0 if activate else SWP_NOACTIVATE)
+        if self.win32.foreground() == host:
+            # AutoRIP em primeiro plano: suba o PrintExp para o topo (logo acima
+            # do AutoRIP), sem ativá-lo. Baixar o AutoRIP até o PrintExp o
+            # deixaria atrás de outros programas.
+            after = HWND_TOP
+        else:
+            flags |= SWP_NOZORDER
+            after = 0
         try:
-            self.win32.set_pos(target, 0, cx + x, cy + y, width, height, flags | SWP_NOZORDER)
-            if self.win32.foreground() == host:
-                # AutoRIP clicado: ele subiria por cima do PrintExp. Ponha o AutoRIP
-                # logo abaixo do PrintExp (mexe só na janela do próprio AutoRIP).
-                self.win32.set_pos(host, target, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            self.win32.set_pos(target, after, cx + x, cy + y, width, height, flags)
         except OSError:
             pass
         self.hidden = False
 
-    def _follow(self):
+    def _follow(self, stop):
         last = None
-        while not self._stop.wait(self.POLL_SECONDS):
+        while not stop.wait(self.POLL_SECONDS):
             with self.lock:
-                if self.target is None:
+                if stop.is_set() or self.target is None:
                     return
                 if not self.win32.is_window(self.target):
                     self._forget()
@@ -400,6 +408,13 @@ class PrintExpOverlay:
             except OSError:
                 pass
 
+    def _belongs_to_printexp(self, hwnd):
+        """A janela ainda é de um processo PrintExp (o identificador pode ter sido reutilizado)."""
+        for handle, pid, _visible, owned in self.win32.windows():
+            if handle == hwnd:
+                return not owned and _is_printexp(self.win32.process_name(pid))
+        return False
+
     def restore_leftover(self):
         """O AutoRIP caiu com o PrintExp encaixado: devolva título e posição."""
         path = self._marker_path()
@@ -413,7 +428,7 @@ class PrintExpOverlay:
             self._remove_marker()
             return False
         restored = False
-        if self.win32.is_window(hwnd) and hwnd == self.find_window():
+        if self.win32.is_window(hwnd) and self._belongs_to_printexp(hwnd):
             try:
                 self.win32.set_style(hwnd, style)
                 self.win32.set_pos(hwnd, 0, *rect, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW)

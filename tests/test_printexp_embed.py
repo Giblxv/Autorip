@@ -81,8 +81,10 @@ def test_encaixa_sem_titulo_sobre_a_area_e_devolve_tudo(overlay, tmp_path):
     style = win.wins[TARGET]["style"]
     assert style & pe.FRAME_STYLES == 0 and style | pe.FRAME_STYLES == ORIGINAL_STYLE | pe.FRAME_STYLES
     assert win.wins[TARGET]["rect"] == (58, 151, 1184, 700)        # origem do cliente + área
-    # AutoRIP em primeiro plano: fica logo abaixo do PrintExp (só a janela do AutoRIP muda).
-    assert ("pos", HOST, TARGET, 0, 0, 0, 0, pe.SWP_NOMOVE | pe.SWP_NOSIZE | pe.SWP_NOACTIVATE) in win.calls
+    # AutoRIP em primeiro plano: o PrintExp sobe para o topo; o AutoRIP nunca é rebaixado.
+    pos = [call for call in win.calls if call[0] == "pos"]
+    assert pos[-1][1:3] == (TARGET, pe.HWND_TOP) and not pos[-1][7] & pe.SWP_NOZORDER
+    assert all(call[1] != HOST for call in pos)
     marker = json.loads((tmp_path / pe.MARKER_FILE).read_text())
     assert marker["hwnd"] == TARGET and marker["style"] == ORIGINAL_STYLE
     assert o.status() == dict(supported=True, embedded=True, running=True)
@@ -263,3 +265,68 @@ def test_painel_tem_a_aba_printexp():
     assert '["printexp_exe","Atalho ou PrintExp.exe' in html
     for name in ("printexp_status", "printexp_show", "printexp_hide", "printexp_open", "pywebviewready"):
         assert name in script
+
+
+def test_fora_de_foco_nao_mexe_na_ordem_das_janelas(overlay):
+    o, win = overlay
+    o.show(HOST, (0, 0, 800, 600))
+    win.fg = 999                                 # outro programa em primeiro plano
+    with o.lock:
+        o._place()
+    last = [call for call in win.calls if call[0] == "pos"][-1]
+    assert last[1] == TARGET and last[7] & pe.SWP_NOZORDER and last[7] & pe.SWP_NOACTIVATE
+
+
+def test_reencaixe_logo_depois_de_soltar_mantem_o_acompanhamento(tmp_path):
+    import threading
+    win = FakeWin32()
+    o = pe.PrintExpOverlay(win32=win, home=str(tmp_path))
+    o.POLL_SECONDS = 0.01
+    gate = threading.Event()
+    original = o._follow
+
+    def slow_follow(stop):                       # thread antiga ainda saindo
+        gate.wait(1)
+        original(stop)
+    o._follow = slow_follow
+    o.show(HOST, (0, 0, 800, 600))
+    old = o._thread
+    o.release()
+    o.show(HOST, (0, 0, 800, 600))               # a thread antiga ainda está viva
+    assert o._thread is not old and not o._stop.is_set()
+    gate.set()
+    old.join(1)
+    assert o._thread.is_alive()
+    o.release()
+    o._thread.join(1)
+    assert not o._thread.is_alive()
+
+
+def test_restaura_depois_de_queda_mesmo_com_outro_printexp_maior(tmp_path):
+    win = FakeWin32()
+    first = pe.PrintExpOverlay(win32=win, home=str(tmp_path))
+    first.show(HOST, (0, 0, 800, 600))           # 1024x700 encolhe para 800x600
+    first._stop.set()                            # "queda": sem release
+    win.wins[500] = dict(pid=2, visible=True, owned=False, rect=(0, 0, 900, 650), style=ORIGINAL_STYLE)
+    assert first.find_window() == 500
+    pe.PrintExpOverlay(win32=win, home=str(tmp_path))
+    assert win.wins[TARGET]["style"] == ORIGINAL_STYLE
+    assert win.wins[TARGET]["rect"] == (10, 20, 1024, 700)
+
+
+def test_queda_com_identificador_reutilizado_por_outro_programa(tmp_path):
+    win = FakeWin32()
+    first = pe.PrintExpOverlay(win32=win, home=str(tmp_path))
+    first.show(HOST, (0, 0, 800, 600))
+    first._stop.set()
+    win.wins[TARGET]["pid"] = 3                  # o handle agora é do Bloco de Notas
+    calls = len(win.calls)
+    pe.PrintExpOverlay(win32=win, home=str(tmp_path))
+    assert len(win.calls) == calls               # não mexe em janela alheia
+    assert not (tmp_path / pe.MARKER_FILE).exists()
+
+
+def test_painel_reenvia_redimensionamento_durante_sincronizacao():
+    js = (Path(__file__).resolve().parents[1] / "autorip/ui/printexp-panel.js").read_text(encoding="utf-8")
+    assert "if(peBusy){if(force)pePending=true;return}" in js
+    assert "if(pePending&&peOpen){pePending=false;peSync(true)}" in js
