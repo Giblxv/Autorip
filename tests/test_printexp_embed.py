@@ -248,7 +248,8 @@ def test_api_encaixa_na_escala_da_janela(tmp_path):
     o.release()
 
 
-def test_fora_do_windows_nao_faz_nada():
+def test_fora_do_windows_nao_faz_nada(monkeypatch):
+    monkeypatch.setattr(pe.os, "name", "posix")  # no CI Windows, simula outro sistema
     o = pe.PrintExpOverlay(win32=None)
     assert o.status() == dict(supported=False, embedded=False, running=False)
     with pytest.raises(pe.EmbedError, match="Windows"):
