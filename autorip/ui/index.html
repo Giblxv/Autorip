@@ -7,7 +7,7 @@
 <div id="ink" aria-hidden="true"></div><div id="head" aria-hidden="true"></div>
 <div id="intro" aria-hidden="true"><div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div><div class="ring r4"></div><h1>AutoRIP!</h1></div>
 <div id="fim" aria-hidden="true"><h1>É ISSO AÍ,<br>PESSOAL!</h1></div>
-<header><img class="brand-mark" src="/brand-mark.png" width="54" height="54" alt=""><img id="blogo" alt="" style="height:52px;display:none"><div class="logo" id="logo"></div><div class="sp"></div><span id="off" style="display:none;background:var(--y);border:3px solid #fff;border-radius:14px;padding:4px 12px;margin-right:12px;font-size:18px"></span><small id="ver"></small><button class="c" id="openUpload" onclick="openUpload()">📤 Enviar arquivos</button><button class="m" onclick="openHelp()">❔ Ajuda</button><button class="c" onclick="showMobileQR()">📱 Conectar celular</button><button class="m" onclick="openCfg()">⚙ Configurações</button><button class="k" onclick="shutdownApp()" title="Encerra o servidor local do AutoRIP">⏻ Encerrar</button></header>
+<header><img class="brand-mark" src="/brand-mark.png" width="54" height="54" alt=""><img id="blogo" alt="" style="height:52px;display:none"><div class="logo" id="logo"></div><div class="sp"></div><span id="off" style="display:none;background:var(--y);border:3px solid #fff;border-radius:14px;padding:4px 12px;margin-right:12px;font-size:18px"></span><small id="ver"></small><button class="c" id="openUpload" onclick="openUpload()">📤 Enviar arquivos</button><button class="c" id="openPrintExp" hidden onclick="openPrintExp()" title="Mostra o PrintExp dentro do AutoRIP">🖨 PrintExp</button><button class="m" onclick="openHelp()">❔ Ajuda</button><button class="c" onclick="showMobileQR()">📱 Conectar celular</button><button class="m" onclick="openCfg()">⚙ Configurações</button><button class="k" onclick="shutdownApp()" title="Encerra o servidor local do AutoRIP">⏻ Encerrar</button></header>
 <div id="connection" class="stale" role="status">Conectando ao AutoRIP…</div>
 <div id="notice" role="status" aria-live="polite"></div>
 <main>
@@ -35,6 +35,7 @@
   <div class="card h-y" style="margin-top:24px"><div class="hd"><h2><i>Registro</i></h2><button class="sm" onclick="copyLog()">📋 Copiar</button></div><div class="logbox" id="log"></div></div>
  </section>
 </main>
+ <div id="pePanel" hidden><div class="pe-bar"><strong>🖨 PrintExp</strong><span id="peMsg">Procurando o PrintExp…</span><button class="sm c" onclick="launchPrintExp()">Abrir PrintExp</button><button class="sm k" onclick="closePrintExp()">✕ Voltar ao AutoRIP</button></div><div id="peArea"></div></div>
  <dialog id="dlg"><h2 style="margin-top:0">⚙ Configurações</h2><div id="loginBox"><p id="loginTxt"></p>
  <input type="password" id="pw" aria-label="Senha" autocomplete="current-password" placeholder="senha" maxlength="128"><div id="pw2box" style="margin-top:8px;display:none"><input type="password" id="pw2" aria-label="Repita a senha" autocomplete="new-password" placeholder="repita a senha" maxlength="128"></div>
  <p class="msg" id="lmsg"></p><button class="k" onclick="doLogin()">Entrar</button> <button onclick="dlg.close()">Fechar</button></div>
@@ -73,7 +74,7 @@
  <div class="row"><button id="sendUpload" class="c" onclick="sendSelectedUploads()" disabled>Enviar para a fila de RIP</button><button onclick="uploadDlg.close()">Fechar</button></div>
 </dialog>
 <script src="/planner.js"></script>
-<script src="/printexp-network.js"></script>
+<script src="/printexp-network.js"></script><script src="/printexp-panel.js"></script>
 <dialog id="qrDlg" aria-labelledby="qrTitle"><h2 id="qrTitle">📱 Conectar celular</h2><div class="qr-layout">
 <p>Conecte o telefone e o computador à mesma rede. Ative o acesso e leia o QR com a câmera ou com o app AutoRIP.</p>
 <label for="mobileHost">IPv4 deste computador na rede do telefone</label><select id="mobileHost" aria-label="IPv4 deste computador"></select>
@@ -308,7 +309,7 @@ const SCHEMA=[["h","Pastas e perfil"],["icc_path","Perfil ICC (caminho completo)
 ["h","Impressão"],["print_mode","Tipo de impressão","s",0,[["dtf","DTF (tecido) — branco atrás da cor, arte espelhada"],["dtf_uv","DTF UV (adesivo) — branco + cor + verniz, sem espelho"]]],["varnish_plane","Canal do verniz no PRT (só DTF UV; cópia da camada de branco)","sn",0,[[5,"Plano 5 (padrão)"],[6,"Plano 6"],[7,"Plano 7"],[8,"Plano 8"],[9,"Plano 9"],[10,"Plano 10"],[11,"Plano 11"]]],["dpi_x","DPI horizontal","n"],["dpi_y","DPI vertical","n"],["mirror","Espelhar (DTF)","b"],["auto_rotate","Girar arte automaticamente (arte em pé é deitada para usar a maior largura da folha)","b"],["max_print_width_cm","Largura máxima de impressão (cm)","sn",0,[[58,"58 cm"],[60,"60 cm"],[40,"40 cm"],[30,"30 cm"]]],["experimental_fast_rip","Modo rápido experimental (cor antes da reamostragem e tiras altas; faça uma prova de impressão antes de usar em produção)","b"],["margin_top_in","Margem topo (pol)","n"],["margin_bottom_in","Margem fim (pol)","n"],["small_drop_ratio","Volume gota pequena / grande","n"],["ink_curve","Curva de tinta (FlexiPrint = mesma quantidade de tinta do FlexiPrint; Linear = saída ICC direta, como até a v0.8.62)","s",0,[["flexiprint","FlexiPrint (recomendado)"],["linear","Linear"]]],
 ["h","Branco automático"],["white_enabled","Gerar branco","b"],["white_density","Quantidade de branco","sn",0,[[1,"Máxima (100%) — igual ao FlexiPrint"],[0.85,"Alta (85%)"],[0.7,"Média (70%) — toque mais macio"],[0.5,"Baixa (50%) — só tecido claro"]]],["white_drop_size","Tamanho do ponto do branco","s",0,[["large","Ponto grande — igual ao FlexiPrint"],["medium","Ponto médio"],["small","Ponto pequeno"]]],["white_choke_mm","Recuo do branco (evita contorno branco)","sn",0,[[0,"Sem recuo"],[0.1,"Pequeno (0,1 mm)"],[0.2,"Médio (0,2 mm)"],[0.3,"Igual ao FlexiPrint (0,3 mm) — recomendado"]]],["white_fill_holes_mm","Fechar furinhos dentro da arte","sn",0,[[0,"Não fechar"],[0.3,"Furinhos (até 0,3 mm) — recomendado"],[0.6,"Furos médios (até 0,6 mm)"],[1,"Furos grandes (até 1 mm)"]]],["white_alpha_threshold","Branco em sombras e esfumados","sn",0,[[0.02,"Em toda parte visível (2%) — igual ao FlexiPrint"],[0.1,"Ignorar sombras muito leves (10%)"],[0.3,"Ignorar sombras e esfumados (30%)"],[0.5,"Só áreas sólidas (50%)"]]],
 ["h","Rede"],["offline_mode","Modo offline (desliga integrações externas e agente de IA)","b"],
-["h","Conexão PrintExp"],["printexp_host","IPv4 do computador PrintExp","t"],["printexp_port","Porta de trabalhos PrintExp","n"],["@printexp"],
+["h","Conexão PrintExp"],["printexp_exe","Atalho ou PrintExp.exe para a aba PrintExp (vazio = procurar o atalho \"PrintExp\" da Área de Trabalho/menu Iniciar)","t",1],["printexp_host","IPv4 do computador PrintExp","t"],["printexp_port","Porta de trabalhos PrintExp","n"],["@printexp"],
 ["h","Marca do cliente"],["brand_name","Nome do programa","t"],["label_enabled","Etiqueta (arquivo e medidas) nas margens","b"],["watermark_opacity","Opacidade da marca d'água (0 a 1)","n"],["@logo"],["@wm"],
 ["h","Integrações de pedidos"],["webhook_url","Webhook (URL, recebe JSON ao concluir)","t",1],["trello_key","Trello — API key","p"],["trello_token","Trello — token","p"],["trello_in_list","Trello — ID da lista de ENTRADA (anexos viram arte)","t"],["trello_out_list","Trello — ID da lista de PRONTOS","t"],["notion_token","Notion — token","p"],["notion_db","Notion — ID do banco (título: Name)","t"],["jira_url","Jira — URL (https://empresa.atlassian.net)","t"],["jira_email","Jira — e-mail","t"],["jira_token","Jira — API token","p"],["jira_project","Jira — chave do projeto","t"],
 ["h","Agentes de IA"],["@ai_accounts"],["anthropic_key","Chave Anthropic anterior (opcional)","p",1],["anthropic_model","Modelo Anthropic anterior","t"],
@@ -344,6 +345,7 @@ async function saveCfg(){if(!token){openCfg();return}const o={};for(const f of S
  o.ai_accounts=collectAiAccounts();o.ink_limit={};["K","C","M","Y"].forEach(c=>o.ink_limit[c]=Number($("ink_"+c).value));
  const r=await api("/api/settings",{method:"POST",body:JSON.stringify(o)});if(r.stale)return;$("cmsg").textContent=r.ok?"Salvo! 🎉":(r.d.error||"erro");if(r.ok){await showCfg();poll(true)}}
 	initSheetPlanner();
+	initPrintExpPanel();
 function stopPolling(){for(const timer of pollTimers)clearInterval(timer);pollTimers.length=0}
 function syncPollingVisibility(){
  const inactive=appClosed||document.hidden;document.body.classList.toggle("tab-hidden",inactive);

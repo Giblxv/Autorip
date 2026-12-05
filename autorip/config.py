@@ -79,6 +79,10 @@ class Settings:
     offline_mode: bool = True
     printexp_host: str = ""
     printexp_port: int = 9100
+    # Atalho (.lnk) ou PrintExp.exe já existente, aberto pela aba "PrintExp" com
+    # os parâmetros salvos dele. Vazio: procura um atalho "PrintExp" na Área de
+    # Trabalho e no menu Iniciar.
+    printexp_exe: str = ""
     mobile_enabled: bool = False
     mobile_host: str = ""
     # Marca e aparencia
@@ -211,7 +215,7 @@ class Settings:
             "icc_path", "brand_name", "brand_logo", "watermark_path", "webhook_url",
             "trello_key", "trello_token", "trello_base", "trello_in_list", "trello_out_list",
             "notion_token", "notion_db", "notion_base", "jira_url", "jira_email", "jira_token",
-            "jira_project", "anthropic_key", "anthropic_model", "anthropic_base", "mobile_host", "hot_folder",
+            "jira_project", "anthropic_key", "anthropic_model", "anthropic_base", "mobile_host", "printexp_exe", "hot_folder",
             "output_folder", "printed_folder", "done_folder", "error_folder", "temp_folder"
         )
         for name in string_fields:

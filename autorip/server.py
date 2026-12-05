@@ -115,7 +115,8 @@ UI_ASSETS = {
     "/index.html": ("index.html", "text/html; charset=utf-8", None),
     "/looney.css": ("looney.css", "text/css; charset=utf-8", None),
     **{f"/{name}": (name, "application/javascript; charset=utf-8", None) for name in (
-        "planner.js", "printexp-network.js", "mobile-connect.js", "ai-accounts.js", "uploads.js")},
+        "planner.js", "printexp-network.js", "printexp-panel.js", "mobile-connect.js", "ai-accounts.js",
+        "uploads.js")},
     **{f"/{name}": (name, "image/png", 256 * 1024) for name in (
         "brand-mark.png", "mobile-android-qr.png", "mobile-ios-guide-qr.png")},
     "/backdrop.webp": ("backdrop.webp", "image/webp", 512 * 1024),
