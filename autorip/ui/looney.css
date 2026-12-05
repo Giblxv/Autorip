@@ -89,3 +89,11 @@ body.ripping #ink{opacity:.5}
 body.ripping #head{opacity:1;animation:headPass 1.6s cubic-bezier(.45,0,.55,1) infinite alternate}
 @keyframes headPass{to{transform:translateX(100vw)}}
 @media(prefers-reduced-motion:reduce){#intro,#head{display:none}*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* Aba PrintExp (janela nativa): a janela do PrintExp é encaixada sobre #peArea. */
+#pePanel{position:fixed;inset:0;z-index:90;display:flex;flex-direction:column;background:#0d071a}
+#pePanel[hidden]{display:none}
+#pePanel .pe-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 14px;border-bottom:3px solid var(--c);background:#140a26;color:#fff}
+#pePanel .pe-bar span{flex:1;min-width:200px;font-size:14px;opacity:.9}
+#peArea{flex:1;min-height:0}
+#openPrintExp[hidden]{display:none}

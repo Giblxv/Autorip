@@ -16,6 +16,8 @@ import threading
 import time
 import webbrowser
 
+from . import printexp_embed
+
 WINDOW_TITLE = "AutoRIP"
 BACKGROUND = "#0d071a"
 LOCALIZATION = {
@@ -195,16 +197,20 @@ def run_native(smoke_report=None):
         _write_report(smoke_report, **report)
     home = server.home_dir()
     geometry = {} if smoke_report else load_geometry(webview, home)
+    overlay = _printexp_overlay(home, server)
     window = webview.create_window(
         WINDOW_TITLE, url, width=geometry.get("width", DEFAULT_SIZE[0]),
         height=geometry.get("height", DEFAULT_SIZE[1]), x=geometry.get("x"), y=geometry.get("y"),
         maximized=geometry.get("maximized", False), min_size=MIN_SIZE,
         background_color=BACKGROUND, confirm_close=smoke_report is None,
-        text_select=True, zoomable=True)
+        text_select=True, zoomable=True, **({"js_api": printexp_embed.PanelApi(overlay)} if overlay else {}))
     if not smoke_report:
         track_geometry(window, home, geometry)
 
     def on_closed():
+        # PrintExp encaixado volta a ser uma janela normal (nunca é fechado).
+        if overlay is not None:
+            overlay.release()
         # shutdown() espera o loop HTTP; fora da thread da interface, a janela fecha na hora.
         threading.Thread(target=_stop_server, args=(server, thread, 0), daemon=True).start()
 
@@ -271,6 +277,16 @@ def run_native(smoke_report=None):
     if smoke_report:
         _write_report(smoke_report, **report)
     return True
+
+
+def _printexp_overlay(home, server):
+    """Encaixe do PrintExp (só no Windows); None se indisponível."""
+    if os.name != "nt":
+        return None
+    try:
+        return printexp_embed.PrintExpOverlay(home=home, settings=lambda: getattr(server.APP, "s", None))
+    except Exception:
+        return None
 
 
 def window_title(app):

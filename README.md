@@ -1,4 +1,4 @@
-# AutoRIP 0.8.88 — automação de pré-impressão DTF / DTF UV
+# AutoRIP 0.8.89 — automação de pré-impressão DTF / DTF UV
 
 O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte cores, prepara a base branca e gera arquivos `.PRT` para fluxo com PrintExp. Ele não substitui o software/driver do fabricante e **o formato PRT deste projeto foi inferido de uma referência, não de uma especificação oficial**. Antes de produção, valide em uma impressora de teste: abertura no PrintExp, ordem de canais, dimensão, escala, branco, orientação e densidade. Comece com material de baixo custo; o arquivo pode não ser compatível com todo equipamento.
 
@@ -7,6 +7,8 @@ O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte 
 `PNG / TIFF / JPEG → orientação EXIF → conversão ICC (se configurada) → meio-tom de 2 bits → CMYK + base branca → arquivo PRT`
 
 O formato de saída configurado por padrão usa 12 canais, 720 × 2400 dpi, canais de cor K/C/M/Y e branco no plano 4. Esses parâmetros e o perfil precisam corresponder à impressora, tinta, filme e PrintExp utilizados. A conversão sem perfil ICC é genérica; para consistência de cor, configure um perfil apropriado. Um perfil inexistente ou inválido é informado e interrompe o RIP — não há fallback silencioso.
+
+**PrintExp dentro do AutoRIP:** na janela do AutoRIP no Windows, o botão **🖨 PrintExp** encaixa o próprio PrintExp numa aba (mesmo programa, mesmos parâmetros, aberto pelo atalho que já existe no computador). O PrintExp nunca é fechado pelo AutoRIP. Se o PrintExp roda como administrador, abra o AutoRIP como administrador também. Veja [PRINTEXP-DENTRO-DO-AUTORIP](docs/PRINTEXP-DENTRO-DO-AUTORIP.md).
 
 **DTF UV:** em *Configurações › Impressão › Tipo de impressão*, escolha "DTF UV". A camada de branco é duplicada como **verniz** no plano escolhido em *Canal do verniz no PRT* (padrão: plano 5), com o mesmo recuo, furos fechados, densidade e gota; o espelho é desligado (o adesivo UV é visto pelo lado impresso). A ordem de deposição (branco → cor → verniz) é configurada no PrintExp. Estudo: [NEOSTAMPA-FILA-E-DTF-UV-2026-12](docs/research/NEOSTAMPA-FILA-E-DTF-UV-2026-12.md).
 
@@ -20,7 +22,7 @@ A base branca respeita o alfa/transparência e oferece controles de densidade, r
 2. Execute `build_windows.bat` para gerar o executável one-file `dist\AutoRIP\AutoRIP.exe` e, com o Inno Setup 6 instalado, o instalador único `Output\AutoRIP_Setup.exe`.
 3. Para preparar o pacote em um computador conectado e compilar depois sem internet, use `preparar_offline.bat` e, no computador de build, `build_windows_offline.bat`.
 
-Também existe o workflow **Build Windows** no GitHub Actions. Em uma tag `v*`, ele compila em Windows e publica uma release com `AutoRIP.exe`, `PrintExpAgent.exe`, `AutoRIP_Setup.exe` e `SHA256SUMS.txt`; a release atual está em [v0.8.88](https://github.com/Giblxv/Autorip/releases/tag/v0.8.88). O executável one-file é portátil, mas o instalador é a opção recomendada para instalação, atalhos e configuração inicial.
+Também existe o workflow **Build Windows** no GitHub Actions. Em uma tag `v*`, ele compila em Windows e publica uma release com `AutoRIP.exe`, `PrintExpAgent.exe`, `AutoRIP_Setup.exe` e `SHA256SUMS.txt`; a release atual está em [v0.8.89](https://github.com/Giblxv/Autorip/releases/tag/v0.8.89). O executável one-file é portátil, mas o instalador é a opção recomendada para instalação, atalhos e configuração inicial.
 
 O RIP, a conversão ICC, o meio-tom, as integrações e a geração do `.PRT` rodam localmente no computador usando a conexão de internet do próprio Windows quando necessário. O executável Windows abre por padrão o **painel completo em uma janela nativa do Windows** (WebView2, o motor do Edge incluído no Windows 10/11), sem aba de navegador: fila, configurações, planejamento da folha e animações. Fechar a janela encerra o AutoRIP, com confirmação; o botão **⏻ Encerrar** do painel também fecha a janela. Sem WebView2, o programa abre a janela simples de status. A janela simples continua disponível no atalho **AutoRIP (modo direto)** ou com `AutoRIP.exe --direct` (`--headless` é aceito como alias), e `AutoRIP.exe --web` abre o painel no navegador. A velocidade depende principalmente de CPU, memória, resolução, tamanho da arte e perfil ICC.
 
@@ -122,6 +124,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
+- **0.8.89:** **PrintExp dentro do AutoRIP**: aba 🖨 PrintExp na janela do Windows com o PrintExp encaixado (sem fechar nem tornar filha a janela dele), aberto pelo atalho existente com os parâmetros salvos; restauração automática após uma queda. Motor RIP inalterado. [Notas](docs/releases/v0.8.89.md).
 - **0.8.88:** modo **DTF UV**: verniz como cópia da camada de branco num plano configurável (padrão 5), espelho desligado ao escolher o modo; DTF continua igual (PRT idêntico). Estudo da fila do neoStampa Delta. [Notas](docs/releases/v0.8.88.md).
 - **0.8.87:** PNG sem transparência de fato (RGBA com alfa todo 255, paleta, cinza, chave de cor sem uso) vai pelo caminho opaco; arte de 40 × 30 cm: ~33% mais rápida com 4 núcleos e ~42% com 1; PRT idêntico ao da arte RGB equivalente (e ao de antes). [Notas](docs/releases/v0.8.87.md).
 - **0.8.86:** branco da tira toda coberta (arte opaca) sem máscara nem morfologia na tira: recuo das bordas fatorado em linhas × colunas; arte RGB 40 × 30 cm: ~8–11% mais rápida com 1, 2 e 4 núcleos; PRT idêntico. [Notas](docs/releases/v0.8.86.md).
