@@ -16,7 +16,7 @@ _TECHNICAL_FIELDS = (
     "intent", "black_point_comp", "channel_order", "dpi_x", "dpi_y", "mirror",
     "margin_top_in", "margin_bottom_in", "ink_limit", "white_enabled",
     "white_alpha_threshold", "white_choke_mm", "small_drop_ratio", "white_density",
-    "white_fill_holes_mm", "white_planes", "label_enabled", "ink_curve", "white_drop_size", "channel_screens",
+    "white_fill_holes_mm", "white_planes", "print_mode", "varnish_plane", "label_enabled", "ink_curve", "white_drop_size", "channel_screens",
     "legacy_edges", "auto_rotate", "max_print_width_cm",
 )
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
