@@ -1,0 +1,89 @@
+"""Envio experimental de um PRT pronto ao receptor TCP do PrintExp.
+
+O protocolo do receptor do PrintExp (NWReceive, seção ``[TCP_IP]`` do
+Project.ini, porta 9100 em instalações conhecidas) não é público. Este envio é
+o caso mais simples, como numa porta de impressão "crua": conecta, manda os
+bytes do arquivo, encerra o envio e registra o que o receptor responder (até
+alguns segundos). Uma conexão aceita NÃO prova que o PrintExp aceitou o
+trabalho: confira a fila do PrintExp. Desligado por padrão
+(``printexp_tcp_send``); nunca reenvia sozinho, para não duplicar impressões.
+"""
+from __future__ import annotations
+
+import os
+import socket
+import time
+
+from .printexp_network import printer_endpoint
+
+CHUNK_BYTES = 1 << 20
+CONNECT_SECONDS = 5.0
+SEND_SECONDS = 60.0
+REPLY_SECONDS = 3.0
+MAX_REPLY_BYTES = 4096
+
+
+class SendError(RuntimeError):
+    """Mensagem para o painel: o envio não foi feito ou não terminou."""
+
+
+def _printable(data):
+    text = data.decode("latin-1")
+    return "".join(ch if ch.isprintable() or ch in "\r\n\t" else "·" for ch in text)
+
+
+def send_file(path, host, port, *, connect=socket.create_connection, reply_seconds=REPLY_SECONDS):
+    """Manda ``path`` para ``host:port`` e devolve o que aconteceu (bytes, tempo, resposta)."""
+    host, port = printer_endpoint(host, port)
+    if not path or not os.path.isfile(path):
+        raise SendError("O arquivo PRT deste trabalho não existe mais na pasta de saída.")
+    size = os.path.getsize(path)
+    started = time.monotonic()
+    sent = 0
+    try:
+        sock = connect((host, port), timeout=CONNECT_SECONDS)
+    except OSError as exc:
+        raise SendError(f"Sem conexão com {host}:{port} ({exc.__class__.__name__}). Confira se o PrintExp "
+                        "está aberto no modo de recepção TCP, o IP e a porta.") from exc
+    reply, peer_closed = b"", False
+    with sock:
+        try:
+            sock.settimeout(SEND_SECONDS)
+            with open(path, "rb") as handle:
+                while True:
+                    chunk = handle.read(CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    sock.sendall(chunk)
+                    sent += len(chunk)
+        except OSError as exc:
+            raise SendError(f"O envio parou em {sent} de {size} bytes ({exc.__class__.__name__}): o receptor "
+                            "fechou ou recusou os dados. Não reenvie sem conferir a fila do PrintExp.") from exc
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        sock.settimeout(reply_seconds)
+        try:
+            while len(reply) < MAX_REPLY_BYTES:
+                data = sock.recv(MAX_REPLY_BYTES - len(reply))
+                if not data:
+                    peer_closed = True
+                    break
+                reply += data
+        except socket.timeout:
+            pass
+        except OSError:
+            peer_closed = True
+    return dict(host=host, port=port, bytes=sent, size=size, seconds=round(time.monotonic() - started, 2),
+                peer_closed=peer_closed, reply_bytes=len(reply), reply_hex=reply[:64].hex(),
+                reply_text=_printable(reply[:300]))
+
+
+def summary(name, result):
+    """Linha do log do AutoRIP para um envio."""
+    reply = (f"resposta {result['reply_bytes']} bytes: {result['reply_text']!r} (hex {result['reply_hex']})"
+             if result["reply_bytes"] else "sem resposta")
+    closed = "receptor fechou a conexão" if result["peer_closed"] else "conexão aberta até o fim da espera"
+    return (f"PrintExp TCP: {name} → {result['host']}:{result['port']}, {result['bytes']} bytes em "
+            f"{result['seconds']} s; {reply}; {closed}. Confira a fila do PrintExp.")

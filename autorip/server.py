@@ -18,7 +18,7 @@ from .watcher import EXTS, FolderWake, _signature, _stable_files
 from .paths import (ProcessLock, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
-from . import integrations, agent, updater, printexp_network, ai_accounts
+from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts
 from .mobile_access import MobileAccess
 from PIL import ImageDraw, ImageOps
 from .imaging import Image
@@ -291,6 +291,7 @@ class App:
         self.print_lock = threading.Lock()
         self._hot_listing_lock = threading.Lock()
         self.printexp_network_lock = threading.Lock()
+        self.printexp_send_lock = threading.Lock()
         self.print_catalog = PrintCatalog()
         self._outbox_counter = integrations.OutboxCounter()
         self.upload_lock = threading.Lock()
@@ -833,6 +834,36 @@ class App:
                     self.jobs.remove(job)
                     self.jobs.append(job)
             self.jobs[:] = self._retained_jobs(MAX_JOB_HISTORY)
+
+    def send_to_printexp(self, job_id):
+        """Experimental: manda o PRT de um trabalho pronto ao receptor TCP do PrintExp."""
+        with self.settings_lock:
+            settings = self.s
+            enabled, host, port = settings.printexp_tcp_send, settings.printexp_host, settings.printexp_port
+        if not enabled:
+            raise ValueError("Ative “Enviar ao PrintExp por TCP (experimental)” em Configurações › Conexão PrintExp.")
+        if not host:
+            raise ValueError("Informe o IPv4 do PrintExp (127.0.0.1 se estiver neste computador) e a porta.")
+        with self.lock:
+            job = next((item for item in self.jobs if item.get("id") == job_id), None)
+            if job is None or job.get("status") != "pronto":
+                raise ValueError("Só trabalhos prontos podem ser enviados.")
+            name, path = job.get("name", ""), job.get("out", "")
+        if not self.printexp_send_lock.acquire(blocking=False):
+            raise RuntimeError("Um envio ao PrintExp já está em andamento; aguarde.")
+        try:
+            self.log(f"PrintExp TCP: enviando {name} para {host}:{port}…")
+            try:
+                result = printexp_tcp.send_file(path, host, port)
+            except printexp_tcp.SendError as exc:
+                self.log(f"PrintExp TCP: FALHOU {name}: {exc}")
+                raise ValueError(str(exc)) from exc
+            self.log(printexp_tcp.summary(name, result))
+            with self.lock:
+                job["printexp_sent"] = time.strftime("%H:%M:%S")
+            return result
+        finally:
+            self.printexp_send_lock.release()
 
     def control_job(self, job_id, action):
         if action not in ("pause", "resume", "cancel"):
@@ -1661,6 +1692,7 @@ class H(BaseHTTPRequestHandler):
                 offline = settings.offline_mode
                 hot_folder = settings.hot_folder
                 output_folder = settings.output_folder
+                printexp_tcp_ready = bool(settings.printexp_tcp_send and settings.printexp_host)
                 brand_path = os.path.join(APP.home, "brand")
                 brand_dir = os.path.realpath(brand_path)
                 logo_path = os.path.join(brand_dir, "logo.png")
@@ -1676,7 +1708,7 @@ class H(BaseHTTPRequestHandler):
                                         hot_folder_drive=cloud_drive.is_drive_path(hot_folder),
                                         icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
                                         queue_used=queue_used, queue_limit=MAX_PENDING_JOBS,
-                                        queue_preparing=queue_preparing,
+                                        queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready,
                                         ai_providers=getattr(APP,"ai_provider_summary",[])), conditional=True)
         if u.path == "/api/prints":
             return self._send(200, APP.list_prints(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
@@ -1825,6 +1857,15 @@ class H(BaseHTTPRequestHandler):
                 self._send(202, {"ok": True, "message": "AutoRIP sera encerrado."})
                 threading.Thread(target=shutdown_server, daemon=True).start()
                 return
+            if u.path == "/api/printexp/send":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                job_id = self._json(max_bytes=2048).get("id")
+                if not isinstance(job_id, str):
+                    raise ValueError("Informe o trabalho.")
+                try:
+                    return self._send(200, APP.send_to_printexp(job_id))
+                except RuntimeError as exc:
+                    return self._send(429, {"error": str(exc)})
             if u.path == "/api/jobs/control":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=8192)

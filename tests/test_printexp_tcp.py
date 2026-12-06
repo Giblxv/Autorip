@@ -1,0 +1,171 @@
+"""Envio experimental do PRT ao receptor TCP do PrintExp (receptor simulado em 127.0.0.1)."""
+import json
+import socket
+import threading
+
+import pytest
+
+from autorip import printexp_network as net
+from autorip import printexp_tcp as tcp
+from autorip.config import Settings
+from test_server import panel, request  # noqa: F401 - fixture
+
+
+class Receiver:
+    """Receptor TCP local: guarda tudo o que chega e responde ``reply`` no fim."""
+
+    def __init__(self, reply=b"", close=True):
+        self.reply, self.close, self.data = reply, close, b""
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen()
+        self.sock.settimeout(5)
+        self.port = self.sock.getsockname()[1]
+        self.release = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        connection, _ = self.sock.accept()
+        with connection:
+            connection.settimeout(5)
+            while True:
+                chunk = connection.recv(65536)
+                if not chunk:
+                    break
+                self.data += chunk
+            if self.reply:
+                connection.sendall(self.reply)
+            if not self.close:
+                self.release.wait(5)
+
+    def stop(self):
+        self.release.set()
+        self.thread.join(5)
+        self.sock.close()
+
+
+@pytest.fixture
+def prt(tmp_path):
+    path = tmp_path / "arte.PRT"
+    path.write_bytes(bytes(range(256)) * 9000)          # ~2,3 MB: vários blocos
+    return path
+
+
+def test_manda_o_arquivo_inteiro_e_registra_a_resposta(prt):
+    receiver = Receiver(reply=b"OK\r\n\x06")
+    try:
+        result = tcp.send_file(str(prt), "127.0.0.1", receiver.port)
+    finally:
+        receiver.stop()
+    assert receiver.data == prt.read_bytes()
+    assert result["bytes"] == result["size"] == prt.stat().st_size
+    assert result["reply_bytes"] == 5 and result["reply_text"].startswith("OK") and result["peer_closed"]
+    assert result["reply_hex"] == b"OK\r\n\x06".hex()
+    line = tcp.summary("arte.PRT", result)
+    assert "127.0.0.1" in line and "Confira a fila do PrintExp" in line
+
+
+def test_receptor_mudo_nao_trava(prt):
+    receiver = Receiver(close=False)
+    try:
+        result = tcp.send_file(str(prt), "127.0.0.1", receiver.port, reply_seconds=0.2)
+    finally:
+        receiver.stop()
+    assert result["bytes"] == prt.stat().st_size and result["reply_bytes"] == 0 and not result["peer_closed"]
+    assert "sem resposta" in tcp.summary("arte.PRT", result)
+
+
+def test_sem_receptor_explica_o_que_conferir(prt):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]                   # porta livre, ninguém ouvindo
+    with pytest.raises(tcp.SendError, match="modo de recepção TCP"):
+        tcp.send_file(str(prt), "127.0.0.1", port)
+
+
+def test_arquivo_ausente_nao_conecta(tmp_path):
+    called = []
+    with pytest.raises(tcp.SendError, match="não existe"):
+        tcp.send_file(str(tmp_path / "x.PRT"), "127.0.0.1", 9100, connect=lambda *a, **k: called.append(a))
+    assert called == []
+
+
+def test_envio_interrompido_avisa_para_nao_reenviar(prt):
+    class Broken:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def sendall(self, _): raise ConnectionResetError()
+    with pytest.raises(tcp.SendError, match="Não reenvie"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: Broken())
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "192.168.0.215", "10.1.2.3"])
+def test_destino_aceita_loopback_e_lan(host):
+    assert tcp.printer_endpoint(host, 9100) == (host, 9100)
+
+
+@pytest.mark.parametrize("host", ["127.0.0.2", "localhost", "::1", "0.0.0.0", "8.8.8.8", "", None])
+def test_destino_recusa_o_resto(host):
+    with pytest.raises(ValueError):
+        net.printer_endpoint(host, 9100)
+    with pytest.raises(ValueError):
+        net.printer_endpoint("127.0.0.1", 0)
+
+
+def test_configuracao_aceita_printexp_no_mesmo_computador():
+    Settings(printexp_host="127.0.0.1", printexp_port=9100, printexp_tcp_send=True).validate()
+    with pytest.raises(ValueError):
+        Settings(printexp_tcp_send="sim").validate()
+    assert Settings().printexp_tcp_send is False           # desligado por padrão
+
+
+def _ready_job(app, path):
+    job = dict(id="j1", name="arte.png", status="pronto", out=str(path))
+    with app.lock:
+        app.jobs.append(job)
+    return job
+
+
+def test_endpoint_envia_trabalho_pronto(panel, app, prt):  # noqa: F811
+    app.tokens.add("tcp-test")
+    headers = {"X-Token": "tcp-test"}
+    assert request(panel, "/api/printexp/send", "POST", b'{"id":"j1"}')[0] == 401
+    job = _ready_job(app, prt)
+    status, body, _ = request(panel, "/api/printexp/send", "POST", b'{"id":"j1"}', headers)
+    assert status == 400 and "Ative" in json.loads(body)["error"]           # desligado
+    receiver = Receiver(reply=b"OK")
+    try:
+        app.apply_settings({"printexp_tcp_send": True, "printexp_host": "127.0.0.1", "printexp_port": receiver.port})
+        status, body, _ = request(panel, "/api/printexp/send", "POST", b'{"id":"j1"}', headers)
+    finally:
+        receiver.stop()
+    assert status == 200 and json.loads(body)["bytes"] == prt.stat().st_size
+    assert receiver.data == prt.read_bytes() and job.get("printexp_sent")
+    assert any("PrintExp TCP: arte.png" in line for line in app.log_lines)
+    state = json.loads(request(panel, "/api/state", headers=headers)[1])
+    assert state["printexp_tcp"] is True
+
+
+def test_endpoint_recusa_trabalho_nao_pronto_e_envio_simultaneo(panel, app, prt):  # noqa: F811
+    app.tokens.add("tcp-test")
+    headers = {"X-Token": "tcp-test"}
+    app.apply_settings({"printexp_tcp_send": True, "printexp_host": "127.0.0.1", "printexp_port": 9100})
+    job = _ready_job(app, prt)
+    job["status"] = "processando"
+    status, body, _ = request(panel, "/api/printexp/send", "POST", b'{"id":"j1"}', headers)
+    assert status == 400 and "prontos" in json.loads(body)["error"]
+    job["status"] = "pronto"
+    app.printexp_send_lock.acquire()
+    try:
+        assert request(panel, "/api/printexp/send", "POST", b'{"id":"j1"}', headers)[0] == 429
+    finally:
+        app.printexp_send_lock.release()
+
+
+def test_painel_tem_o_botao_e_a_opcao():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "autorip/ui/index.html").read_text(encoding="utf-8")
+    assert '"printexp_tcp_send"' in html and "/api/printexp/send" in html and "📡 Enviar ao PrintExp" in html
+    assert "imprimir duas vezes" in html

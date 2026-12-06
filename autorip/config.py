@@ -79,6 +79,10 @@ class Settings:
     offline_mode: bool = True
     printexp_host: str = ""
     printexp_port: int = 9100
+    # Experimental: botão "Enviar ao PrintExp" nos trabalhos prontos, que manda o
+    # PRT para printexp_host:printexp_port por TCP (protocolo do PrintExp não é
+    # público; veja docs/PRINTEXP-TCP.md). Desligado por padrão.
+    printexp_tcp_send: bool = False
     # Atalho (.lnk) ou PrintExp.exe já existente, aberto pela aba "PrintExp" com
     # os parâmetros salvos dele. Vazio: procura um atalho "PrintExp" na Área de
     # Trabalho e no menu Iniciar.
@@ -152,14 +156,14 @@ class Settings:
             if value < minimum or value > maximum:
                 raise ValueError(f"Configuracao invalida: {name} precisa estar entre {minimum} e {maximum}.")
 
-        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate"):
+        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate", "printexp_tcp_send"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser verdadeiro ou falso.")
 
         number("dpi_x", 72, 9600, integer=True)
-        from .printexp_network import validate_endpoint
+        from .printexp_network import printer_endpoint
         if self.printexp_host:
-            validate_endpoint(self.printexp_host, self.printexp_port)
+            printer_endpoint(self.printexp_host, self.printexp_port)
         elif type(self.printexp_host) is not str:
             raise ValueError("O IPv4 PrintExp precisa ser texto.")
         if self.mobile_host:

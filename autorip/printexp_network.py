@@ -1,4 +1,4 @@
-"""IPv4 configuration and opt-in LAN discovery; never transfers print data."""
+"""IPv4 configuration and opt-in LAN discovery; print data goes only through printexp_tcp."""
 from contextlib import contextmanager
 import ipaddress
 import re
@@ -29,6 +29,19 @@ def validate_endpoint(host, port):
     return host, port
 
 
+def printer_endpoint(host, port):
+    """Destino de envio ao PrintExp: IPv4 privado da rede local ou 127.0.0.1.
+
+    127.0.0.1 é o PrintExp no mesmo computador do AutoRIP. Só esse endereço de
+    loopback é aceito; descoberta e listagens continuam só com IPv4 da LAN.
+    """
+    if host == "127.0.0.1":
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError('A porta precisa ser um inteiro entre 1 e 65535.')
+        return host, port
+    return validate_endpoint(host, port)
+
+
 def local_ipv4s():
     import ifaddr
     result = {}
@@ -43,7 +56,7 @@ def local_ipv4s():
 
 
 def check_connection(host, port):
-    host, port = validate_endpoint(host, port)
+    host, port = printer_endpoint(host, port)
     try:
         with socket.create_connection((host, port), timeout=1.0):
             pass
