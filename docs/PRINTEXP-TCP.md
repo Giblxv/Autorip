@@ -1,7 +1,9 @@
 # Verificação da integração TCP com PrintExp
 
-O AutoRIP atual gera arquivos PRT e mantém uma fila de arquivos. Ele ainda não
-implementa um cliente TCP de recepção do PrintExp nem o protocolo da controladora.
+O AutoRIP gera arquivos PRT e mantém uma fila de arquivos. Desde a v0.8.91 ele
+tem um **envio experimental** (desligado por padrão, seção abaixo) que manda os
+bytes do PRT, sem cabeçalho, ao receptor TCP do PrintExp. O protocolo real do
+receptor ainda não está documentado; o teste do usuário vai dizer se basta.
 O usuário informou que sua instalação do PrintExp aceita TCP; IP, porta e versão
 ainda precisam ser informados para validar a integração real.
 
@@ -63,5 +65,29 @@ Essas consultas não enviam dados nem identificam o protocolo dos trabalhos.
 
 Após identificar o protocolo, o cliente poderá transmitir em blocos, limitar
 tempo de conexão/envio e registrar confirmações. Reenvio automático de uma
-transferência incerta precisa considerar duplicação de trabalhos. Até essa
-validação, não há envio TCP habilitado no AutoRIP.
+transferência incerta precisa considerar duplicação de trabalhos.
+
+## Envio experimental (v0.8.91)
+
+Em **Configurações › Conexão PrintExp**, marque *Enviar ao PrintExp por TCP
+(experimental)* e informe o IPv4 e a porta do receptor. Com o PrintExp no mesmo
+computador, use `127.0.0.1` (único endereço de loopback aceito; os demais
+destinos precisam ser IPv4 privados da rede local). Cada trabalho **pronto**
+ganha o botão **📡 Enviar ao PrintExp**.
+
+O que o envio faz (`autorip/printexp_tcp.py`):
+
+1. conecta em até 5 s;
+2. manda o arquivo `.PRT` inteiro, em blocos de 1 MiB, sem cabeçalho;
+3. fecha o lado de escrita e espera até 3 s por uma resposta (até 4096 bytes);
+4. registra no log os bytes enviados, o tempo e a resposta (texto e hex).
+
+Ele nunca reenvia sozinho: um envio interrompido pode já ter criado um trabalho
+no PrintExp, então o botão pede confirmação antes de mandar de novo. Só um envio
+roda por vez. Uma conexão aceita **não prova** que o PrintExp aceitou o PRT:
+confira a fila do PrintExp depois de cada teste.
+
+Teste sugerido: um PRT pequeno (5×5 cm), com a porta encontrada pelo comando do
+PowerShell acima. Se o PrintExp não reagir ou mostrar erro, anote a linha
+`PrintExp TCP:` do log e a mensagem do PrintExp; o formato provavelmente pede um
+cabeçalho, e esses dados ajudam a descobrir qual.
