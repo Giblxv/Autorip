@@ -106,3 +106,7 @@ mediana dos últimos 20 RIPs vezes o número de trabalhos esperando. A mediana i
 Um trabalho com **erro** ou **cancelado** guarda a arte na pasta de erros. Enquanto ela estiver lá, o trabalho
 mostra **↻ Tentar de novo**: a arte volta para a fila com a mesma largura, como um trabalho novo. Dá para
 corrigir o arquivo na pasta de erros (mesmo nome) antes de tentar. Se a arte saiu da pasta, o botão avisa e some.
+
+Mesmo depois de reiniciar o AutoRIP, abra **Pasta de erros · voltar para a fila** no cartão da hot folder: ele lista
+as artes da pasta de erros e **↻ Voltar para a fila** devolve cada uma, com a largura do campo de envio (vazio =
+largura da arte).

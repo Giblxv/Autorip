@@ -113,3 +113,4 @@ body.ripping #head{opacity:1;animation:headPass 1.6s cubic-bezier(.45,0,.55,1) i
 .printed-row[hidden]{display:none}
 .printed-row button{flex-shrink:0;white-space:nowrap}
 .queue-eta{margin-left:8px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+#errorBox{margin-top:12px}#errorBox summary{cursor:pointer;color:var(--muted);font-size:14px}.error-hint{display:block;color:var(--muted);margin:6px 0}

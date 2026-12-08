@@ -776,6 +776,27 @@ class App:
         with self._hot_listing_lock:
             return self._scan_hot_files(folder)
 
+    def list_error_files(self):
+        """Artes na pasta de erros (falharam ou foram canceladas), para voltar à fila."""
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.error_folder)
+        with self._hot_listing_lock:
+            return self._scan_hot_files(folder)
+
+    def enqueue_error_file(self, name, width_value=""):
+        """Move uma arte da pasta de erros de volta à fila (sobrevive a reinício, ao contrário do ↻)."""
+        width = _parse_width_cm(width_value)
+        safe_name = safe_filename(name)
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.error_folder)
+            processing = os.path.join(os.path.realpath(self.s.hot_folder), ".autorip_processing")
+        source = os.path.join(folder, safe_name)
+        if safe_name != name or not safe_name.lower().endswith(EXTS):
+            raise FileNotFoundError("Arquivo nao encontrado na pasta de erros.")
+        job = self._enqueue_hot_source(source, processing, width)
+        self.log(f"Pasta de erros: {safe_name} voltou para a fila")
+        return job
+
     @staticmethod
     def _scan_hot_files(folder):
         result = []
@@ -2389,6 +2410,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
         if u.path == "/api/prints/history":
             return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
+        if u.path == "/api/error-files":
+            return self._send(200, APP.list_error_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/hot-files":
             return self._send(200, APP.list_hot_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/thumb":
@@ -2572,6 +2595,18 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(action, str):
                     raise ValueError("Informe a acao da fila.")
                 return self._send(200, APP.control_queue(action))
+            if u.path == "/api/error-files/enqueue":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                data = self._json(max_bytes=8192)
+                name, width = data.get("name"), data.get("width", "")
+                if not isinstance(name, str) or not name:
+                    raise ValueError("Informe o nome do arquivo da pasta de erros.")
+                if not isinstance(width, (str, int, float)) or isinstance(width, bool):
+                    raise ValueError("A largura precisa ser numerica.")
+                try:
+                    return self._send(202, APP.enqueue_error_file(name, width))
+                except FileNotFoundError as exc:
+                    return self._send(404, {"error": str(exc)})
             if u.path == "/api/hot-files/enqueue":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=8192)
