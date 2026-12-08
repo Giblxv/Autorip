@@ -82,3 +82,10 @@ def test_historico_tem_busca_e_resumo(panel):  # noqa: F811
     assert 'id="daySummary"' in html and "/api/report/summary" in html
     assert ".printed-row[hidden]{display:none}" in css               # flex não pode vencer o hidden
     assert "<h3>Avisos e limpeza</h3>" in html
+
+
+def test_atalhos_de_teclado_ignoram_campos_e_dialogos(panel):  # noqa: F811
+    html = request(panel, "/")[1].decode("utf-8")
+    assert 'e.key==="?"' in html and 'e.key==="/"' in html and '$("file").click()' in html
+    assert '/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)' in html and 'document.querySelector("dialog[open]")' in html
+    assert "<kbd>?</kbd> ajuda" in html
