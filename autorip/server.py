@@ -18,7 +18,7 @@ from .watcher import EXTS, FolderWake, _signature, _stable_files
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
-from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink
+from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
 from PIL import ImageDraw, ImageOps
 from .imaging import Image
@@ -916,6 +916,7 @@ class App:
                 self.log(f"PrintExp TCP: FALHOU {name}: {exc}")
                 raise ValueError(str(exc)) from exc
             self.log(printexp_tcp.summary(name, result))
+            self._report("Enviado ao PrintExp (TCP)", name, os.path.basename(path), seconds=result.get("seconds"))
             with self.lock:
                 job["printexp_sent"] = time.strftime("%H:%M:%S")
             return result
@@ -1160,6 +1161,8 @@ class App:
                 job["thumb"] = thumb
                 job.update(status="pronto", progress=1.0, out=out, size=job_size_summary(info))
                 job.pop("eta", None)
+            self._report("RIP", job["name"], os.path.basename(out), info.get("width_cm"), info.get("height_cm"),
+                         time.monotonic() - rip_started)
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
                      f"{' (girada 90° para usar a largura da folha)' if info.get('rotated') else ''}"
                      f"{source_dpi_note(info)}")
@@ -1409,6 +1412,7 @@ class App:
             with self.settings_lock:
                 f = self._print_file(name)
                 printed_folder = self.s.printed_folder
+            size_cm = self._read_output_metadata(f) or (None, None)
             moved = move_unique(f, printed_folder)
             metadata = f + ".meta.json"
             if os.path.isfile(metadata) and not os.path.islink(metadata):
@@ -1417,6 +1421,14 @@ class App:
                 except Exception as exc:
                     self.log(f"Aviso: PRT movido, mas metadados auxiliares nao foram arquivados ({type(exc).__name__}).")
         self.log(f"Impresso: {os.path.basename(f)}")
+        self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm)
+
+    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None):
+        """Registra no relatório mensal; um disco cheio não pode parar a produção."""
+        try:
+            report.record(self.home, event, name, prt, width_cm, height_cm, seconds)
+        except Exception as exc:
+            self.log(f"Aviso: relatório não atualizado ({type(exc).__name__}).")
 
     def ink_estimate(self, name):
         """Gotas, cobertura e (com volumes configurados) mL por canal de um PRT da fila."""
@@ -1506,6 +1518,7 @@ class App:
                 except OSError:
                     pass
         self.log(f"Reimpressão: {name} voltou para a fila como {os.path.basename(final)}")
+        self._report("Reimpressão", name, os.path.basename(final))
         return {"name": os.path.basename(final)}
 
     def delete_print(self, name):
@@ -1945,6 +1958,13 @@ class H(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "PRT não encontrado na fila."})
             except (OSError, ValueError) as exc:
                 return self._send(400, {"error": f"Não foi possível ler o PRT: {exc}"})
+        if u.path == "/api/report":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
+            try:
+                return self._send(200, report.day_csv(APP.home, day).encode("utf-8"), "text/csv; charset=utf-8")
+            except (ValueError, OSError) as exc:
+                return self._send(400, {"error": str(exc)})
         if u.path == "/api/prints/history":
             return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/hot-files":
