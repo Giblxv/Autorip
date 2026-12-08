@@ -12,7 +12,7 @@ from .watermarks import WatermarkCache
 from .layout import LayoutItem, inspect_image, layout_to_svg, sheet_height
 from .nesting import nest_layout, utilization
 from .config import Settings
-from .engine import Rip
+from .engine import Rip, _HIGH_BIT_GRAY, _high_bit_gray_to_8bit
 from .prt import read_header
 from .prints import PrintCatalog
 from . import cloud_drive
@@ -365,6 +365,10 @@ def _load_thumbnail(path, bounds, *, orient=True):
             image = ImageOps.exif_transpose(source) if orientation in (2, 3, 4, 5, 6, 7, 8) else source
             if image is not source:
                 source.close()
+            if image.mode in _HIGH_BIT_GRAY:               # cinza de 16 bits: sem virar branco na miniatura
+                wide, image = image, _high_bit_gray_to_8bit(image)
+                if wide is not source:
+                    wide.close()
             image = _thumbnail_owned(image, bounds)
             result = image.copy() if image is source else image
             return result
@@ -497,6 +501,8 @@ class App:
                     job["archive_pending"] = False
                     if was_pending:
                         job["error"] = (job.get("error", "") + " Arquivamento recuperado.").strip()[:500]
+            if label == "pasta de erros":
+                self._remember_retry(job, archived)       # também quando o arquivamento foi adiado
             return archived
         except Exception as primary_error:
             hot = os.path.normcase(os.path.realpath(self.s.hot_folder))
@@ -520,6 +526,8 @@ class App:
                             if not was_pending:
                                 job["error"] = (job.get("error", "") + " " + warning).strip()[:500]
                     self.log(warning)
+                    if label == "pasta de erros":
+                        self._remember_retry(job, archived)   # destino real: a pasta de recuperação
                     return archived
                 except Exception as exc:
                     fallback_error = exc
@@ -775,6 +783,27 @@ class App:
         # Coordene somente estas consultas: cada pedido faz uma varredura nova.
         with self._hot_listing_lock:
             return self._scan_hot_files(folder)
+
+    def list_error_files(self):
+        """Artes na pasta de erros (falharam ou foram canceladas), para voltar à fila."""
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.error_folder)
+        with self._hot_listing_lock:
+            return self._scan_hot_files(folder)
+
+    def enqueue_error_file(self, name, width_value=""):
+        """Move uma arte da pasta de erros de volta à fila (sobrevive a reinício, ao contrário do ↻)."""
+        width = _parse_width_cm(width_value)
+        safe_name = safe_filename(name)
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.error_folder)
+            processing = os.path.join(os.path.realpath(self.s.hot_folder), ".autorip_processing")
+        source = os.path.join(folder, safe_name)
+        if safe_name != name or not safe_name.lower().endswith(EXTS):
+            raise FileNotFoundError("Arquivo nao encontrado na pasta de erros.")
+        job = self._enqueue_hot_source(source, processing, width)
+        self.log(f"Pasta de erros: {safe_name} voltou para a fila")
+        return job
 
     @staticmethod
     def _scan_hot_files(folder):
@@ -1265,13 +1294,22 @@ class App:
                      f"({freed / 1024 ** 3:.2f} GB liberados)")
         return removed
 
-    def _remember_retry(self, job, archived, width_cm, error_folder):
-        """Guarda onde a arte com erro/cancelada foi parar, para ↻ Tentar de novo."""
+    def _note_retry_width(self, job, width_cm):
+        """Largura pedida, para o ↻ quando a arte chegar à pasta de erros (mesmo que depois)."""
+        with self.lock:
+            widths = self.__dict__.setdefault("_retry_widths", {})
+            widths[job["id"]] = width_cm
+            while len(widths) > MAX_JOB_HISTORY:
+                del widths[next(iter(widths))]
+
+    def _remember_retry(self, job, archived):
+        """Guarda onde a arte com erro/cancelada foi parar (pasta de erros ou de recuperação)."""
         if not archived or job is None:
             return
         with self.lock:
+            width_cm = self.__dict__.setdefault("_retry_widths", {}).pop(job["id"], None)
             retry = self.__dict__.setdefault("_retry_sources", {})
-            retry[job["id"]] = (archived, width_cm, error_folder)
+            retry[job["id"]] = (archived, width_cm, os.path.dirname(archived))
             while len(retry) > MAX_JOB_HISTORY:
                 del retry[next(iter(retry))]
             job["retryable"] = True
@@ -1283,14 +1321,14 @@ class App:
             job = next((item for item in self.jobs if item.get("id") == job_id), None)
         if entry is None or job is None or job.get("status") not in ("erro", "cancelado"):
             raise ValueError("Este trabalho não pode ser tentado de novo (a arte não está mais na pasta de erros).")
-        archived, width_cm, error_folder = entry
-        folder = os.path.normcase(os.path.realpath(error_folder))
+        archived, width_cm, archive_folder = entry
+        folder = os.path.normcase(os.path.realpath(archive_folder))
         if (os.path.islink(archived) or not os.path.isfile(archived)
                 or os.path.normcase(os.path.realpath(os.path.dirname(archived))) != folder):
             with self.lock:
                 self._retry_sources.pop(job_id, None)
                 job.pop("retryable", None)
-            raise FileNotFoundError("A arte não está mais na pasta de erros.")
+            raise FileNotFoundError("A arte não está mais na pasta onde foi arquivada.")
         with self._reserve_admission() as reservation:
             with self.lock:
                 if self._retry_sources.pop(job_id, None) is None:
@@ -1331,8 +1369,8 @@ class App:
     def _cancel_job(self, job, path, move, settings, message, width_cm=None):
         remove_archive_marker(path)
         if move and os.path.isfile(path) and not os.path.islink(path):
-            self._remember_retry(job, self._archive_input(path, settings.error_folder, job, "pasta de erros"),
-                                 width_cm, settings.error_folder)
+            self._note_retry_width(job, width_cm)
+            self._archive_input(path, settings.error_folder, job, "pasta de erros")
         with self.lock:
             job.update(status="cancelado", error=message, progress=job.get("progress", 0.0))
         self.log(f"CANCELADO {job['name']}: {message}")
@@ -1453,8 +1491,8 @@ class App:
                 self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started)
                 traceback.print_exc()
                 if archive_source:
-                    self._remember_retry(job, self._archive_input(path, settings.error_folder, job, "pasta de erros"),
-                                         width_cm, settings.error_folder)
+                    self._note_retry_width(job, width_cm)
+                    self._archive_input(path, settings.error_folder, job, "pasta de erros")
                 self._release_source(path)
                 self._finish_output_use()
                 continue
@@ -2389,6 +2427,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
         if u.path == "/api/prints/history":
             return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
+        if u.path == "/api/error-files":
+            return self._send(200, APP.list_error_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/hot-files":
             return self._send(200, APP.list_hot_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/thumb":
@@ -2572,6 +2612,18 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(action, str):
                     raise ValueError("Informe a acao da fila.")
                 return self._send(200, APP.control_queue(action))
+            if u.path == "/api/error-files/enqueue":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                data = self._json(max_bytes=8192)
+                name, width = data.get("name"), data.get("width", "")
+                if not isinstance(name, str) or not name:
+                    raise ValueError("Informe o nome do arquivo da pasta de erros.")
+                if not isinstance(width, (str, int, float)) or isinstance(width, bool):
+                    raise ValueError("A largura precisa ser numerica.")
+                try:
+                    return self._send(202, APP.enqueue_error_file(name, width))
+                except FileNotFoundError as exc:
+                    return self._send(404, {"error": str(exc)})
             if u.path == "/api/hot-files/enqueue":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=8192)

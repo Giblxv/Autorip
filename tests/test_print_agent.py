@@ -193,3 +193,33 @@ def test_driver_checks_uipi_before_focus(tmp_path, monkeypatch):
     monkeypatch.setattr(print_agent, "process_integrity_level", lambda pid=None: 0x3000 if pid == 321 else 0x2000)
     with pytest.raises(UIPICompatibilityError):
         driver._check_uipi()
+
+
+def test_metadados_acompanham_o_prt_impresso(tmp_path):
+    log = logging.getLogger("teste-agente")
+    out, printed = tmp_path / "saida", tmp_path / "impressos"
+    out.mkdir()
+    prt = out / "arte.PRT"
+    prt.write_bytes(b"prt")
+    (out / "arte.PRT.meta.json").write_text("{}")
+    moved = move_unique(prt, printed)
+    assert print_agent.move_sidecar(prt, moved, log) is True
+    assert (printed / "arte.PRT.meta.json").is_file() and not (out / "arte.PRT.meta.json").exists()
+    # nome repetido no destino: o sidecar segue o nome novo
+    prt.write_bytes(b"prt2")
+    (out / "arte.PRT.meta.json").write_text("{}")
+    second = move_unique(prt, printed)
+    assert second.name == "arte_1.PRT" and print_agent.move_sidecar(prt, second, log)
+    assert (printed / "arte_1.PRT.meta.json").is_file()
+    # sem sidecar: nada a fazer, sem erro
+    assert print_agent.move_sidecar(out / "nada.PRT", printed / "nada.PRT", log) is False
+
+
+def test_falha_no_sidecar_nao_derruba_impressao(tmp_path, monkeypatch, caplog):
+    out = tmp_path / "saida"
+    out.mkdir()
+    (out / "a.PRT.meta.json").write_text("{}")
+    monkeypatch.setattr(print_agent.shutil, "move", lambda *a: (_ for _ in ()).throw(PermissionError("preso")))
+    with caplog.at_level(logging.WARNING):
+        assert print_agent.move_sidecar(out / "a.PRT", tmp_path / "a.PRT", logging.getLogger("t")) is False
+    assert "não acompanharam" in caplog.text
