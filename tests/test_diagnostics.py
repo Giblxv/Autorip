@@ -1,0 +1,37 @@
+"""Pacote de diagnóstico para o suporte, sem segredos."""
+import json
+
+from autorip import server
+from tests.test_server import panel, request  # noqa: F401  (fixture)
+
+
+def test_diagnostico_sem_segredos(app):
+    app.s.trello_token = "SEGREDO-TRELLO"
+    app.s.anthropic_key = "sk-ant-SEGREDO"
+    app.s.jira_email = "pessoa@exemplo.com"
+    app.s.webhook_url = "https://hooks.exemplo.com/abc/SEGREDO-HOOK"
+    app.s.ai_accounts = [{"provider": "x", "key": "SEGREDO-IA"}]
+    app.log("linha de teste")
+    data = app.diagnostics()
+    text = json.dumps(data, ensure_ascii=False)
+    for secret in ("SEGREDO", "pessoa@exemplo.com", "sk-ant"):
+        assert secret not in text
+    assert data["settings"]["trello_token"] == "(definido)" and data["settings"]["notion_token"] == ""
+    assert data["settings"]["webhook_url"].startswith("https://hooks.exemplo.com/")
+    assert data["settings"]["ai_accounts"] == "1 conta(s)"
+    assert data["version"] == server.__version__ and data["python"]
+    assert "output_folder" in data["disk"] and any("linha de teste" in line for line in data["log"])
+    assert data["queue"]["limit"] == server.MAX_PENDING_JOBS
+
+
+def test_endpoint_diagnostico(panel, app):  # noqa: F811
+    app.tokens.add("dg")
+    assert request(panel, "/api/diagnostics")[0] == 401
+    status, body, headers = request(panel, "/api/diagnostics", headers={"X-Token": "dg"})
+    assert status == 200 and json.loads(body)["version"] == server.__version__
+    assert headers["Content-Disposition"].startswith('attachment; filename="autorip-diagnostico-')
+
+
+def test_pasta_inacessivel_nao_quebra(app, monkeypatch):
+    monkeypatch.setattr(server.shutil, "disk_usage", lambda folder: (_ for _ in ()).throw(OSError("rede")))
+    assert app.diagnostics()["disk"]["output_folder"] == {"error": "OSError"}

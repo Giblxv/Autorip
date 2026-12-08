@@ -118,6 +118,45 @@ def _plane_with_zero_halo(height, width, start, stop):
     return plane
 
 
+# Cinza de 16/32 bits (PNG/TIFF "Grayscale 16 bits"): o Pillow converte para RGBA saturando
+# tudo acima de 255 em branco, e a arte sumia. Reduz para 8 bits com arredondamento.
+_HIGH_BIT_GRAY = frozenset({"I;16", "I;16L", "I;16B", "I;16N", "I", "F"})
+_HIGH_BIT_ROWS = 1024
+
+
+def _high_bit_gray_to_8bit(image):
+    """Cinza de alta profundidade -> "L" (ou "LA" com chave de transparência), em faixas."""
+    width, height = image.size
+    out = np.empty((height, width), dtype=np.uint8)
+    key = image.info.get("transparency")
+    alpha = (np.empty((height, width), dtype=np.uint8)
+             if isinstance(key, (int, float)) and not isinstance(key, bool) else None)
+    unit_float = False
+    if image.mode == "F":
+        low, high = image.getextrema()
+        unit_float = high is not None and high <= 1.0 and (low is None or low >= 0.0)
+    for top in range(0, height, _HIGH_BIT_ROWS):
+        band = image.crop((0, top, width, min(height, top + _HIGH_BIT_ROWS)))
+        try:
+            values = np.asarray(band)
+        finally:
+            band.close()
+        rows = slice(top, top + values.shape[0])
+        if image.mode == "F":
+            scaled = np.nan_to_num(values.astype(np.float64), nan=0.0) * (255.0 if unit_float else 255.0 / 65535.0)
+            out[rows] = np.clip(np.rint(scaled), 0, 255).astype(np.uint8)
+        else:
+            wide = np.clip(values.astype(np.int64), 0, 65535)
+            out[rows] = ((wide * 255 + 32767) // 65535).astype(np.uint8)
+        if alpha is not None:
+            alpha[rows] = np.where(values == key, 0, 255).astype(np.uint8)
+    gray = Image.fromarray(out, "L")
+    if alpha is not None:
+        gray.putalpha(Image.fromarray(alpha, "L"))
+    gray.info.update({k: v for k, v in image.info.items() if k != "transparency"})
+    return gray
+
+
 _ARRAY_MODES = {"L": (), "CMYK": (4,), "RGBA": (4,), "RGBX": (4,)}
 
 
@@ -602,6 +641,11 @@ class Rip:
                         # uma imagem inteira durante a transformação de cor.
                         opened.close()
                     source.load()
+                    if source.mode in _HIGH_BIT_GRAY:
+                        wide = source
+                        source = _high_bit_gray_to_8bit(wide)
+                        if wide is not opened:
+                            wide.close()
                     if source_ready is not None:
                         # A origem já está orientada, antes do ICC. O observador
                         # pode lê-la durante a chamada, sem reter ou alterar o raster.

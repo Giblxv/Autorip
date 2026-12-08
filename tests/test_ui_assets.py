@@ -73,3 +73,12 @@ def test_configuracoes_exportam_sem_segredos_e_importam_validando(panel):  # noq
     skip = re.search(r"const CFG_EXPORT_SKIP=new Set\((\[[^\]]*\])\)", html).group(1)
     assert set(json.loads(skip)) == {"ai_accounts", *server.SECRET_FIELDS}
     assert "parsed.autorip_settings===1" in html
+
+
+def test_historico_tem_busca_e_resumo(panel):  # noqa: F811
+    html = request(panel, "/")[1].decode("utf-8")
+    css = server._ui_asset("/looney.css")[0].decode("utf-8")
+    assert 'id="printedFilter"' in html and 'oninput="filterPrinted()"' in html
+    assert 'id="daySummary"' in html and "/api/report/summary" in html
+    assert ".printed-row[hidden]{display:none}" in css               # flex não pode vencer o hidden
+    assert "<h3>Avisos e limpeza</h3>" in html

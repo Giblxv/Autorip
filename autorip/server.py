@@ -1,5 +1,6 @@
 """Painel local do AutoRIP: servidor HTTP (127.0.0.1) + fila de jobs + modo automatico + senha."""
 import ipaddress
+import platform
 import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -1643,6 +1644,49 @@ class App:
             return None
 
     # ---- fila de impressao (arquivos .PRT prontos, aguardando o PrintExp) ----
+    def diagnostics(self):
+        """Pacote para suporte: versão, sistema, configurações sem segredos, fila, disco e log."""
+        with self.settings_lock:
+            settings = asdict(self.s)
+        for key in SECRET_FIELDS:
+            settings[key] = "(definido)" if settings.get(key) else ""
+        settings["ai_accounts"] = f"{len(settings.get('ai_accounts') or [])} conta(s)"
+        if settings.get("jira_email"):
+            settings["jira_email"] = "(definido)"
+        if settings.get("webhook_url"):
+            hook = urlparse(settings["webhook_url"])
+            settings["webhook_url"] = f"{hook.scheme}://{hook.hostname or '?'}/… (oculto)"
+        disk = {}
+        for label in ("output_folder", "temp_folder", "printed_folder", "hot_folder"):
+            folder = settings.get(label)
+            if not folder:
+                continue
+            try:
+                usage = shutil.disk_usage(folder)
+                disk[label] = dict(free_gb=round(usage.free / 1024 ** 3, 2), total_gb=round(usage.total / 1024 ** 3, 2))
+            except (OSError, ValueError) as exc:
+                disk[label] = dict(error=type(exc).__name__)
+        with self.lock:
+            jobs = [{key: job.get(key) for key in ("name", "status", "progress", "error", "held", "repeated_of")
+                     if job.get(key) not in (None, "")} for job in self.jobs[-MAX_JOB_HISTORY:]]
+            queue_used = self._queue_used()
+            log = list(self.log_lines)
+        try:
+            waiting = len(self.list_prints())
+        except Exception as exc:
+            waiting = f"erro: {type(exc).__name__}"
+        versions = {}
+        for module in ("numpy", "PIL"):
+            try:
+                versions[module] = getattr(__import__(module), "__version__", "?")
+            except Exception:
+                versions[module] = "?"
+        return dict(generated=time.strftime("%Y-%m-%d %H:%M:%S %z"), version=__version__,
+                    system=platform.platform(), python=sys.version.split()[0],
+                    frozen=bool(getattr(sys, "frozen", False)), libraries=versions,
+                    queue=dict(used=queue_used, limit=MAX_PENDING_JOBS, jobs=jobs),
+                    prints_waiting=waiting, disk=disk, settings=settings, log=log)
+
     def list_prints(self):
         with self.settings_lock:
             settings = self.s
@@ -2261,6 +2305,11 @@ class H(BaseHTTPRequestHandler):
                                   headers={"Content-Disposition": f'attachment; filename="autorip-{day}.csv"'})
             except (ValueError, OSError) as exc:
                 return self._send(400, {"error": str(exc)})
+        if u.path == "/api/diagnostics":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            body = json.dumps(APP.diagnostics(), ensure_ascii=False, indent=2, default=str).encode("utf-8")
+            return self._send(200, body, "application/json; charset=utf-8", headers={
+                "Content-Disposition": f'attachment; filename="autorip-diagnostico-{time.strftime("%Y-%m-%d-%H%M")}.json"'})
         if u.path == "/api/report/summary":
             if not self._auth(): return self._send(401, {"error": "login"})
             day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]

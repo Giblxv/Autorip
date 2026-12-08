@@ -125,6 +125,10 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
     out_name = os.path.basename(job.get("out", ""))
     title = f"RIP pronto: {filename}"
     desc = f"{info.get('width_cm', 0):.2f} x {info.get('height_cm', 0):.2f} cm\nArquivo: {out_name}"
+    repeated = job.get("repeated_of")
+    repeated = safe_filename(repeated) if isinstance(repeated, str) and repeated else None
+    if repeated:
+        desc += f"\nAtenção: mesma arte e largura de {repeated} nas últimas 24 h; confira antes de imprimir."
 
     def send(name, fn):
         if name in already or name not in required or _is_offline(s, offline_check):
@@ -141,6 +145,8 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
         payload = dict(event="rip_done", name=filename, out=out_name,
                        width_cm=info.get("width_cm"), height_cm=info.get("height_cm"),
                        n_dots=info.get("n_dots"), n_rows=info.get("n_rows"))
+        if repeated:
+            payload["repeated_of"] = repeated
         send("webhook", lambda: _req(s.webhook_url, payload))
 
     if "Trello" in required:
@@ -379,7 +385,7 @@ def outbox_add(home, job, info, *, services=None):
         if job_id and any(item.get("job_id") == job_id for item in items):
             return False
         item = {"id": secrets.token_hex(12), "job_id": job_id,
-                "job": {k: job.get(k) for k in ("name", "out")},
+                "job": {k: job.get(k) for k in ("name", "out", "repeated_of") if k != "repeated_of" or job.get(k)},
                 "info": info, "sent": []}
         if services is not None:
             item["required"] = sorted(set(services))

@@ -353,3 +353,24 @@ def test_outbox_registra_destinos_ainda_em_modo_offline(tmp_path, monkeypatch):
     item = integrations.outbox_load(str(tmp_path))[0]
     assert item["required"] == ["Trello", "webhook"]
     assert item["sent"] == ["webhook"]
+
+
+def test_aviso_de_arte_repetida_vai_para_webhook_e_descricao(monkeypatch, tmp_path):
+    sent = []
+    monkeypatch.setattr(integrations, "_req", lambda url, payload=None, *a, **k: sent.append((url, payload)))
+    settings = Settings(offline_mode=False, webhook_url="https://example.invalid/hook",
+                        notion_token="N", notion_db="db", notion_base="https://example.invalid/notion")
+    job = {"name": "b.png", "out": "/x/b.PRT", "repeated_of": "a.png"}
+    results = integrations.notify_done(settings, job, {"width_cm": 10, "height_cm": 5}, log=lambda m: None)
+    assert results["webhook"] and results["Notion"]
+    hook = next(p for u, p in sent if u.endswith("/hook"))
+    assert hook["repeated_of"] == "a.png" and hook["event"] == "rip_done"
+    notion = next(p for u, p in sent if u.endswith("/pages"))
+    assert "mesma arte e largura de a.png" in json.dumps(notion, ensure_ascii=False)
+    plain = []
+    monkeypatch.setattr(integrations, "_req", lambda url, payload=None, *a, **k: plain.append(payload))
+    integrations.notify_done(Settings(offline_mode=False, webhook_url="https://example.invalid/hook"),
+                             {"name": "c.png", "out": "c.PRT"}, {}, log=lambda m: None)
+    assert "repeated_of" not in plain[0]
+    integrations.outbox_add(str(tmp_path), dict(job, id="j1"), {})
+    assert integrations.outbox_load(str(tmp_path))[0]["job"]["repeated_of"] == "a.png"

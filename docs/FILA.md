@@ -68,6 +68,8 @@ trabalho mostra **⚠ arte repetida** e o log registra de qual arquivo ela é c�
 pode ser uma reposição intencional. Serve para conferir antes de imprimir em dobro. A janela de 24 horas
 sobrevive a um reinício do AutoRIP (fica em `artes_recentes.json`). Reenviar o mesmo arquivo pela hot folder
 conta como repetição; só a recuperação automática de um trabalho interrompido não conta.
+O aviso também segue para as integrações: o webhook `rip_done` ganha o campo `repeated_of`, e os cartões
+de Trello, Notion e Jira trazem uma linha de atenção.
 
 ## Pouco espaço em disco
 
@@ -86,3 +88,9 @@ O log informa quantos foram apagados e quanto espaço voltou.
 
 Ao abrir **Histórico de impressos**, a linha do relatório mostra o resumo de hoje (dia do computador do
 AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões e os m² de filme impressos.
+
+## Diagnóstico para o suporte
+
+Em Configurações, **🩺 Diagnóstico** baixa um arquivo `autorip-diagnostico-….json` com a versão, o sistema,
+as configurações (tokens, chaves, contas de IA, e-mail do Jira e o caminho do webhook ficam ocultos), a fila,
+o espaço em disco das pastas e o log recente. Envie esse arquivo junto com a descrição do problema.
