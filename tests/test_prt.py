@@ -88,6 +88,27 @@ def test_read_rows_rejeita_intervalo_fora_do_arquivo(tmp_path):
         read_rows(path, 0, 3)
 
 
+def test_read_rows_mapeia_somente_o_intervalo_solicitado(tmp_path, monkeypatch):
+    path = tmp_path / "fatia.PRT"
+    writer = PrtWriter(path, 300, 300, 4, 8)
+    writer.write_block([np.full((4, 8), 2, dtype=np.uint8)] * 12)
+    writer.close()
+    chamadas = []
+    original_memmap = np.memmap
+
+    def spy_memmap(*args, **kwargs):
+        chamadas.append((kwargs["offset"], kwargs["shape"]))
+        return original_memmap(*args, **kwargs)
+
+    monkeypatch.setattr(np, "memmap", spy_memmap)
+    rows = read_rows(path, 2, 3)
+
+    header = read_header(path)
+    assert chamadas == [(HEADER_SIZE + 2 * header["n_channels"] * header["plane_bytes"],
+                         (1, header["n_channels"], header["plane_bytes"]))]
+    assert np.all(rows[0] == 2)
+
+
 @pytest.mark.parametrize("offset,value", [(1, 0b00000001), (2, 1)])
 def test_read_rows_rejeita_bits_nao_zero_no_padding(tmp_path, offset, value):
     path = tmp_path / "padding-invalido.PRT"

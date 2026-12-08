@@ -256,9 +256,14 @@ def read_rows(path, y0, y1):
         raise ValueError("intervalo de linhas fora dos limites do PRT.")
     if y0 == y1:
         return [np.empty((0, h["n_dots"]), dtype=np.uint8) for _ in range(h["n_channels"])]
-    mapped = np.memmap(path, dtype=np.uint8, mode="r", offset=HEADER_SIZE,
-                       shape=(h["n_rows"], h["n_channels"], h["plane_bytes"]))
-    block = np.array(mapped[y0:y1])
+    # Map only the requested rows. A complete PRT can be much larger than one
+    # slice, and mapping it all makes a small read depend on the whole file's
+    # address-space size (especially painful on 32-bit Windows).
+    row_bytes = h["n_channels"] * h["plane_bytes"]
+    mapped = np.memmap(path, dtype=np.uint8, mode="r",
+                       offset=HEADER_SIZE + y0 * row_bytes,
+                       shape=(y1 - y0, h["n_channels"], h["plane_bytes"]))
+    block = np.array(mapped)
     del mapped
     _validate_plane_padding(block, h["n_dots"])
     return [unpack2(block[:, channel, :], h["n_dots"]) for channel in range(h["n_channels"])]
