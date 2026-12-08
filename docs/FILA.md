@@ -111,3 +111,10 @@ corrigir o arquivo na pasta de erros (mesmo nome) antes de tentar. Se a arte sai
 Mesmo depois de reiniciar o AutoRIP, abra **Pasta de erros · voltar para a fila** no cartão da hot folder: ele lista
 as artes da pasta de erros e **↻ Voltar para a fila** devolve cada uma, com a largura do campo de envio (vazio =
 largura da arte).
+
+## Refazer em outro tamanho
+
+**Concluídos · refazer em outro tamanho**, no cartão da hot folder, lista as últimas 60 artes da pasta de
+concluídos (mais novas primeiro). **↻ Refazer** copia a arte para a fila com a largura do campo de envio (vazio =
+largura da arte): o original continua arquivado, então dá para refazer quantas vezes quiser. Ao terminar, a cópia
+também vai para concluídos, com nome livre (nada é sobrescrito).

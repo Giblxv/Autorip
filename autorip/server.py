@@ -37,6 +37,7 @@ MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
 DUPLICATE_WINDOW_SECONDS = 24 * 3600
 MAX_RECENT_ART = 500
+MAX_DONE_LISTING = 60
 RECENT_ART_FILE = "artes_recentes.json"
 MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 LOW_DISK_BYTES = 3 * 1024 ** 3
@@ -803,6 +804,51 @@ class App:
             raise FileNotFoundError("Arquivo nao encontrado na pasta de erros.")
         job = self._enqueue_hot_source(source, processing, width)
         self.log(f"Pasta de erros: {safe_name} voltou para a fila")
+        return job
+
+    def list_done_files(self, limit=MAX_DONE_LISTING):
+        """Artes já processadas (pasta de concluídos), mais recentes primeiro, para refazer em outro tamanho."""
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.done_folder)
+        with self._hot_listing_lock:
+            files = self._scan_hot_files(folder)
+        files.sort(key=lambda item: item["mtime"], reverse=True)
+        return files[:limit]
+
+    def redo_done_file(self, name, width_value=""):
+        """Copia uma arte dos concluídos para a fila (o arquivo arquivado fica onde está)."""
+        width = _parse_width_cm(width_value)
+        safe_name = safe_filename(name)
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.done_folder)
+        source = os.path.join(folder, safe_name)
+        if (safe_name != name or not safe_name.lower().endswith(EXTS) or os.path.islink(source)
+                or not os.path.isfile(source)):
+            raise FileNotFoundError("Arquivo nao encontrado na pasta de concluidos.")
+        with self._reserve_admission() as reservation:
+            os.makedirs(self.processing_folder, exist_ok=True)
+            # Cópia oculta (.part, ignorada pela varredura) e publicação sem sobrescrever.
+            fd, staging = tempfile.mkstemp(prefix=".redo.", suffix=".part", dir=self.processing_folder)
+            try:
+                with os.fdopen(fd, "wb") as target, open(source, "rb") as origin:
+                    shutil.copyfileobj(origin, target, 1024 * 1024)
+                    target.flush()
+                    os.fsync(target.fileno())
+                final = publish_unique_file(staging, os.path.join(self.processing_folder, safe_name))
+            finally:
+                try:
+                    os.remove(staging)
+                except OSError:
+                    pass
+            try:
+                job = self.enqueue(final, width, move_to_done=True, _reservation=reservation)
+            except BaseException:
+                try:
+                    os.remove(final)
+                except OSError:
+                    pass
+                raise
+        self.log(f"Refazer: {safe_name} voltou para a fila" + (f" com {width:g} cm" if width else ""))
         return job
 
     @staticmethod
@@ -2427,6 +2473,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
         if u.path == "/api/prints/history":
             return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
+        if u.path == "/api/done-files":
+            return self._send(200, APP.list_done_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/error-files":
             return self._send(200, APP.list_error_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/hot-files":
@@ -2612,6 +2660,18 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(action, str):
                     raise ValueError("Informe a acao da fila.")
                 return self._send(200, APP.control_queue(action))
+            if u.path == "/api/done-files/redo":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                data = self._json(max_bytes=8192)
+                name, width = data.get("name"), data.get("width", "")
+                if not isinstance(name, str) or not name:
+                    raise ValueError("Informe o nome do arquivo concluido.")
+                if not isinstance(width, (str, int, float)) or isinstance(width, bool):
+                    raise ValueError("A largura precisa ser numerica.")
+                try:
+                    return self._send(202, APP.redo_done_file(name, width))
+                except FileNotFoundError as exc:
+                    return self._send(404, {"error": str(exc)})
             if u.path == "/api/error-files/enqueue":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=8192)
