@@ -86,3 +86,9 @@ O log informa quantos foram apagados e quanto espaço voltou.
 
 Ao abrir **Histórico de impressos**, a linha do relatório mostra o resumo de hoje (dia do computador do
 AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões e os m² de filme impressos.
+
+## Diagnóstico para o suporte
+
+Em Configurações, **🩺 Diagnóstico** baixa um arquivo `autorip-diagnostico-….json` com a versão, o sistema,
+as configurações (tokens, chaves, contas de IA, e-mail do Jira e o caminho do webhook ficam ocultos), a fila,
+o espaço em disco das pastas e o log recente. Envie esse arquivo junto com a descrição do problema.
