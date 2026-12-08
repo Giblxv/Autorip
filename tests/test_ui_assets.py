@@ -60,3 +60,11 @@ def test_ativo_e_lido_do_disco_uma_unica_vez(monkeypatch):
     second = server._ui_asset("/looney.css")
     assert first == second and first[1].startswith("text/css")
     assert len([p for p in opened if str(p).endswith("looney.css")]) == 1
+
+
+def test_configuracoes_exportam_sem_segredos_e_importam_validando(panel):  # noqa: F811
+    status, body, _ = request(panel, "/")
+    html = body.decode("utf-8")
+    assert 'onclick="exportCfg()"' in html and 'id="cfgImport"' in html
+    assert 'k.startsWith("_")||CFG_EXPORT_SKIP.has(k)||v===""' in html     # segredos chegam vazios
+    assert "parsed.autorip_settings===1" in html
