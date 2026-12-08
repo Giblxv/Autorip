@@ -13,7 +13,7 @@ import urllib.request
 from .imaging import Image
 from .paths import publish_unique_file, safe_filename
 
-IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg")
+IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 MAX_API_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024
 _OUTBOX_LOCK = threading.RLock()

@@ -4,7 +4,7 @@ O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte 
 
 ## Fluxo de processamento
 
-`PNG / TIFF / JPEG → orientação EXIF → conversão ICC (se configurada) → meio-tom de 2 bits → CMYK + base branca → arquivo PRT`
+`PNG / TIFF / JPEG / WebP → orientação EXIF → conversão ICC (se configurada) → meio-tom de 2 bits → CMYK + base branca → arquivo PRT`
 
 O formato de saída configurado por padrão usa 12 canais, 720 × 2400 dpi, canais de cor K/C/M/Y e branco no plano 4. Esses parâmetros e o perfil precisam corresponder à impressora, tinta, filme e PrintExp utilizados. A conversão sem perfil ICC é genérica; para consistência de cor, configure um perfil apropriado. Um perfil inexistente ou inválido é informado e interrompe o RIP — não há fallback silencioso.
 
@@ -70,7 +70,7 @@ A configuração da conta e as credenciais das integrações ficam no diretório
 
 - O modo offline vem **ligado por padrão**. O RIP local, a geração de `.PRT` e a fila de impressão funcionam sem rede.
 - O servidor local aplica senha de 8 a 128 caracteres, limite de tentativas, token de sessão em memória, validação de origem/CSRF e limites de upload/fila.
-- Artes para RIP, enviadas pelo painel ou pela hot folder, aceitam PNG, TIFF e JPEG sem teto artificial de pixels ou de bytes no upload. O processamento depende da RAM e do disco disponíveis; continuam a validação do formato, a reserva de 128 MiB de disco e os limites representáveis do PRT.
+- Artes para RIP, enviadas pelo painel ou pela hot folder, aceitam PNG, TIFF, JPEG e WebP sem teto artificial de pixels ou de bytes no upload. O processamento depende da RAM e do disco disponíveis; continuam a validação do formato, a reserva de 128 MiB de disco e os limites representáveis do PRT.
 - Integrações externas só funcionam se configuradas e com o modo offline desligado. Tokens não são incluídos em URLs Trello; redirects de APIs com credenciais são bloqueados. Downloads Trello são limitados, validados como imagem e restritos a hosts permitidos.
 - Notificações são enfileiradas localmente antes do envio e retentadas por serviço. O AutoRIP conserva avisos pendentes caso um canal falhe ou seja desativado.
 - O agente de IA é opcional e só é chamado quando solicitado. Ele recebe parâmetros técnicos permitidos, não chaves, caminhos locais, nomes de arquivo ou conteúdo do registro; pode pesquisar a web e apenas sugere mudanças, sem alterar a configuração.

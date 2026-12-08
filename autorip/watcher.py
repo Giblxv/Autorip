@@ -12,7 +12,7 @@ from .paths import (ProcessLock, archive_marker_path, move_unique, next_availabl
                     source_signature_matches)
 from .prt import read_header
 
-EXTS = (".png", ".tif", ".tiff", ".jpg", ".jpeg")
+EXTS = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 
 
 def _signature(path):
