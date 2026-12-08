@@ -55,3 +55,7 @@ outro arquivo (se o nome já existe, ganha um sufixo).
 reimpressão e envio ao PrintExp do dia, com medidas e duração. O AutoRIP
 guarda um arquivo por mês na pasta `relatorios` dos dados do programa; ele
 abre direto no Excel em português.
+
+O relatório registra o que passa pelo painel. Quando o **agente PrintExp**
+move um PRT impresso sozinho, essa impressão fica no histórico do agente, não
+no CSV do AutoRIP.
