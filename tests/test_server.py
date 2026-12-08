@@ -123,6 +123,9 @@ def request(base, path, method="GET", data=None, headers=None):
 
 @pytest.mark.parametrize("error", [BrokenPipeError, ConnectionResetError, ConnectionAbortedError])
 def test_post_desconexao_do_cliente_nao_vaza_excecao(error):
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
     handler = object.__new__(server_module.H)
     handler.headers = {"Content-Length": "0"}
     handler.rfile = io.BytesIO()
@@ -130,10 +133,16 @@ def test_post_desconexao_do_cliente_nao_vaza_excecao(error):
     handler._do_post = lambda: (_ for _ in ()).throw(error())
     original = handler.rfile
 
-    handler.do_POST()
+    try:
+        handler.do_POST()
+    finally:
+        server_module.SERVER_METRICS = original_metrics
 
     assert handler.close_connection is True
     assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["client_disconnects"] == 1
+    assert snapshot["started"] == snapshot["completed"] == 1
 
 
 def test_painel_rejeita_host_remoto_e_porta_incorreta(panel):

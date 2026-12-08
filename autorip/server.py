@@ -1875,7 +1875,8 @@ class App:
                     system=platform.platform(), python=sys.version.split()[0],
                     frozen=bool(getattr(sys, "frozen", False)), libraries=versions,
                     queue=dict(used=queue_used, limit=MAX_PENDING_JOBS, jobs=jobs),
-                    prints_waiting=waiting, disk=disk, settings=settings, log=log)
+                    prints_waiting=waiting, disk=disk, settings=settings, log=log,
+                    server=SERVER_METRICS.snapshot())
 
     def list_prints(self):
         with self.settings_lock:
@@ -2186,6 +2187,56 @@ LAST_CLIENT_SEEN = 0.0
 DIRECT_CLOSING = False
 
 
+class ServerMetrics:
+    """Contadores locais do servidor, sem payloads, caminhos ou cardinalidade alta."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._started = 0
+        self._completed = 0
+        self._in_flight = 0
+        self._client_disconnects = 0
+        self._internal_errors = 0
+        self._responses = {}
+
+    def begin(self):
+        with self._lock:
+            self._started += 1
+            self._in_flight += 1
+
+    def end(self):
+        with self._lock:
+            self._completed += 1
+            self._in_flight = max(0, self._in_flight - 1)
+
+    def response(self, code):
+        with self._lock:
+            key = str(int(code))
+            self._responses[key] = self._responses.get(key, 0) + 1
+
+    def client_disconnect(self):
+        with self._lock:
+            self._client_disconnects += 1
+
+    def internal_error(self):
+        with self._lock:
+            self._internal_errors += 1
+
+    def snapshot(self):
+        with self._lock:
+            return {
+                "started": self._started,
+                "completed": self._completed,
+                "in_flight": self._in_flight,
+                "client_disconnects": self._client_disconnects,
+                "internal_errors": self._internal_errors,
+                "responses": dict(sorted(self._responses.items())),
+            }
+
+
+SERVER_METRICS = ServerMetrics()
+
+
 def _bind_host():
     """Host de escuta; mantém loopback por padrão e só abre LAN por opt-in."""
     value = os.environ.get("AUTORIP_BIND_HOST", "127.0.0.1").strip()
@@ -2262,6 +2313,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
+        SERVER_METRICS.response(code)
         if code != 304:
             self.wfile.write(body)
 
@@ -2401,19 +2453,24 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         """Erro inesperado vira resposta JSON, nunca conexão derrubada sem resposta."""
+        SERVER_METRICS.begin()
         try:
             return self._do_get()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            SERVER_METRICS.client_disconnect()
             self.close_connection = True
         except FileNotFoundError:
             return self._send(404, {"error": "nao encontrado"})
         except (ValueError, OverflowError) as exc:
             return self._send(400, {"error": str(exc)[:300]})
         except Exception as exc:
+            SERVER_METRICS.internal_error()
             if APP is not None:
                 APP.log(f"Painel: falha em GET {urlparse(self.path).path} ({type(exc).__name__})")
             traceback.print_exc()
             return self._send(500, {"error": "Falha interna; veja o log do AutoRIP."})
+        finally:
+            SERVER_METRICS.end()
 
     def _do_get(self):
         if not self._host_allowed():
@@ -2569,6 +2626,7 @@ class H(BaseHTTPRequestHandler):
         self._send(404, {"error": "nao encontrado"})
 
     def do_POST(self):
+        SERVER_METRICS.begin()
         raw_length = self.headers.get("Content-Length", "0")
         raw = self.rfile
         self.rfile = _RequestBody(raw, int(raw_length) if raw_length.isdigit() else 0)
@@ -2578,9 +2636,11 @@ class H(BaseHTTPRequestHandler):
             # O cliente pode fechar a conexão enquanto uma resposta de upload
             # ou comando ainda está sendo publicada. Isso é esperado em
             # navegadores que cancelam a navegação; não deve gerar traceback.
+            SERVER_METRICS.client_disconnect()
             self.close_connection = True
         finally:
             self.rfile = raw
+            SERVER_METRICS.end()
 
     def _do_post(self):
         if not self._host_allowed():
@@ -2829,6 +2889,7 @@ class H(BaseHTTPRequestHandler):
         except ValueError as e:
             return self._send(400, {"error": str(e)})
         except Exception as e:
+            SERVER_METRICS.internal_error()
             traceback.print_exc(); return self._send(500, {"error": str(e)})
         self._send(404, {"error": "nao encontrado"})
 

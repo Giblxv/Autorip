@@ -32,6 +32,29 @@ def test_endpoint_diagnostico(panel, app):  # noqa: F811
     assert headers["Content-Disposition"].startswith('attachment; filename="autorip-diagnostico-')
 
 
+def test_diagnostico_expoe_metricas_de_servidor_sem_segredos(app, monkeypatch):
+    metrics = server.ServerMetrics()
+    monkeypatch.setattr(server, "SERVER_METRICS", metrics)
+    metrics.begin()
+    metrics.response(200)
+    metrics.end()
+    metrics.begin()
+    metrics.client_disconnect()
+    metrics.end()
+    metrics.internal_error()
+
+    data = app.diagnostics()["server"]
+
+    assert data == {
+        "started": 2,
+        "completed": 2,
+        "in_flight": 0,
+        "client_disconnects": 1,
+        "internal_errors": 1,
+        "responses": {"200": 1},
+    }
+
+
 def test_pasta_inacessivel_nao_quebra(app, monkeypatch):
     monkeypatch.setattr(server.shutil, "disk_usage", lambda folder: (_ for _ in ()).throw(OSError("rede")))
     assert app.diagnostics()["disk"]["output_folder"] == {"error": "OSError"}
