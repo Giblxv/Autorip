@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from .imaging import Image
-from .paths import publish_unique_file, safe_filename
+from .paths import publish_unique_file, safe_filename, sync_directory
 
 IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 MAX_API_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -315,6 +315,7 @@ def _atomic_json(path, value):
             target.flush()
             os.fsync(target.fileno())
         os.replace(temporary, path)
+        sync_directory(directory)
     except BaseException:
         try: os.close(fd)
         except OSError: pass

@@ -4,6 +4,7 @@ import stat
 
 import pytest
 
+from autorip import config
 from autorip.config import Settings
 
 
@@ -61,6 +62,17 @@ def test_save_e_atomico_e_privado_em_posix(tmp_path):
     if os.name != "nt":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_save_sincroniza_diretorio_depois_de_publicar(tmp_path, monkeypatch):
+    calls = []
+
+    def sync_after_replace(directory):
+        calls.append((directory, (tmp_path / "autorip.json").exists()))
+
+    monkeypatch.setattr(config, "sync_directory", sync_after_replace)
+    Settings().save(tmp_path / "autorip.json")
+    assert calls == [(str(tmp_path), True)]
 
 
 def test_canonicalize_folders_resolve_symlink_antes_de_parent(tmp_path):

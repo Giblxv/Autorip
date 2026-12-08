@@ -14,6 +14,34 @@ def test_safe_filename_remove_traversal_e_caracteres_de_controle():
     assert len(safe_filename("a." + "x" * 10000)) <= 180
 
 
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "O_DIRECTORY"),
+                    reason="fsync de diretório não está disponível")
+def test_sync_directory_sincroniza_entrada_persistida(tmp_path):
+    assert paths.sync_directory(tmp_path) is True
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "O_DIRECTORY"),
+                    reason="fsync de diretório não está disponível")
+def test_sync_directory_tolera_filesystem_sem_suporte(tmp_path, monkeypatch):
+    def unsupported(_descriptor):
+        raise OSError(errno.EINVAL, "fsync de diretório indisponível")
+
+    monkeypatch.setattr(paths.os, "fsync", unsupported)
+    assert paths.sync_directory(tmp_path) is False
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "O_DIRECTORY"),
+                    reason="fsync de diretório não está disponível")
+def test_sync_directory_propaga_falha_de_io(tmp_path, monkeypatch):
+    def failed(_descriptor):
+        raise OSError(errno.EIO, "falha de armazenamento")
+
+    monkeypatch.setattr(paths.os, "fsync", failed)
+    with pytest.raises(OSError) as error:
+        paths.sync_directory(tmp_path)
+    assert error.value.errno == errno.EIO
+
+
 def test_reserva_e_move_geram_destinos_unicos(tmp_path):
     first = reserve_unique_path(tmp_path, "mesma.PRT")
     second = reserve_unique_path(tmp_path, "mesma.PRT")

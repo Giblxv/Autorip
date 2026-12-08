@@ -142,6 +142,17 @@ def test_outbox_add_e_idempotente_por_job_id(tmp_path):
     assert integrations.outbox_load(str(tmp_path))[0]["job_id"] == "rip-123"
 
 
+def test_outbox_sincroniza_diretorio_depois_de_publicar(tmp_path, monkeypatch):
+    calls = []
+
+    def sync_after_replace(directory):
+        calls.append((directory, os.path.exists(os.path.join(directory, "outbox.json"))))
+
+    monkeypatch.setattr(integrations, "sync_directory", sync_after_replace)
+    integrations.outbox_add(str(tmp_path), {"id": "persisted"}, {})
+    assert calls == [(str(tmp_path), True)]
+
+
 def test_trello_nao_duplica_anexo_apos_reinicio(tmp_path, sample_png, monkeypatch):
     import shutil
 
