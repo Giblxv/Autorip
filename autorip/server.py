@@ -59,6 +59,19 @@ SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "an
 MAX_SESSIONS = 256
 SESSION_IDLE_SECONDS = 30 * 24 * 3600
 MAX_LOGIN_TRACKED_IPS = 1024
+MAX_NOTE_LENGTH = 120
+
+
+def _clean_note(value):
+    """Uma linha de texto: sem caracteres de controle, espaços colapsados, no máximo MAX_NOTE_LENGTH."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("A observação precisa ser texto.")
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
+    if len(text) > MAX_NOTE_LENGTH:
+        raise ValueError(f"A observação pode ter no máximo {MAX_NOTE_LENGTH} caracteres.")
+    return text
 
 
 class SessionTokens:
@@ -662,6 +675,11 @@ class App:
                                "out": output or os.path.join(marker.get("output_dir", ""), marker.get("output", ""))}
                         if isinstance(marker.get("repeated_of"), str) and marker["repeated_of"]:
                             job["repeated_of"] = safe_filename(marker["repeated_of"])
+                        if isinstance(marker.get("note"), str) and marker["note"]:
+                            try:
+                                job["note"] = _clean_note(marker["note"])
+                            except ValueError:
+                                pass
                         integrations.outbox_add(self.home, job, info, services=services)
                     except Exception as outbox_error:
                         self.log(f"Recuperacao aguardando registro na outbox ({type(outbox_error).__name__}).")
@@ -1226,6 +1244,21 @@ class App:
                 and self.job_controls[item[0]["id"]]["queued"]
                 and item[0].get("status") == "fila"]
 
+    def set_job_note(self, job_id, note):
+        """Observação livre (cliente, pedido) em qualquer trabalho do painel; vazio apaga."""
+        clean = _clean_note(note)
+        with self.lock:
+            job = next((item for item in self.jobs if item.get("id") == job_id), None)
+            if job is None:
+                raise KeyError("Trabalho não encontrado.")
+            if clean:
+                job["note"] = clean
+            else:
+                job.pop("note", None)
+            view = dict(job)
+        self.log(f"Observação em {job['name']}: {clean}" if clean else f"Observação removida de {job['name']}")
+        return view
+
     def move_job(self, job_id, where):
         """Muda a posição de um trabalho que espera na fila (topo, subir, descer).
 
@@ -1464,7 +1497,7 @@ class App:
         with self.lock:
             job.update(status="cancelado", error=message, progress=job.get("progress", 0.0))
         self.log(f"CANCELADO {job['name']}: {message}")
-        self._report("Cancelado", job["name"])
+        self._report("Cancelado", job["name"], note=job.get("note", ""))
         self._release_source(path)
         self._finish_output_use()
 
@@ -1508,6 +1541,8 @@ class App:
                       "outbox_handled": False, "source_signature": list(source_signature or ())}
             if job.get("repeated_of"):
                 marker["repeated_of"] = job["repeated_of"]      # a recuperação mantém o aviso nas integrações
+            if job.get("note"):
+                marker["note"] = job["note"]
             rip_started = None                                # erro antes do RIP: sem duração no relatório
             source_preview = _SourcePreview()
             try:
@@ -1578,7 +1613,8 @@ class App:
                 with self.lock:
                     job.update(status="erro", error=str(e)[:500])
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
-                self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started)
+                self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started,
+                             note=job.get("note", ""))
                 traceback.print_exc()
                 if archive_source:
                     self._note_retry_width(job, width_cm)
@@ -1603,7 +1639,7 @@ class App:
             with self.lock:
                 self.__dict__.setdefault("_rip_seconds", deque(maxlen=RIP_TIME_SAMPLES)).append(rip_seconds)
             self._report("RIP", job["name"], os.path.basename(out), info.get("width_cm"), info.get("height_cm"),
-                         rip_seconds)
+                         rip_seconds, note=job.get("note", ""))
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
                      f"{' (girada 90° para usar a largura da folha)' if info.get('rotated') else ''}"
                      f"{source_dpi_note(info)}")
@@ -1922,10 +1958,10 @@ class App:
             self._printed_by_panel.add(os.path.basename(moved))
         self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm)
 
-    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None):
+    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None, note=""):
         """Registra no relatório mensal; um disco cheio não pode parar a produção."""
         try:
-            report.record(self.home, event, name, prt, width_cm, height_cm, seconds)
+            report.record(self.home, event, name, prt, width_cm, height_cm, seconds, note=note or "")
         except Exception as exc:
             self.log(f"Aviso: relatório não atualizado ({type(exc).__name__}).")
 
@@ -2693,6 +2729,16 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, APP.retry_job(job_id))
                 except FileNotFoundError as exc:
                     return self._send(404, {"error": str(exc)})
+            if u.path == "/api/jobs/note":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                data = self._json(max_bytes=4096)
+                job_id = data.get("id")
+                if not isinstance(job_id, str) or not job_id:
+                    raise ValueError("Informe o trabalho.")
+                try:
+                    return self._send(200, APP.set_job_note(job_id, data.get("note", "")))
+                except KeyError:
+                    return self._send(404, {"error": "Trabalho não encontrado."})
             if u.path == "/api/jobs/move":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=2048)

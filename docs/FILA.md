@@ -127,3 +127,13 @@ No fim das **⚙ Configurações**, **🚪 Sair** encerra a sessão neste aparel
 encerra a sessão em todos os celulares e computadores de uma vez (use se perdeu um celular); cada um pede a senha
 de novo. Quando há mais de um aparelho conectado, a mesma linha mostra quantos são. Trocar a senha também derruba
 todas as sessões.
+
+## Observação do trabalho
+
+Cada trabalho tem **📝 Observação**: uma linha livre (cliente, número do pedido…), com até 120 caracteres. Ela aparece
+no cartão, na coluna **Observação** do relatório CSV (RIP, Erro e Cancelado) e nas integrações (`note` no webhook,
+"Obs.:" na descrição dos cartões). Deixe vazio para apagar. Para chegar às integrações mesmo se o AutoRIP reiniciar
+no meio do RIP, escreva a observação antes do trabalho começar.
+
+Planilhas de meses anteriores continuam com 7 colunas; a coluna nova aparece a partir da primeira linha gravada
+nesta versão.

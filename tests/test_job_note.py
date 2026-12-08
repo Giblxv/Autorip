@@ -1,0 +1,74 @@
+"""Observação por trabalho (cliente, pedido): painel, relatório e integrações."""
+import json
+
+import pytest
+
+from autorip import integrations, report, server
+from tests.test_job_queue import drain, idle_app  # noqa: F401  (fixture)
+from tests.test_server import panel, request  # noqa: F401  (fixture)
+
+
+@pytest.mark.parametrize("raw,clean", [("  Pedido  123 ", "Pedido 123"), ("a\nb\tc", "a b c"), ("", ""), (None, "")])
+def test_limpa_a_observacao(raw, clean):
+    assert server._clean_note(raw) == clean
+
+
+def test_recusa_longa_ou_nao_texto():
+    with pytest.raises(ValueError):
+        server._clean_note("x" * 121)
+    with pytest.raises(ValueError):
+        server._clean_note(5)
+
+
+def test_observacao_vai_para_o_relatorio(idle_app, sample_png):
+    job = idle_app.enqueue(str(sample_png), 3)
+    idle_app.set_job_note(job["id"], "Cliente Ana · pedido 77")
+    drain(idle_app)
+    assert job["status"] == "pronto" and job["note"] == "Cliente Ana · pedido 77"
+    text = report.day_csv(idle_app.home, __import__("time").strftime("%Y-%m-%d"))
+    header, *rows = [line.split(";") for line in text.strip().splitlines()]
+    assert header[-1] == "Observação"
+    assert any(row[1] == "RIP" and row[-1] == "Cliente Ana · pedido 77" for row in rows)
+
+
+def test_apagar_e_trabalho_inexistente(idle_app, sample_png):
+    job = idle_app.enqueue(str(sample_png), 3)
+    idle_app.set_job_note(job["id"], "x")
+    assert "note" not in idle_app.set_job_note(job["id"], "   ")
+    with pytest.raises(KeyError):
+        idle_app.set_job_note("nao-existe", "x")
+
+
+def test_integracoes_levam_a_observacao(tmp_path, monkeypatch):
+    from autorip.config import Settings
+    sent = []
+    monkeypatch.setattr(integrations, "_req", lambda url, payload, *a, **k: sent.append(payload))
+    settings = Settings(webhook_url="https://exemplo.invalid/h", offline_mode=False)
+    job = {"id": "j1", "name": "a.png", "out": "/x/a.prt", "note": "Pedido 9"}
+    results = integrations.notify_done(settings, job, {"width_cm": 1, "height_cm": 2}, log=lambda *_: None)
+    assert results == {"webhook": True} and sent[0]["note"] == "Pedido 9"
+    integrations.outbox_add(str(tmp_path), job, {"width_cm": 1}, services={"webhook"})
+    assert integrations.outbox_load(str(tmp_path))[0]["job"]["note"] == "Pedido 9"
+
+
+def test_endpoint(panel, app, sample_png):  # noqa: F811
+    app.tokens.add("nt")
+    assert request(panel, "/api/jobs/note", method="POST", data=b'{"id":"x","note":"a"}')[0] == 401
+    assert request(panel, "/api/jobs/note", method="POST", data=b'{"id":"x","note":"a"}',
+                   headers={"X-Token": "nt"})[0] == 404
+    job = app.enqueue(str(sample_png), 3)
+    status, body, _ = request(panel, "/api/jobs/note", method="POST",
+                              data=json.dumps({"id": job["id"], "note": "Loja X"}).encode(), headers={"X-Token": "nt"})
+    assert status == 200 and json.loads(body)["note"] == "Loja X"
+    assert request(panel, "/api/jobs/note", method="POST",
+                   data=json.dumps({"id": job["id"], "note": "y" * 200}).encode(), headers={"X-Token": "nt"})[0] == 400
+
+
+def test_observacao_no_csv_nao_vira_formula(tmp_path):
+    report.record(str(tmp_path), "RIP", "a.png", note="=HYPERLINK(\"x\")")
+    import time as _time
+    text = report.day_csv(str(tmp_path), _time.strftime("%Y-%m-%d"))
+    import csv
+    import io
+    row = list(csv.reader(io.StringIO(text.lstrip("\ufeff")), delimiter=";"))[1]
+    assert row[-1] == "'=HYPERLINK(\"x\")"
