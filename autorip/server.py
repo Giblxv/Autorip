@@ -42,6 +42,54 @@ MAX_PASSWORD_LENGTH = 128
 SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key")
 
 
+MAX_SESSIONS = 256
+SESSION_IDLE_SECONDS = 30 * 24 * 3600
+MAX_LOGIN_TRACKED_IPS = 1024
+
+
+class SessionTokens:
+    """Sessões do painel: no máximo MAX_SESSIONS e expiração por inatividade.
+
+    Cada login cria um token; sem limite, logins repetidos acumulariam tokens
+    para sempre, e um token vazado valeria até a próxima troca de senha. O uso
+    renova o token; ao passar do limite, cai o usado há mais tempo.
+    """
+
+    def __init__(self, limit=MAX_SESSIONS, idle_seconds=SESSION_IDLE_SECONDS, clock=time.monotonic):
+        self.limit, self.idle_seconds, self.clock = limit, idle_seconds, clock
+        self._last_used = {}
+
+    def add(self, token):
+        self._last_used.pop(token, None)
+        self._last_used[token] = self.clock()
+        while len(self._last_used) > self.limit:
+            del self._last_used[next(iter(self._last_used))]
+
+    def __contains__(self, token):
+        last = self._last_used.get(token)
+        if last is None:
+            return False
+        now = self.clock()
+        if now - last > self.idle_seconds:
+            del self._last_used[token]
+            return False
+        del self._last_used[token]          # reinsere no fim: ordem de uso
+        self._last_used[token] = now
+        return True
+
+    def discard(self, token):
+        self._last_used.pop(token, None)
+
+    def clear(self):
+        self._last_used.clear()
+
+    def __len__(self):
+        return len(self._last_used)
+
+    def __bool__(self):
+        return bool(self._last_used)
+
+
 class InsufficientStorageError(Exception):
     pass
 
@@ -284,7 +332,7 @@ class App:
         self.mobile_access = None
         self.mobile_access_lock = threading.RLock()
         self.auto = self.s.auto_mode
-        self.jobs, self.log_lines, self.tokens = [], [], set()
+        self.jobs, self.log_lines, self.tokens = [], [], SessionTokens()
         self.q = queue.Queue()
         self.lock = threading.RLock()
         self.settings_lock = threading.RLock()
@@ -1615,7 +1663,10 @@ class H(BaseHTTPRequestHandler):
             if blocked_until > now:
                 APP.login_attempts[ip] = (attempts, blocked_until)
                 return True
-            APP.login_attempts[ip] = (attempts, 0.0)
+            if attempts:
+                APP.login_attempts[ip] = (attempts, 0.0)
+            else:
+                APP.login_attempts.pop(ip, None)    # IP sem tentativas recentes não ocupa memória
             return len(attempts) >= 5
 
     def _record_login(self, success):
@@ -1629,6 +1680,12 @@ class H(BaseHTTPRequestHandler):
             else:
                 attempts.append(now)
                 APP.login_attempts[ip] = (attempts, now + 60 if len(attempts) >= 5 else 0.0)
+                if len(APP.login_attempts) > MAX_LOGIN_TRACKED_IPS:
+                    # Muitos IPs: descarta os que já não estão bloqueados nem têm
+                    # tentativa no último minuto; o bloqueio ativo é mantido.
+                    for other, (times, until) in list(APP.login_attempts.items()):
+                        if until <= now and not any(now - stamp < 60 for stamp in times):
+                            del APP.login_attempts[other]
 
     def _issue_token(self):
         token = secrets.token_hex(32)
