@@ -288,6 +288,11 @@ UI_ASSETS = {
         "brand-mark.png", "mobile-android-qr.png", "mobile-ios-guide-qr.png")},
     "/backdrop.webp": ("backdrop.webp", "image/webp", 512 * 1024),
 }
+# O painel pode carregar vários scripts, folhas de estilo e imagens. O limite é
+# agregado para que uma instalação futura com muitos assets não retenha tudo
+# indefinidamente; uma entrada individual maior que ele é servida, mas não é
+# armazenada.
+MAX_UI_ASSET_CACHE_BYTES = 8 * 1024 * 1024
 _ui_asset_cache = {}
 _ui_asset_lock = threading.Lock()
 
@@ -300,9 +305,11 @@ def _ui_asset(path):
     name, ctype, limit = spec
     with _ui_asset_lock:
         cached = _ui_asset_cache.get(name)
-    if cached is not None:
-        SERVER_METRICS.asset(cache_hit=True)
-        return cached
+        if cached is not None:
+            # Reinsere no fim para que o primeiro item seja o menos usado.
+            _ui_asset_cache[name] = _ui_asset_cache.pop(name)
+            SERVER_METRICS.asset(cache_hit=True)
+            return cached
     SERVER_METRICS.asset()
     try:
         with open(res_path("ui", name), "rb") as source:
@@ -315,7 +322,18 @@ def _ui_asset(path):
         return False
     entry = (data, ctype, '"' + hashlib.sha256(data).hexdigest()[:32] + '"')
     with _ui_asset_lock:
-        return _ui_asset_cache.setdefault(name, entry)
+        cached = _ui_asset_cache.get(name)
+        if cached is not None:
+            _ui_asset_cache[name] = _ui_asset_cache.pop(name)
+            return cached
+        if len(data) <= MAX_UI_ASSET_CACHE_BYTES:
+            cached_bytes = sum(len(item[0]) for item in _ui_asset_cache.values())
+            while _ui_asset_cache and cached_bytes + len(data) > MAX_UI_ASSET_CACHE_BYTES:
+                first = next(iter(_ui_asset_cache))
+                removed = _ui_asset_cache.pop(first)
+                cached_bytes -= len(removed[0])
+            _ui_asset_cache[name] = entry
+        return entry
 
 
 def _read_binary_file(path):

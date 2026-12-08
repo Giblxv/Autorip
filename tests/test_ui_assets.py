@@ -64,6 +64,52 @@ def test_ativo_e_lido_do_disco_uma_unica_vez(monkeypatch):
     assert len([p for p in opened if str(p).endswith("looney.css")]) == 1
 
 
+def test_cache_de_assets_remove_os_mais_antigos_quando_excede_orcamento(monkeypatch, tmp_path):
+    ui = tmp_path / "autorip" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "planner.js").write_bytes(b"a" * 7)
+    (ui / "uploads.js").write_bytes(b"b" * 7)
+    monkeypatch.setattr(server, "res_path", lambda *p: str(tmp_path.joinpath("autorip", *p)))
+    monkeypatch.setattr(server, "MAX_UI_ASSET_CACHE_BYTES", 10)
+    monkeypatch.setattr(server, "_ui_asset_cache", {})
+
+    first = server._ui_asset("/planner.js")
+    second = server._ui_asset("/uploads.js")
+
+    assert first[0] == b"a" * 7 and second[0] == b"b" * 7
+    assert list(server._ui_asset_cache) == ["uploads.js"]
+
+
+def test_cache_de_assets_promove_hit(monkeypatch, tmp_path):
+    ui = tmp_path / "autorip" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "planner.js").write_bytes(b"a" * 6)
+    (ui / "uploads.js").write_bytes(b"b" * 6)
+    monkeypatch.setattr(server, "res_path", lambda *p: str(tmp_path.joinpath("autorip", *p)))
+    monkeypatch.setattr(server, "MAX_UI_ASSET_CACHE_BYTES", 10)
+    monkeypatch.setattr(server, "_ui_asset_cache", {})
+
+    server._ui_asset("/planner.js")
+    server._ui_asset("/uploads.js")
+    server._ui_asset("/planner.js")
+
+    assert list(server._ui_asset_cache) == ["planner.js"]
+
+
+def test_asset_individual_maior_que_orcamento_e_servido_sem_cache(monkeypatch, tmp_path):
+    ui = tmp_path / "autorip" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "planner.js").write_bytes(b"a" * 11)
+    monkeypatch.setattr(server, "res_path", lambda *p: str(tmp_path.joinpath("autorip", *p)))
+    monkeypatch.setattr(server, "MAX_UI_ASSET_CACHE_BYTES", 10)
+    monkeypatch.setattr(server, "_ui_asset_cache", {})
+
+    result = server._ui_asset("/planner.js")
+
+    assert result[0] == b"a" * 11
+    assert server._ui_asset_cache == {}
+
+
 def test_configuracoes_exportam_sem_segredos_e_importam_validando(panel):  # noqa: F811
     status, body, _ = request(panel, "/")
     html = body.decode("utf-8")
