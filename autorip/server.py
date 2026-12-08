@@ -119,49 +119,59 @@ class SessionTokens:
 
     Cada login cria um token; sem limite, logins repetidos acumulariam tokens
     para sempre, e um token vazado valeria até a próxima troca de senha. O uso
-    renova o token; ao passar do limite, cai o usado há mais tempo.
+    renova o token; ao passar do limite, cai o usado há mais tempo. O painel
+    usa esta coleção em handlers HTTP concorrentes, por isso cada operação é
+    atômica em relação às demais.
     """
 
     def __init__(self, limit=MAX_SESSIONS, idle_seconds=SESSION_IDLE_SECONDS, clock=time.monotonic):
         self.limit, self.idle_seconds, self.clock = limit, idle_seconds, clock
         self._last_used = {}
+        self._lock = threading.RLock()
 
     def add(self, token):
-        self._last_used.pop(token, None)
-        self._last_used[token] = self.clock()
-        while len(self._last_used) > self.limit:
-            del self._last_used[next(iter(self._last_used))]
+        with self._lock:
+            self._last_used.pop(token, None)
+            self._last_used[token] = self.clock()
+            while len(self._last_used) > self.limit:
+                del self._last_used[next(iter(self._last_used))]
 
     def __contains__(self, token):
-        last = self._last_used.get(token)
-        if last is None:
-            return False
-        now = self.clock()
-        if now - last > self.idle_seconds:
-            del self._last_used[token]
-            return False
-        del self._last_used[token]          # reinsere no fim: ordem de uso
-        self._last_used[token] = now
-        return True
+        with self._lock:
+            last = self._last_used.get(token)
+            if last is None:
+                return False
+            now = self.clock()
+            if now - last > self.idle_seconds:
+                del self._last_used[token]
+                return False
+            del self._last_used[token]          # reinsere no fim: ordem de uso
+            self._last_used[token] = now
+            return True
 
     def discard(self, token):
-        self._last_used.pop(token, None)
+        with self._lock:
+            self._last_used.pop(token, None)
 
     def active_count(self):
         """Sessões ainda válidas (as expiradas saem da contagem e da memória)."""
-        now = self.clock()
-        for token in [t for t, last in self._last_used.items() if now - last > self.idle_seconds]:
-            del self._last_used[token]
-        return len(self._last_used)
+        with self._lock:
+            now = self.clock()
+            for token in [t for t, last in self._last_used.items() if now - last > self.idle_seconds]:
+                del self._last_used[token]
+            return len(self._last_used)
 
     def clear(self):
-        self._last_used.clear()
+        with self._lock:
+            self._last_used.clear()
 
     def __len__(self):
-        return len(self._last_used)
+        with self._lock:
+            return len(self._last_used)
 
     def __bool__(self):
-        return bool(self._last_used)
+        with self._lock:
+            return bool(self._last_used)
 
 
 class InsufficientStorageError(Exception):

@@ -1,4 +1,6 @@
 """Sessões do painel: limite, expiração por inatividade e memória do limite de login."""
+import threading
+
 from autorip import server
 from autorip.server import SessionTokens
 
@@ -30,6 +32,32 @@ def test_limite_derruba_o_usado_ha_mais_tempo():
     assert len(tokens) == 3
     tokens.clear()
     assert not tokens and "a" not in tokens
+
+
+def test_sessoes_sao_seguras_com_acessos_concorrentes():
+    tokens = SessionTokens(limit=32, idle_seconds=10**9)
+    errors = []
+
+    def exercise(index):
+        try:
+            for attempt in range(200):
+                token = f"{index}-{attempt % 40}"
+                tokens.add(token)
+                token in tokens
+                tokens.active_count()
+                if attempt % 3 == 0:
+                    tokens.discard(token)
+        except Exception as error:  # a corrida no dict não deve escapar ao handler
+            errors.append(error)
+
+    threads = [threading.Thread(target=exercise, args=(index,)) for index in range(12)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(tokens) <= tokens.limit
 
 
 def test_padrao_do_app_tem_limite(app):
