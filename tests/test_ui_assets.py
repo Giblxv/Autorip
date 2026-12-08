@@ -15,6 +15,20 @@ def test_ativos_revalidam_com_304_sem_reenviar_corpo(panel):
         assert headers["ETag"] == etag
 
 
+def test_painel_tem_atalho_de_navegacao_por_teclado(panel):
+    status, body, headers = request(panel, "/")
+    assert status == 200
+    html = body.decode("utf-8")
+    assert '<a class="skip-link" href="#dashboard">Ir para o painel</a>' in html
+    assert '<main id="dashboard" tabindex="-1" aria-label="Painel do AutoRIP">' in html
+
+    status, css, headers = request(panel, "/looney.css")
+    assert status == 200
+    styles = css.decode("utf-8")
+    assert ".skip-link:focus" in styles
+    assert "prefers-reduced-motion:reduce" in styles
+
+
 def test_arte_de_fundo_e_webp_e_cabe_no_limite(panel):
     status, body, headers = request(panel, "/backdrop.webp")
     assert status == 200
