@@ -1,4 +1,5 @@
 import json
+import io
 import os
 import sys
 import time
@@ -118,6 +119,21 @@ def request(base, path, method="GET", data=None, headers=None):
             return response.status, response.read(), response.headers
     except HTTPError as error:
         return error.code, error.read(), error.headers
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError, ConnectionResetError, ConnectionAbortedError])
+def test_post_desconexao_do_cliente_nao_vaza_excecao(error):
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": "0"}
+    handler.rfile = io.BytesIO()
+    handler.close_connection = False
+    handler._do_post = lambda: (_ for _ in ()).throw(error())
+    original = handler.rfile
+
+    handler.do_POST()
+
+    assert handler.close_connection is True
+    assert handler.rfile is original
 
 
 def test_painel_rejeita_host_remoto_e_porta_incorreta(panel):

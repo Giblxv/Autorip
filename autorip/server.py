@@ -2574,6 +2574,11 @@ class H(BaseHTTPRequestHandler):
         self.rfile = _RequestBody(raw, int(raw_length) if raw_length.isdigit() else 0)
         try:
             return self._do_post()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # O cliente pode fechar a conexão enquanto uma resposta de upload
+            # ou comando ainda está sendo publicada. Isso é esperado em
+            # navegadores que cancelam a navegação; não deve gerar traceback.
+            self.close_connection = True
         finally:
             self.rfile = raw
 
