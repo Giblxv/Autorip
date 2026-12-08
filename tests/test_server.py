@@ -658,11 +658,11 @@ def test_recovery_retry_sidecar_nao_fica_bloqueado_no_mesmo_processo(app, sample
     original = app._write_output_metadata
     attempts = {"count": 0}
 
-    def fail_once(path, metadata):
+    def fail_once(path, metadata, *extra):
         attempts["count"] += 1
         if attempts["count"] == 1:
             raise OSError("temporary sidecar failure")
-        return original(path, metadata)
+        return original(path, metadata, *extra)
 
     monkeypatch.setattr(app, "_write_output_metadata", fail_once)
     archived = os.path.join(app.s.done_folder, "retry-sidecar.png")
@@ -694,11 +694,11 @@ def test_hot_folder_retry_sidecar_apos_enqueue_no_mesmo_processo(app, sample_png
     original = app._write_output_metadata
     attempts = {"count": 0}
 
-    def fail_once(path, metadata):
+    def fail_once(path, metadata, *extra):
         attempts["count"] += 1
         if attempts["count"] == 1:
             raise OSError("temporary sidecar failure after publish")
-        return original(path, metadata)
+        return original(path, metadata, *extra)
 
     monkeypatch.setattr(app, "_write_output_metadata", fail_once)
     archived = os.path.join(app.s.done_folder, "hot-retry.png")

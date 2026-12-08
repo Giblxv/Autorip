@@ -661,7 +661,11 @@ class App:
             info = marker.get("info")
             if output and isinstance(info, dict) and not marker.get("metadata_written"):
                 try:
-                    self._write_output_metadata(output, info)
+                    try:
+                        recovered_note = _clean_note(marker.get("note", ""))
+                    except ValueError:
+                        recovered_note = ""
+                    self._write_output_metadata(output, info, recovered_note)
                     marker["metadata_written"] = True
                     write_archive_marker(source, marker)
                 except Exception as metadata_error:
@@ -1380,7 +1384,8 @@ class App:
             self._adopt_orphan_metadata(output_folder, folder, name)
             _stamp_printed(os.path.join(folder, name))
             size_cm = self._printed_size_cm(os.path.join(folder, name))
-            self._report("Impresso (agente)", name, name, *size_cm)
+            self._report("Impresso (agente)", name, name, *size_cm,
+                         note=self._read_output_note(os.path.join(folder, name)))
         return len(confirmed)
 
     def _adopt_orphan_metadata(self, output_folder, printed_folder, name):
@@ -1658,7 +1663,7 @@ class App:
 
             metadata_written = False
             try:
-                self._write_output_metadata(out, info)
+                self._write_output_metadata(out, info, job.get("note", ""))
                 metadata_written = True
             except Exception as metadata_error:
                 self.log(f"Aviso: metadados auxiliares nao foram gravados ({type(metadata_error).__name__}).")
@@ -1871,10 +1876,12 @@ class App:
             if im is not None:
                 im.close()
 
-    def _write_output_metadata(self, prt_path, info):
+    def _write_output_metadata(self, prt_path, info, note=""):
         fields = ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_dots", "n_rows", "has_alpha",
                   "source_dpi_x", "source_dpi_y", "source_dpi_assumed")
         metadata = {key: info[key] for key in fields if key in info}
+        if note:
+            metadata["note"] = note          # a observação acompanha o PRT até os impressos
         destination = prt_path + ".meta.json"
         directory = os.path.dirname(prt_path)
         fd, temporary = tempfile.mkstemp(prefix=".meta.", suffix=".tmp", dir=directory)
@@ -1892,6 +1899,19 @@ class App:
             try: os.remove(temporary)
             except OSError: pass
             raise
+
+    @staticmethod
+    def _read_output_note(prt_path):
+        """Observação gravada no .meta.json do PRT ("" se não houver ou se o arquivo for inválido)."""
+        metadata_path = prt_path + ".meta.json"
+        try:
+            if os.path.islink(metadata_path) or os.path.getsize(metadata_path) > 4096:
+                return ""
+            with open(metadata_path, encoding="utf-8") as source:
+                metadata = json.load(source)
+            return _clean_note(metadata.get("note", "")) if isinstance(metadata, dict) else ""
+        except (OSError, ValueError, TypeError):
+            return ""
 
     def _read_output_metadata(self, prt_path):
         metadata_path = prt_path + ".meta.json"
@@ -1978,6 +1998,7 @@ class App:
                 f = self._print_file(name)
                 printed_folder = self.s.printed_folder
             size_cm = self._read_output_metadata(f) or (None, None)
+            note = self._read_output_note(f)
             moved = move_unique(f, printed_folder)
             _stamp_printed(moved)
             metadata = f + ".meta.json"
@@ -1989,7 +2010,7 @@ class App:
         self.log(f"Impresso: {os.path.basename(f)}")
         with self.lock:
             self._printed_by_panel.add(os.path.basename(moved))
-        self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm)
+        self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm, note=note)
 
     def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None, note=""):
         """Registra no relatório mensal; um disco cheio não pode parar a produção."""
@@ -2043,8 +2064,12 @@ class App:
                     read_header(path)            # sidecar válido não basta: o PRT precisa ser legível
             except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError):
                 continue
-            result.append(dict(name=name, mb=round(size / 1048576, 1), mtime=mtime_ns // 1_000_000_000,
-                               width_cm=round(size_cm[0], 2), height_cm=round(size_cm[1], 2)))
+            row = dict(name=name, mb=round(size / 1048576, 1), mtime=mtime_ns // 1_000_000_000,
+                       width_cm=round(size_cm[0], 2), height_cm=round(size_cm[1], 2))
+            note = self._read_output_note(path)
+            if note:
+                row["note"] = note
+            result.append(row)
         return result
 
     def reprint(self, name):

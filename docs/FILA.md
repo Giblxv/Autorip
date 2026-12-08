@@ -138,5 +138,8 @@ foram gravados e o botão some. Para chegar às integrações mesmo se o AutoRIP
 observação antes do trabalho começar. Em artes enviadas pelo painel a observação sobrevive a um reinício antes do
 RIP; em artes que entraram pela hot folder, a observação escrita no cartão se perde nesse caso.
 
+A observação também vai para o `.meta.json` do PRT: aparece no **Histórico de impressos** (e a busca encontra por
+ela, por exemplo pelo nome do cliente) e na linha **Impresso** do relatório.
+
 Planilhas de meses anteriores continuam com 7 colunas; a coluna nova aparece a partir da primeira linha gravada
 nesta versão.

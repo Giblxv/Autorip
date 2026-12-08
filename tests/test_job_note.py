@@ -142,3 +142,32 @@ def test_sair_limpa_o_campo_de_senha():
     html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
     body = html.split("function lockPanel(){", 1)[1].split("\n", 1)[0]
     assert 'for(const id of ["pw","pw2"])' in body and 'field.value=""' in body
+
+
+def test_observacao_acompanha_o_prt_ate_os_impressos(idle_app, sample_png):
+    """Ciclo 59: o .meta.json leva a observação; o histórico mostra e o relatório de impressão grava."""
+    job = idle_app.enqueue(str(sample_png), 3, note="Cliente Bia")
+    drain(idle_app)
+    assert job["status"] == "pronto"
+    assert idle_app._read_output_note(job["out"]) == "Cliente Bia"
+    idle_app.mark_printed(os.path.basename(job["out"]))
+    [row] = idle_app.list_printed()
+    assert row["note"] == "Cliente Bia"
+    text = report.day_csv(idle_app.home, __import__("time").strftime("%Y-%m-%d"))
+    assert any(line.startswith(tuple("0123456789")) and ";Impresso;" in line and line.endswith(";Cliente Bia")
+               for line in text.splitlines())
+
+
+def test_sem_observacao_o_historico_fica_igual(idle_app, sample_png):
+    job = idle_app.enqueue(str(sample_png), 3)
+    drain(idle_app)
+    idle_app.mark_printed(os.path.basename(job["out"]))
+    assert "note" not in idle_app.list_printed()[0]
+
+
+def test_meta_json_invalido_nao_quebra(tmp_path):
+    prt = tmp_path / "a.PRT"
+    (tmp_path / "a.PRT.meta.json").write_text('{"note": 5}')
+    assert server.App._read_output_note(str(prt)) == ""
+    (tmp_path / "a.PRT.meta.json").write_text("nao é json")
+    assert server.App._read_output_note(str(prt)) == ""
