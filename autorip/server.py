@@ -36,6 +36,8 @@ MAX_JOB_HISTORY = 50
 DUPLICATE_WINDOW_SECONDS = 24 * 3600
 MAX_RECENT_ART = 500
 MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
+LOW_DISK_BYTES = 3 * 1024 ** 3
+DISK_CHECK_SECONDS = 15.0
 MAX_STATE_HISTORY = 12
 # Até o Pillow 12, resize(RGBA) descartava reducing_gap ao converter para RGBa.
 # Preserve os mesmos pixels ao reduzir diretamente uma origem opaca.
@@ -922,6 +924,27 @@ class App:
         recent[art_key] = (job["name"], now, source_key)
         while len(recent) > MAX_RECENT_ART:
             del recent[next(iter(recent))]
+
+    def disk_warning(self, now=None):
+        """Aviso no painel antes de um RIP falhar por falta de espaço (cache curto: pasta de rede pode ser lenta)."""
+        now = time.monotonic() if now is None else now
+        cached = self.__dict__.get("_disk_cache")
+        if cached and now - cached[0] < DISK_CHECK_SECONDS:
+            return cached[1]
+        with self.settings_lock:
+            folders = [("saída", self.s.output_folder)]
+            if getattr(self.s, "temp_folder", ""):
+                folders.append(("temporária", self.s.temp_folder))
+        warning = None
+        for label, folder in folders:
+            try:
+                free = shutil.disk_usage(folder).free
+            except (OSError, ValueError):
+                continue
+            if free < LOW_DISK_BYTES and (warning is None or free < warning["free_bytes"]):
+                warning = dict(folder=label, free_bytes=free, free_gb=round(free / 1024 ** 3, 1))
+        self._disk_cache = (now, warning)
+        return warning
 
     def _release_source(self, path):
         source_key = _source_key(path)
@@ -2083,6 +2106,7 @@ class H(BaseHTTPRequestHandler):
                 has_logo = (not os.path.islink(brand_path) and not os.path.islink(logo_path)
                             and os.path.isfile(logo_path)
                             and os.path.commonpath((os.path.realpath(APP.home), brand_dir)) == os.path.realpath(APP.home))
+            disk_low = APP.disk_warning()
             try:
                 pending = APP._outbox_counter.count(APP.home)
             except Exception:
@@ -2092,7 +2116,7 @@ class H(BaseHTTPRequestHandler):
                                         hot_folder_drive=cloud_drive.is_drive_path(hot_folder),
                                         icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
                                         queue_used=queue_used, queue_limit=MAX_PENDING_JOBS,
-                                        queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready,
+                                        queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
                                         ai_providers=getattr(APP,"ai_provider_summary",[])), conditional=True)
         if u.path == "/api/prints":
             return self._send(200, APP.list_prints(), conditional=True) if self._auth() else self._send(401, {"error": "login"})

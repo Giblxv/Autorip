@@ -67,3 +67,9 @@ Quando a mesma arte (conteúdo idêntico) entra de novo na fila com a mesma larg
 trabalho mostra **⚠ arte repetida** e o log registra de qual arquivo ela é cópia. O aviso não bloqueia nada:
 pode ser uma reposição intencional. Serve para conferir antes de imprimir em dobro. O mesmo arquivo voltando
 à fila depois de um erro ou reinício não conta como repetição.
+
+## Pouco espaço em disco
+
+Quando a pasta de saída (ou a temporária, se configurada) fica com menos de 3 GB livres, o cabeçalho do painel
+mostra **💾 N GB livres na pasta …**. Libere espaço antes que um RIP falhe; o RIP também confere o espaço
+necessário para cada PRT antes de começar.
