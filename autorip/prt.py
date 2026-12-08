@@ -114,9 +114,11 @@ def read_header(path):
         raise ValueError("quantidade de canais ou profundidade PRT nao suportada.")
     if result["n_dots"] > result["plane_bytes"] * 4:
         raise ValueError("plane_bytes nao comporta n_dots no cabecalho PRT.")
-    minimum_size = HEADER_SIZE + result["n_rows"] * result["n_channels"] * result["plane_bytes"]
-    if file_size < minimum_size:
+    expected_size = HEADER_SIZE + result["n_rows"] * result["n_channels"] * result["plane_bytes"]
+    if file_size < expected_size:
         raise ValueError("corpo PRT truncado.")
+    if file_size > expected_size:
+        raise ValueError("corpo PRT contem bytes excedentes.")
     return result
 
 

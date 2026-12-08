@@ -61,6 +61,13 @@ def test_leitor_rejeita_cabecalho_e_corpo_truncados(tmp_path):
         read_header(path)
 
 
+def test_leitor_rejeita_bytes_apos_o_corpo_declarado(tmp_path):
+    path = tmp_path / "bytes-excedentes.PRT"
+    path.write_bytes(make_header(300, 300, 2, 1, 8, 12) + bytes(24) + b"\x00")
+    with pytest.raises(ValueError, match="excedentes"):
+        read_header(path)
+
+
 def test_read_rows_rejeita_intervalo_fora_do_arquivo(tmp_path):
     path = tmp_path / "valido.PRT"
     writer = PrtWriter(path, 300, 300, 2, 8)
