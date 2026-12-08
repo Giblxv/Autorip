@@ -29,9 +29,10 @@ def _number(value):
 
 
 def _text(value):
-    """Nome de arquivo como texto puro: o Excel executaria ``=``, ``+``, ``-``, ``@`` como fórmula."""
+    """Texto seguro para planilhas, inclusive quando há espaços antes da fórmula."""
     value = str(value).replace("\r", " ").replace("\n", " ")
-    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t") else value
+    dangerous = value[:1] == "\t" or value.lstrip()[:1] in ("=", "+", "-", "@")
+    return "'" + value if dangerous else value
 
 
 def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=None, now=None, note=""):

@@ -79,10 +79,13 @@ def test_erro_inesperado_em_get_vira_500_com_log(panel, app, monkeypatch):  # no
 def test_nomes_nao_viram_formula_no_excel(tmp_path):
     report.record(str(tmp_path), "RIP", "=HYPERLINK(\"http://x\")", "+cmd.PRT", now=0)
     report.record(str(tmp_path), "RIP", "@soma\nlinha", "-1.PRT", now=0)
+    report.record(str(tmp_path), "RIP", "  =1+1", "\n@SUM(1)", now=0, note=" \t+cmd")
+    report.record(str(tmp_path), "RIP", "\ttexto", now=0)
     day = time.strftime("%Y-%m-%d", time.localtime(0))
     table = rows(report.day_csv(str(tmp_path), day))[1:]
-    assert [row[2] for row in table] == ["'=HYPERLINK(\"http://x\")", "'@soma linha"]
-    assert [row[3] for row in table] == ["'+cmd.PRT", "'-1.PRT"]
+    assert [row[2] for row in table] == ["'=HYPERLINK(\"http://x\")", "'@soma linha", "'  =1+1", "'\ttexto"]
+    assert [row[3] for row in table] == ["'+cmd.PRT", "'-1.PRT", "' @SUM(1)", ""]
+    assert table[2][7] == "' \t+cmd"
 
 
 def test_impressos_movidos_pelo_agente_entram_no_relatorio(idle_app, sample_png):  # noqa: F811
