@@ -1652,6 +1652,10 @@ class App:
                 setattr(candidate, key, value)
             candidate.canonicalize_folders(self.home)
             candidate.validate()
+            # Só ao salvar pelo painel: um autorip.json antigo assim continua abrindo.
+            if candidate.printexp_tcp_send and not candidate.printexp_host:
+                raise ValueError("Para enviar ao PrintExp por TCP, informe o IPv4 do PrintExp "
+                                 "(127.0.0.1 se ele está neste computador).")
             new_rip = Rip(candidate)
             if new_rip.icc_error:
                 raise ValueError(new_rip.icc_error)
