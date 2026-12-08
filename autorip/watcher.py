@@ -84,6 +84,9 @@ class FolderWake:
                                    or time.monotonic() < self._retry_at):
             return self.active
         self.close()
+        # Eventos pertencem à pasta observada. Não deixe uma alteração da
+        # pasta anterior acordar a primeira varredura da nova pasta.
+        self._event.clear()
         self._path = path
         try:
             from watchdog.events import FileSystemEventHandler

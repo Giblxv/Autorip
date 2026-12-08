@@ -86,6 +86,19 @@ def test_trocar_de_pasta_reinicia_observador(tmp_path):
         wake.close()
 
 
+def test_trocar_de_pasta_descarta_evento_pendente_da_anterior(tmp_path):
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir(); second.mkdir()
+    wake = watcher.FolderWake()
+    try:
+        assert wake.watch(first)
+        wake._event.set()
+        assert wake.watch(second)
+        assert wake.wait(0.01) is False
+    finally:
+        wake.close()
+
+
 def test_shutdown_impede_recriar_observador(tmp_path):
     wake = watcher.FolderWake()
     assert wake.watch(tmp_path)
