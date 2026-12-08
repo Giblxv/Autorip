@@ -145,6 +145,34 @@ def test_post_desconexao_do_cliente_nao_vaza_excecao(error):
     assert snapshot["started"] == snapshot["completed"] == 1
 
 
+@pytest.mark.parametrize("value", ["١", "２", "²", "１２３"])
+def test_content_length_rejeita_digitos_unicode(value):
+    assert not server_module._is_ascii_decimal(value)
+    assert server_module._is_ascii_decimal("123")
+
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": value}
+    handler.rfile = io.BytesIO()
+    with pytest.raises(ValueError, match="Content-Length"):
+        handler._json()
+    handler.close_connection = False
+    handler._do_post = lambda: handler.rfile.remaining
+    original = handler.rfile
+
+    try:
+        remaining = handler.do_POST()
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert remaining == 0
+    assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["started"] == snapshot["completed"] == 1
+
+
 def test_post_content_length_decimal_excessivo_nao_interrompe_handler():
     metrics = server_module.ServerMetrics()
     original_metrics = server_module.SERVER_METRICS

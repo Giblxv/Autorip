@@ -62,6 +62,11 @@ MAX_LOGIN_TRACKED_IPS = 1024
 MAX_NOTE_LENGTH = 120
 
 
+def _is_ascii_decimal(value):
+    """Content-Length aceita somente dígitos ASCII segundo a sintaxe HTTP."""
+    return isinstance(value, str) and bool(value) and value.isascii() and value.isdigit()
+
+
 def _clean_note(value):
     """Uma linha de texto: sem caracteres de controle, espaços colapsados, no máximo MAX_NOTE_LENGTH."""
     if value is None:
@@ -743,7 +748,7 @@ class App:
         width = _parse_width_cm(width_value)
         note = _clean_note(note_value)
         raw_length = handler.headers.get("Content-Length", "0")
-        if not raw_length.isdigit():
+        if not _is_ascii_decimal(raw_length):
             raise ValueError("Content-Length invalido.")
         length = int(raw_length)
         if length <= 0:
@@ -2429,7 +2434,7 @@ class H(BaseHTTPRequestHandler):
 
     def _json(self, max_bytes=MAX_JSON_BYTES):
         raw_length = self.headers.get("Content-Length", "0")
-        if not raw_length.isdigit():
+        if not _is_ascii_decimal(raw_length):
             raise ValueError("Content-Length invalido.")
         length = int(raw_length)
         if length > max_bytes:
@@ -2511,7 +2516,7 @@ class H(BaseHTTPRequestHandler):
 
     def _save_request_body(self, path, maximum=None):
         raw_length = self.headers.get("Content-Length", "0")
-        if not raw_length.isdigit():
+        if not _is_ascii_decimal(raw_length):
             raise ValueError("Content-Length invalido.")
         length = int(raw_length)
         if length <= 0:
@@ -2709,7 +2714,7 @@ class H(BaseHTTPRequestHandler):
         raw_length = self.headers.get("Content-Length", "0")
         raw = self.rfile
         try:
-            body_length = int(raw_length) if raw_length.isdigit() else 0
+            body_length = int(raw_length) if _is_ascii_decimal(raw_length) else 0
         except ValueError:  # Python limita conversões de decimais extremamente longos.
             body_length = MAX_DRAIN_BYTES + 1
         self.rfile = _RequestBody(raw, body_length)
@@ -2960,7 +2965,8 @@ class H(BaseHTTPRequestHandler):
             if u.path in ("/api/logo", "/api/watermark"):
                 if not self._auth(): return self._send(401, {"error": "login"})
                 length = self.headers.get("Content-Length", "0")
-                if not length.isdigit() or int(length) <= 0: raise ValueError("arquivo de imagem vazio ou invalido")
+                if not _is_ascii_decimal(length) or int(length) <= 0:
+                    raise ValueError("arquivo de imagem vazio ou invalido")
                 if int(length) > MAX_IMAGE_UPLOAD_BYTES: raise OverflowError("imagem de marca excede 10 MiB")
                 data = self.rfile.read(int(length))
                 if len(data) != int(length): raise ValueError("upload da imagem incompleto")
