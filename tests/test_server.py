@@ -5,6 +5,7 @@ import socket
 import sys
 import time
 import threading
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from http.server import ThreadingHTTPServer
@@ -216,6 +217,34 @@ def test_post_rejeita_framing_ambiguo_e_fecha_conexao(panel, headers):
             response.extend(chunk)
     assert response.startswith(b"HTTP/1.0 400")
     assert b"duplicado" in response.lower() or b"transfer-encoding" in response.lower()
+
+
+def test_limite_agregado_de_cabecalhos_rejeita_bloco_grande():
+    headers = Message()
+    for _ in range(server_module.MAX_REQUEST_HEADER_FIELDS + 1):
+        headers.add_header("X-Test", "x")
+    with pytest.raises(ValueError, match="cabecalhos"):
+        server_module._validate_request_headers(headers)
+    headers = [("X-Test", "x" * (server_module.MAX_REQUEST_HEADER_BYTES + 1))]
+    with pytest.raises(ValueError, match="cabecalhos"):
+        server_module._validate_request_headers(dict(headers))
+
+
+def test_requisicao_real_com_cabecalhos_excessivos_recebe_431_e_fecha(panel):
+    porta = int(panel.rsplit(":", 1)[1])
+    value = b"x" * (server_module.MAX_REQUEST_HEADER_BYTES // 2)
+    request_bytes = (b"GET /api/state HTTP/1.1\r\nHost: localhost:%d\r\n" % porta
+                     + b"X-One: " + value + b"\r\nX-Two: " + value + b"\r\n\r\n")
+    with socket.create_connection(("127.0.0.1", porta), timeout=5) as client:
+        client.sendall(request_bytes)
+        response = bytearray()
+        while True:
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            response.extend(chunk)
+    assert response.startswith(b"HTTP/1.0 431")
+    assert b"cabecalhos" in response.lower()
 
 
 def test_painel_rejeita_host_remoto_e_porta_incorreta(panel):

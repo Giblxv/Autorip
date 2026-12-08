@@ -60,6 +60,10 @@ MAX_SESSIONS = 256
 SESSION_IDLE_SECONDS = 30 * 24 * 3600
 MAX_LOGIN_TRACKED_IPS = 1024
 MAX_NOTE_LENGTH = 120
+# O parser da biblioteca limita cada linha, mas não o bloco inteiro. Um teto
+# agregado evita que muitas linhas válidas consumam memória antes da rota.
+MAX_REQUEST_HEADER_FIELDS = 64
+MAX_REQUEST_HEADER_BYTES = 64 * 1024
 
 
 def _is_ascii_decimal(value):
@@ -82,6 +86,20 @@ def _validate_request_framing(headers):
         transfer_encodings = [headers.get("Transfer-Encoding")]
     if transfer_encodings:
         raise ValueError("Transfer-Encoding nao e suportado em requisicoes.")
+
+
+def _validate_request_headers(headers):
+    """Impõe orçamento explícito ao bloco de campos já parseado pelo stdlib."""
+    items = list(headers.raw_items()) if hasattr(headers, "raw_items") else list(headers.items())
+    if len(items) > MAX_REQUEST_HEADER_FIELDS:
+        raise ValueError(f"A requisicao tem mais de {MAX_REQUEST_HEADER_FIELDS} cabecalhos.")
+    total = 0
+    for name, value in items:
+        # O parser já validou a sintaxe de linha; contar UTF-8 aproxima o
+        # tamanho recebido e impede que valores Unicode escapem do orçamento.
+        total += len(name.encode("utf-8")) + 2 + len(value.encode("utf-8")) + 2
+        if total > MAX_REQUEST_HEADER_BYTES:
+            raise ValueError(f"Os cabecalhos excedem {MAX_REQUEST_HEADER_BYTES} bytes.")
 
 
 def _clean_note(value):
@@ -2378,6 +2396,17 @@ def _mobile_connection_url():
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        try:
+            _validate_request_headers(self.headers)
+        except ValueError as exc:
+            self.close_connection = True
+            self.send_error(431, "Request Header Fields Too Large", str(exc))
+            return False
+        return True
 
     def setup(self):
         super().setup()
