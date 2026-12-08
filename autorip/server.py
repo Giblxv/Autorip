@@ -1891,6 +1891,22 @@ class H(BaseHTTPRequestHandler):
         return length
 
     def do_GET(self):
+        """Erro inesperado vira resposta JSON, nunca conexão derrubada sem resposta."""
+        try:
+            return self._do_get()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+        except FileNotFoundError:
+            return self._send(404, {"error": "nao encontrado"})
+        except (ValueError, OverflowError) as exc:
+            return self._send(400, {"error": str(exc)[:300]})
+        except Exception as exc:
+            if APP is not None:
+                APP.log(f"Painel: falha em GET {urlparse(self.path).path} ({type(exc).__name__})")
+            traceback.print_exc()
+            return self._send(500, {"error": "Falha interna; veja o log do AutoRIP."})
+
+    def _do_get(self):
         if not self._host_allowed():
             return self._send(403, {"error": "host local nao autorizado"})
         u = urlparse(self.path)

@@ -57,3 +57,13 @@ def test_endpoint(panel, app):  # noqa: F811
     assert status == 200 and headers["Content-Type"].startswith("text/csv")
     assert body.decode("utf-8").lstrip("﻿").startswith("Data e hora")
     assert request(panel, "/api/report?day=ontem", headers={"X-Token": "r"})[0] == 400
+
+
+def test_erro_inesperado_em_get_vira_500_com_log(panel, app, monkeypatch):  # noqa: F811
+    app.tokens.add("g")
+    monkeypatch.setattr(app, "list_prints", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    status, body, _ = request(panel, "/api/prints", headers={"X-Token": "g"})
+    assert status == 500 and b"log" in body
+    assert any("falha em GET /api/prints" in line for line in app.log_lines)
+    monkeypatch.setattr(app, "list_prints", lambda: (_ for _ in ()).throw(FileNotFoundError("x")))
+    assert request(panel, "/api/prints", headers={"X-Token": "g"})[0] == 404
