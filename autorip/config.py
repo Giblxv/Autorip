@@ -127,6 +127,8 @@ class Settings:
     hot_folder: str = "hot_folder"
     output_folder: str = "saida"
     printed_folder: str = "impressos"
+    # Apaga PRTs impressos (e o .meta.json) com mais de N dias; 0 = nunca apagar.
+    printed_retention_days: int = 0
     done_folder: str = "feito"
     error_folder: str = "erro"
     # PRT em produção (.part). Vazio: a própria pasta de saída. Em outro disco
@@ -201,6 +203,7 @@ class Settings:
             number(name, 0, 200)
         number("ink_price_per_liter", 0, 1_000_000)
         number("film_price_per_m2", 0, 1_000_000)
+        number("printed_retention_days", 0, 3650, integer=True)
         number("white_choke_mm", 0, 2)
         number("small_drop_ratio", 0.05, 0.95)
         number("white_density", 0, 1)

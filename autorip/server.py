@@ -38,6 +38,7 @@ MAX_RECENT_ART = 500
 MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 LOW_DISK_BYTES = 3 * 1024 ** 3
 DISK_CHECK_SECONDS = 15.0
+PRINTED_CLEANUP_SECONDS = 3600.0
 MAX_STATE_HISTORY = 12
 # Até o Pillow 12, resize(RGBA) descartava reducing_gap ao converter para RGBa.
 # Preserve os mesmos pixels ao reduzir diretamente uma origem opaca.
@@ -1131,6 +1132,48 @@ class App:
             self._report("Impresso (agente)", name, name, *size_cm)
         return len(confirmed)
 
+    def _clean_printed(self, now=None, force=False):
+        """Apaga PRTs impressos antigos (opção, 0 = nunca). Só *.PRT comuns da pasta de impressos,
+        pela data da impressão; o .meta.json vai junto. No máximo uma vez por hora."""
+        clock = time.monotonic()
+        if not force and clock - self.__dict__.get("_printed_cleanup_at", -PRINTED_CLEANUP_SECONDS) < PRINTED_CLEANUP_SECONDS:
+            return 0
+        self._printed_cleanup_at = clock
+        with self.settings_lock:
+            days = self.s.printed_retention_days
+            folder = self.s.printed_folder
+        if not days:
+            return 0
+        limit = (time.time() if now is None else now) - days * 86400
+        removed, freed = 0, 0
+        with self.print_lock:                       # não apaga no meio de uma reimpressão
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                return 0
+            for entry in entries:
+                if not entry.name.lower().endswith(".prt"):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode) or info.st_mtime >= limit:
+                        continue
+                    os.remove(entry.path)
+                except OSError:
+                    continue                        # preso pelo PrintExp: tenta na próxima hora
+                removed += 1
+                freed += info.st_size
+                metadata = entry.path + ".meta.json"
+                try:
+                    if os.path.isfile(metadata) and not os.path.islink(metadata):
+                        os.remove(metadata)
+                except OSError:
+                    pass
+        if removed:
+            self.log(f"Limpeza: {removed} PRT(s) impressos com mais de {days} dia(s) apagados "
+                     f"({freed / 1024 ** 3:.2f} GB liberados)")
+        return removed
+
     def _scheduled_release(self, now=None):
         """Libera os segurados quando o relógio cruza ``hold_release_time`` (uma vez por dia).
 
@@ -1361,6 +1404,10 @@ class App:
                 self._watch_printed()
             except Exception as e:
                 self.log(f"Falha ao observar a pasta de impressos: {type(e).__name__}: {e}")
+            try:
+                self._clean_printed()
+            except Exception as e:
+                self.log(f"Falha na limpeza de impressos antigos: {type(e).__name__}: {e}")
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
                 hot_folder = self.s.hot_folder

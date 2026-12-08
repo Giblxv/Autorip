@@ -73,3 +73,10 @@ pode ser uma reposição intencional. Serve para conferir antes de imprimir em d
 Quando a pasta de saída (ou a temporária, se configurada) fica com menos de 3 GB livres, o cabeçalho do painel
 mostra **💾 N GB livres na pasta …**. Libere espaço antes que um RIP falhe; o RIP também confere o espaço
 necessário para cada PRT antes de começar.
+
+## Limpeza de impressos antigos
+
+Em Configurações › Pastas, **Apagar PRTs impressos com mais de N dias** (0 = nunca, o padrão) apaga, uma vez
+por hora, os PRTs da pasta de impressos cuja impressão passou de N dias, junto com o `.meta.json`. Só arquivos
+`.PRT` comuns daquela pasta (sem subpastas nem atalhos); um PRT preso pelo PrintExp fica para a próxima hora.
+O log informa quantos foram apagados e quanto espaço voltou.
