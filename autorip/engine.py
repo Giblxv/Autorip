@@ -132,9 +132,16 @@ def _high_bit_gray_to_8bit(image):
     alpha = (np.empty((height, width), dtype=np.uint8)
              if isinstance(key, (int, float)) and not isinstance(key, bool) else None)
     unit_float = False
+    full_scale = 65535
     if image.mode == "F":
         low, high = image.getextrema()
         unit_float = high is not None and high <= 1.0 and (low is None or low >= 0.0)
+    elif image.mode == "I":
+        # "I" é inteiro de 32 bits: amostras acima de 16 bits usam a faixa inteira do tipo,
+        # em vez de saturar tudo acima de 65535 em branco.
+        low, high = image.getextrema()
+        if high is not None and high > 65535:
+            full_scale = 2 ** 31 - 1
     for top in range(0, height, _HIGH_BIT_ROWS):
         band = image.crop((0, top, width, min(height, top + _HIGH_BIT_ROWS)))
         try:
@@ -146,8 +153,8 @@ def _high_bit_gray_to_8bit(image):
             scaled = np.nan_to_num(values.astype(np.float64), nan=0.0) * (255.0 if unit_float else 255.0 / 65535.0)
             out[rows] = np.clip(np.rint(scaled), 0, 255).astype(np.uint8)
         else:
-            wide = np.clip(values.astype(np.int64), 0, 65535)
-            out[rows] = ((wide * 255 + 32767) // 65535).astype(np.uint8)
+            wide = np.clip(values.astype(np.int64), 0, full_scale)
+            out[rows] = ((wide * 255 + full_scale // 2) // full_scale).astype(np.uint8)
         if alpha is not None:
             alpha[rows] = np.where(values == key, 0, 255).astype(np.uint8)
     gray = Image.fromarray(out, "L")

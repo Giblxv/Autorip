@@ -105,3 +105,41 @@ def test_arquivo_de_historico_estranho_e_ignorado(tmp_path):
     path.write_text(json.dumps({"version": 1, "items": [good, ["b" * 64, 20.0, "velho", now - 90_000, None],
                                                          ["curto", 1, "x", now, None], [1, 2, 3]]}))
     assert server._load_recent_art(str(path), now) == {("a" * 64, 20.0): ("a.png", now - 60, "k")}
+
+
+def test_recuperacao_do_journal_mantem_o_aviso(idle_app, sample_png, monkeypatch):
+    """Sucesso com a outbox falhando: depois do reinício, a integração ainda recebe repeated_of."""
+    import numpy as np
+    from autorip import integrations
+    from autorip.paths import file_sha256, write_archive_marker
+    from autorip.prt import PrtWriter
+    source = _copy(idle_app, sample_png, "rec.png")
+    output = os.path.join(idle_app.s.output_folder, "rec.PRT")
+    writer = PrtWriter(output, 300, 300, 1, 8)
+    writer.write_block([np.zeros((1, 8), dtype=np.uint8)] * 12)
+    writer.close()
+    info = {"width_cm": 1.0, "height_cm": 1.0, "dpi_x": 300, "dpi_y": 300, "n_rows": 1, "n_dots": 8, "has_alpha": True}
+    write_archive_marker(source, {"phase": "success", "target": "done", "output": "rec.PRT",
+                                  "output_dir": idle_app.s.output_folder, "output_sha256": file_sha256(output),
+                                  "job_id": "j-rec", "name": "rec.png", "info": info, "repeated_of": "a.png",
+                                  "metadata_written": True, "outbox_handled": False,
+                                  "source_signature": list(server._signature(source))})
+    idle_app.s.webhook_url = "https://example.invalid/hook"
+    idle_app.s.offline_mode = False
+    added = []
+    monkeypatch.setattr(integrations, "outbox_add", lambda home, job, info, services=None: added.append(job))
+    idle_app._recover_marked_source(source, idle_app.s)
+    assert added and added[0]["repeated_of"] == "a.png"
+
+
+def test_marcador_do_journal_registra_o_aviso(idle_app, sample_png, monkeypatch):
+    from autorip import paths as paths_module
+    written = []
+    real = server.write_archive_marker
+    monkeypatch.setattr(server, "write_archive_marker", lambda src, marker: (written.append(dict(marker)), real(src, marker))[1])
+    idle_app.enqueue(_copy(idle_app, sample_png, "a.png"), 20.0)
+    idle_app.enqueue(_copy(idle_app, sample_png, "b.png"), 20.0)
+    from tests.test_job_queue import drain
+    drain(idle_app)
+    assert any(m.get("name") == "b.png" and m.get("repeated_of") == "a.png" for m in written)
+    assert not any(m.get("name") == "a.png" and "repeated_of" in m for m in written)

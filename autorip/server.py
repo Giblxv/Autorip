@@ -637,6 +637,8 @@ class App:
                     try:
                         job = {"id": marker["job_id"], "name": marker.get("name", os.path.basename(source)),
                                "out": output or os.path.join(marker.get("output_dir", ""), marker.get("output", ""))}
+                        if isinstance(marker.get("repeated_of"), str) and marker["repeated_of"]:
+                            job["repeated_of"] = safe_filename(marker["repeated_of"])
                         integrations.outbox_add(self.home, job, info, services=services)
                     except Exception as outbox_error:
                         self.log(f"Recuperacao aguardando registro na outbox ({type(outbox_error).__name__}).")
@@ -1331,6 +1333,8 @@ class App:
                       "name": job["name"], "output_dir": settings.output_folder,
                       "started_ns": time.time_ns(), "metadata_written": False,
                       "outbox_handled": False, "source_signature": list(source_signature or ())}
+            if job.get("repeated_of"):
+                marker["repeated_of"] = job["repeated_of"]      # a recuperação mantém o aviso nas integrações
             source_preview = _SourcePreview()
             try:
                 if source_signature is None:
