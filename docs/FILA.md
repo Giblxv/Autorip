@@ -68,6 +68,8 @@ trabalho mostra **⚠ arte repetida** e o log registra de qual arquivo ela é c�
 pode ser uma reposição intencional. Serve para conferir antes de imprimir em dobro. A janela de 24 horas
 sobrevive a um reinício do AutoRIP (fica em `artes_recentes.json`). Reenviar o mesmo arquivo pela hot folder
 conta como repetição; só a recuperação automática de um trabalho interrompido não conta.
+O aviso também segue para as integrações: o webhook `rip_done` ganha o campo `repeated_of`, e os cartões
+de Trello, Notion e Jira trazem uma linha de atenção.
 
 ## Pouco espaço em disco
 
