@@ -23,7 +23,7 @@ function uploadResponse(path,options,headers,signal,keepAlive){
 }
 
 function uploadControls(){
- $("pickUploadFiles").disabled=$("pickUploadPhotos").disabled=$("uploadWidth").disabled=uploadRunning;
+ $("pickUploadFiles").disabled=$("pickUploadPhotos").disabled=$("uploadWidth").disabled=$("uploadNote").disabled=uploadRunning;
  $("sendUpload").disabled=uploadRunning||!uploadFiles.length;
 }
 function renderUploadSelection(){
@@ -61,7 +61,7 @@ function selectUploadFiles(files){
 async function sendSelectedUploads(){
  if(uploadRunning||!uploadFiles.length)return;
  if(!token){openUpload();return}
- const width=$("uploadWidth").value;
+ const width=$("uploadWidth").value,note=($("uploadNote")?.value||"").trim();
  if(width&&(!Number.isFinite(Number(width))||Number(width)<=0||Number(width)>300)){$("uploadStatus").textContent="Informe uma largura maior que zero e até 300 cm.";return}
  const session=token,epoch=++uploadEpoch,batch=[...uploadFiles],total=batch.reduce((sum,file)=>sum+file.size,0);
  const current=()=>!appClosed&&token===session&&epoch===uploadEpoch;
@@ -72,7 +72,7 @@ async function sendSelectedUploads(){
   for(const file of batch){
    if(!current())return;
    $("uploadStatus").textContent=`Enviando ${sent+1}/${batch.length}: ${file.name}`;
-   const r=await api(`/api/upload?name=${encodeURIComponent(file.name)}&width=${encodeURIComponent(width)}`,{
+   const r=await api(`/api/upload?name=${encodeURIComponent(file.name)}&width=${encodeURIComponent(width)}${note?`&note=${encodeURIComponent(note)}`:""}`,{
     method:"POST",body:file,signal:uploadController.signal,
     onUploadProgress:event=>{if(!current())return;const loaded=Math.min(event.loaded,file.size);$("uploadProgress").value=(bytes+loaded)/total;
      $("uploadStatus").textContent=loaded>=file.size?`Validando ${sent+1}/${batch.length} e adicionando à fila: ${file.name}`:

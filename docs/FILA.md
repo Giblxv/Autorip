@@ -130,7 +130,8 @@ todas as sessões.
 
 ## Observação do trabalho
 
-Cada trabalho tem **📝 Observação**: uma linha livre (cliente, número do pedido…), com até 120 caracteres. Ela aparece
+Dá para escrever a observação já no **📤 Enviar arquivos** (campo *Observação*, vale para todas as artes do envio;
+sobrevive a reinício) ou depois, no cartão. Cada trabalho tem **📝 Observação**: uma linha livre (cliente, número do pedido…), com até 120 caracteres. Ela aparece
 no cartão, na coluna **Observação** do relatório CSV (RIP, Erro e Cancelado) e nas integrações (`note` no webhook,
 "Obs.:" na descrição dos cartões). Deixe vazio para apagar. Para chegar às integrações mesmo se o AutoRIP reiniciar
 no meio do RIP, escreva a observação antes do trabalho começar.

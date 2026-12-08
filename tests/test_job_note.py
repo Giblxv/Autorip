@@ -1,5 +1,6 @@
 """Observação por trabalho (cliente, pedido): painel, relatório e integrações."""
 import json
+import os
 
 import pytest
 
@@ -72,3 +73,42 @@ def test_observacao_no_csv_nao_vira_formula(tmp_path):
     import io
     row = list(csv.reader(io.StringIO(text.lstrip("\ufeff")), delimiter=";"))[1]
     assert row[-1] == "'=HYPERLINK(\"x\")"
+
+
+def _upload(app, sample_png, note):
+    from pathlib import Path
+    raw = sample_png.read_bytes()
+
+    class Handler:
+        headers = {"Content-Length": str(len(raw))}
+
+        def _save_request_body(self, path, maximum):
+            Path(path).write_bytes(raw)
+    return app.receive_upload(Handler(), "pedido.png", "", note)
+
+
+def test_envio_com_observacao_e_reinicio(app_home, sample_png, monkeypatch):
+    """Ciclo 58: a observação do envio vai no trabalho e no sidecar (sobrevive a reinício)."""
+    with monkeypatch.context() as scoped:
+        scoped.setattr(server.threading.Thread, "start", lambda self: None)
+        paused = server.App()
+        job = _upload(paused, sample_png, "  Loja  Centro ")
+        assert job["note"] == "Loja Centro"
+        _, source, _, _ = paused.q.get_nowait()
+        resumed = server.App()
+        again = resumed._enqueue_manual_recovery(source)
+    assert again["note"] == "Loja Centro"
+
+
+def test_envio_recusa_observacao_longa_antes_de_ler_o_arquivo(idle_app, sample_png):
+    with pytest.raises(ValueError):
+        _upload(idle_app, sample_png, "x" * 121)
+    assert not os.listdir(idle_app.inbox) if os.path.isdir(idle_app.inbox) else True
+
+
+def test_endpoint_de_envio_com_observacao(panel, app, sample_png):  # noqa: F811
+    from urllib.parse import quote
+    app.tokens.add("up")
+    status, body, _ = request(panel, "/api/upload?name=a.png&note=" + quote("Pedido Nº 5"), "POST",
+                              sample_png.read_bytes(), {"X-Token": "up", "Content-Type": "application/octet-stream"})
+    assert status == 202 and json.loads(body)["note"] == "Pedido Nº 5"

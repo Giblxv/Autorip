@@ -738,8 +738,9 @@ class App:
                     continue
         return total
 
-    def receive_upload(self, handler, name, width_value):
+    def receive_upload(self, handler, name, width_value, note_value=""):
         width = _parse_width_cm(width_value)
+        note = _clean_note(note_value)
         raw_length = handler.headers.get("Content-Length", "0")
         if not raw_length.isdigit():
             raise ValueError("Content-Length invalido.")
@@ -761,12 +762,14 @@ class App:
                 with Image.open(temporary) as image:
                     image.verify()
                 # Persista a medida ANTES de tornar a imagem visível à recuperação.
-                write_json_atomic(request_path, {"version": 1, "width_cm": width,
-                                                "sha256": file_sha256(temporary)})
+                request = {"version": 1, "width_cm": width, "sha256": file_sha256(temporary)}
+                if note:
+                    request["note"] = note          # a recuperação após reinício mantém a observação
+                write_json_atomic(request_path, request)
                 with self.upload_lock:
                     try:
                         os.replace(temporary, path)
-                        return self.enqueue(path, width, move_to_done=True, _reservation=reservation)
+                        return self.enqueue(path, width, move_to_done=True, _reservation=reservation, note=note)
                     except BaseException:
                         # Não libere para recuperação uma imagem cujo pedido
                         # falhou; o sidecar e o restante são limpos abaixo.
@@ -784,6 +787,7 @@ class App:
     def _enqueue_manual_recovery(self, path):
         request_path = path + ".request.json"
         width = None  # Compatibilidade com uploads anteriores sem sidecar.
+        note = ""
         if os.path.lexists(request_path):
             try:
                 if os.path.islink(request_path) or os.path.getsize(request_path) > 8192:
@@ -798,6 +802,7 @@ class App:
                     raise ValueError("largura invalida")
                 if request.get("sha256") != file_sha256(path):
                     raise ValueError("identidade da imagem nao confere")
+                note = _clean_note(request.get("note", ""))
             except (OSError, ValueError, KeyError, TypeError):
                 with self.lock:
                     first_warning = request_path not in self.invalid_journal_alerts
@@ -808,7 +813,7 @@ class App:
                     self.log("ATENCAO: parametros de upload invalidos; arte preservada para revisao: "
                              + os.path.basename(path))
                 return None
-        return self.enqueue(path, width, move_to_done=True, _recovery=True)
+        return self.enqueue(path, width, move_to_done=True, _recovery=True, note=note)
 
     def list_hot_files(self):
         with self.settings_lock:
@@ -1046,10 +1051,13 @@ class App:
             control["queued"] = True
             self.q.put(control["item"])
 
-    def enqueue(self, path, width_cm=None, move_to_done=True, *, _reservation=None, _recovery=False):
+    def enqueue(self, path, width_cm=None, move_to_done=True, *, _reservation=None, _recovery=False, note=""):
         if width_cm is not None and (isinstance(width_cm, bool) or not isinstance(width_cm, (int, float)) or not math.isfinite(width_cm) or width_cm <= 0 or width_cm > 300):
             raise ValueError("A largura precisa estar entre 0 e 300 cm.")
+        note = _clean_note(note)
         job = dict(id=secrets.token_hex(8), name=safe_filename(os.path.basename(path)), status="fila", progress=0.0, out="", error="")
+        if note:
+            job["note"] = note          # antes de publicar: o worker grava a observação no marcador
         control = {"pause": threading.Event(), "cancel": threading.Event(), "queued": False,
                    "item": (job, path, width_cm, move_to_done)}
         source_key = _source_key(path)
@@ -2792,7 +2800,7 @@ class H(BaseHTTPRequestHandler):
                 name = safe_filename(q.get("name", ["arte.png"])[0])
                 if not name.lower().endswith(EXTS):
                     return self._send(400, {"error": "formato nao suportado"})
-                job = APP.receive_upload(self, name, q.get("width", [""])[0])
+                job = APP.receive_upload(self, name, q.get("width", [""])[0], q.get("note", [""])[0])
                 return self._send(202, job)
             if u.path == "/api/login":
                 if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
