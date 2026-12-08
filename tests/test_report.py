@@ -70,6 +70,39 @@ def test_leitura_limita_campos_csv_e_restaura_limite_global(tmp_path):
     assert csv.field_size_limit() == original_limit
 
 
+def test_leitura_respeita_orcamento_total_e_preserva_linhas_completas(tmp_path, monkeypatch):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    header = ";".join(report.HEADER) + "\n"
+    valid = "2026-12-08 10:00:00;RIP;antes.png;antes.PRT;30,00;20,00;3,00;ok\n"
+    later = "2026-12-08 10:01:00;RIP;depois.png;depois.PRT;30,00;20,00;3,00;ok\n"
+    budget = len((header + valid).encode("utf-8"))
+    path.write_text(header + valid + later, encoding="utf-8")
+    monkeypatch.setattr(report, "CSV_MAX_READ_BYTES", budget)
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert result[1:] == [["2026-12-08 10:00:00", "RIP", "antes.png", "antes.PRT", "30,00", "20,00", "3,00", "ok"]]
+
+
+def test_limite_total_que_corta_utf8_nao_perde_registro_previo(tmp_path, monkeypatch):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    header = ";".join(report.HEADER) + "\n"
+    valid = "2026-12-08 10:00:00;RIP;antes.png;antes.PRT;30,00;20,00;3,00;ok\n"
+    later = "2026-12-08 10:01:00;RIP;arte-ç.png;depois.PRT;30,00;20,00;3,00;ok\n"
+    budget = len((header + valid).encode("utf-8")) + 1
+    path.write_text(header + valid + later, encoding="utf-8")
+    monkeypatch.setattr(report, "CSV_MAX_READ_BYTES", budget)
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert len(result) == 2
+    assert result[1][2] == "antes.png"
+
+
 def test_producao_gera_linhas(app, sample_png):
     from conftest import wait_for_job
     job = app.enqueue(sample_png, move_to_done=False)

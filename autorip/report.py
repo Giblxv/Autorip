@@ -17,6 +17,8 @@ FIELDS = ("data_hora", "evento", "arquivo", "prt", "largura_cm", "altura_cm", "d
 HEADER = ("Data e hora", "Evento", "Arquivo", "PRT", "Largura (cm)", "Altura (cm)", "Duração (s)", "Observação")
 # csv.field_size_limit is process-wide; cap report fields while reading, then restore it.
 CSV_MAX_FIELD_SIZE = 64 * 1024
+# A monthly file can grow indefinitely; bound each daily export's disk and memory work.
+CSV_MAX_READ_BYTES = 64 * 1024 * 1024
 _lock = threading.Lock()
 
 
@@ -62,10 +64,17 @@ def day_csv(home, day):
     writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
     writer.writerow(HEADER)
     try:
-        with _lock, open(path, encoding="utf-8-sig", newline="") as source:
+        with _lock, open(path, "rb") as source:
+            # Read one bounded prefix. If decoding fails, keep the valid prefix so
+            # complete earlier records remain available to the daily export.
+            raw = source.read(CSV_MAX_READ_BYTES)
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                text = raw[:exc.start].decode("utf-8-sig")
             previous_limit = csv.field_size_limit(min(csv.field_size_limit(), CSV_MAX_FIELD_SIZE))
             try:
-                reader = csv.reader(source, delimiter=";", strict=True)
+                reader = csv.reader(io.StringIO(text, newline=""), delimiter=";", strict=True)
                 next(reader, None)
                 for row in reader:
                     # Relatórios anteriores à coluna Observação têm sete campos.
