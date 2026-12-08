@@ -67,3 +67,53 @@ def test_configuracao_e_painel():
     html = (Path(__file__).resolve().parents[1] / "autorip/ui/index.html").read_text(encoding="utf-8")
     assert '"hold_new_jobs"' in html and "controlQueue('pause_all')" in html and "▶ Liberar tudo" in html
     assert 'j.held?"▶ Liberar"' in html
+
+
+def test_reordenar_muda_a_ordem_do_rip(idle_app, sample_png, monkeypatch):  # noqa: F811
+    jobs = [idle_app.enqueue(source(idle_app, sample_png, f"o{i}.png")) for i in range(4)]
+    assert idle_app.move_job(jobs[3]["id"], "top")["position"] == 1
+    assert idle_app.move_job(jobs[0]["id"], "down")["position"] == 3
+    assert idle_app.move_job(jobs[2]["id"], "up")["position"] == 3      # [3, 1, 2, 0]
+    assert idle_app.move_job(jobs[3]["id"], "up")["position"] == 1       # já no topo
+    assert idle_app.move_job(jobs[0]["id"], "down")["position"] == 4     # já no fim
+    expected = [jobs[3], jobs[1], jobs[2], jobs[0]]
+    assert [job["id"] for job in idle_app.jobs] == [job["id"] for job in expected]
+    order = []
+    original = idle_app.rip.process
+    monkeypatch.setattr(idle_app.rip, "process",
+                        lambda path, *a, **k: (order.append(os.path.basename(path)), original(path, *a, **k))[1])
+    drain(idle_app)
+    assert order == ["o3.png", "o1.png", "o2.png", "o0.png"]
+
+
+def test_reordenar_ignora_pausados_e_itens_obsoletos(idle_app, sample_png):  # noqa: F811
+    jobs = [idle_app.enqueue(source(idle_app, sample_png, f"p{i}.png")) for i in range(3)]
+    idle_app.control_job(jobs[0]["id"], "pause")          # item continua no deque, sem valer
+    with pytest.raises(ValueError, match="aguardando"):
+        idle_app.move_job(jobs[0]["id"], "top")
+    moved = idle_app.move_job(jobs[2]["id"], "top")
+    assert moved["position"] == 1 and moved["waiting"] == 2
+    assert idle_app.q.qsize() == 3                         # obsoleto preservado no lugar
+    with pytest.raises(ValueError):
+        idle_app.move_job(jobs[1]["id"], "sideways")
+    drain(idle_app)
+    assert [job["status"] for job in jobs] == ["pausado", "pronto", "pronto"]
+
+
+def test_endpoint_de_mover(panel, app):  # noqa: F811
+    app.tokens.add("m")
+    assert request(panel, "/api/jobs/move", "POST", b'{"id":"x","where":"top"}')[0] == 401
+    status, body, _ = request(panel, "/api/jobs/move", "POST", b'{"id":"x","where":"top"}', {"X-Token": "m"})
+    assert status == 400 and "aguardando" in json.loads(body)["error"]
+
+
+def test_estado_mostra_posicao_na_espera(panel, app, sample_png, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(app, "_schedule_job", lambda control: control.update(queued=True) or app.q.put(control["item"]))
+    with app.lock:
+        app.q = __import__("queue").Queue()                       # worker real não consome esta fila
+    jobs = [app.enqueue(os.path.join(app.processing_folder, f"s{i}.png")) for i in range(3)]
+    app.move_job(jobs[2]["id"], "top")
+    app.tokens.add("s")
+    state = json.loads(request(panel, "/api/state", headers={"X-Token": "s"})[1])
+    positions = {job["name"]: job.get("position") for job in state["jobs"]}
+    assert positions == {"s2.png": 1, "s0.png": 2, "s1.png": 3}

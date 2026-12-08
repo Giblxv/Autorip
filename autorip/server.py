@@ -963,6 +963,48 @@ class App:
             self.log(f"Fila: cancelamento solicitado para {job['name']}")
             return dict(job)
 
+    def _waiting_items(self):
+        """Com self.lock: itens válidos da fila do worker, na ordem de execução."""
+        with self.q.mutex:
+            pending = list(self.q.queue)
+        return [item for item in pending
+                if self.job_controls.get(item[0].get("id"), {}).get("item") is item
+                and self.job_controls[item[0]["id"]]["queued"]
+                and item[0].get("status") == "fila"]
+
+    def move_job(self, job_id, where):
+        """Muda a posição de um trabalho que espera na fila (topo, subir, descer).
+
+        Reordena a própria fila do worker; o trabalho em processamento e os
+        pausados não se movem. A lista do painel acompanha a nova ordem.
+        """
+        if where not in ("top", "up", "down"):
+            raise ValueError("Posicao invalida.")
+        with self.lock:
+            job = next((item for item in self.jobs if item.get("id") == job_id), None)
+            control = self.job_controls.get(job_id)
+            if job is None or control is None or job.get("status") != "fila" or not control["queued"]:
+                raise ValueError("Só trabalhos aguardando na fila podem mudar de posição.")
+            live = self._waiting_items()
+            with self.q.mutex:
+                pending = self.q.queue
+                index = next(i for i, item in enumerate(live) if item[0] is job)
+                target = {"top": 0, "up": max(0, index - 1), "down": min(len(live) - 1, index + 1)}[where]
+                if target != index:
+                    live.insert(target, live.pop(index))
+                    ordered = iter(live)
+                    # Mantém itens obsoletos (já descartados pelo worker) onde estão.
+                    replaced = [next(ordered) if any(item is other for other in live) else item for item in pending]
+                    pending.clear()
+                    pending.extend(replaced)
+                order = [item[0] for item in live]
+            slots = [i for i, item in enumerate(self.jobs) if any(item is other for other in order)]
+            for slot, item in zip(slots, order):
+                self.jobs[slot] = item
+            if target != index:
+                self.log(f"Fila: {job['name']} na posição {target + 1} de {len(live)}")
+            return dict(job, position=target + 1, waiting=len(live))
+
     def control_queue(self, action):
         """Para (pausa) ou libera (retoma) de uma vez todos os trabalhos possíveis."""
         if action not in ("pause_all", "resume_all"):
@@ -1766,6 +1808,10 @@ class H(BaseHTTPRequestHandler):
                                             brand="AutoRIP", has_logo=False, locked=True))
             with APP.lock:
                 jobs = [dict(job) for job in APP._retained_jobs(MAX_STATE_HISTORY)]
+                positions = {item[0]["id"]: index for index, item in enumerate(APP._waiting_items(), 1)}
+                for job in jobs:
+                    if job.get("id") in positions:
+                        job["position"] = positions[job["id"]]
                 queue_used = APP._queue_used()
                 queue_preparing = len(APP._admission_reservations)
                 logs = list(APP.log_lines[-60:])
@@ -1960,6 +2006,13 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(job_id, str) or not isinstance(action, str):
                     raise ValueError("O controle precisa informar id e acao.")
                 return self._send(200, APP.control_job(job_id, action))
+            if u.path == "/api/jobs/move":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                data = self._json(max_bytes=2048)
+                job_id, where = data.get("id"), data.get("where")
+                if not isinstance(job_id, str) or not isinstance(where, str):
+                    raise ValueError("Informe o trabalho e a posicao.")
+                return self._send(200, APP.move_job(job_id, where))
             if u.path == "/api/jobs/control-all":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 action = self._json(max_bytes=2048).get("action")

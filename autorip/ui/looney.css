@@ -51,6 +51,7 @@ input[type=checkbox]{accent-color:var(--c)}input::placeholder{color:#af9dc9}
 @keyframes progressFlow{to{transform:translateX(34px)}}
 .job .eta{margin-left:8px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .job .job-size{display:block;margin-top:4px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.job .job-position{margin-left:6px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .job .job-size.warn{color:var(--y)}
 .drive-hot{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .drive-hot small{color:var(--muted);font-size:12px}
