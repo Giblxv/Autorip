@@ -79,3 +79,15 @@ def test_refaz_pelo_nome_real(idle_app, sample_png):
     with pytest.raises(FileNotFoundError):
         idle_app.redo_done_file("logo_v2.png")
     assert idle_app.redo_done_file("logo:v2.png")["status"] == "fila"
+
+
+def test_concluido_ordena_pela_hora_do_arquivamento(idle_app, sample_png):
+    """Codex #151: uma arte antiga recém-processada aparece no topo, não perdida no fim da lista."""
+    _done(idle_app, sample_png, "recente.png", age=10)
+    old = os.path.join(idle_app.s.hot_folder, "antiga.png")
+    shutil.copyfile(sample_png, old)
+    os.utime(old, (1_000_000, 1_000_000))
+    job = idle_app.enqueue(old, 3)
+    drain(idle_app)
+    assert job["status"] == "pronto"
+    assert idle_app.list_done_files()[0]["name"] == "antiga.png"

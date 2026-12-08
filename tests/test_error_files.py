@@ -60,14 +60,19 @@ def test_usa_o_nome_real_e_nao_o_rotulo(idle_app, sample_png):
 
 def test_lista_e_devolve_da_pasta_de_recuperacao(idle_app, sample_png):
     """Codex #150: se o arquivamento caiu em archive_recovery, a arte continua listada após reiniciar."""
-    recovery = os.path.join(idle_app.home, "archive_recovery")
+    recovery = os.path.join(idle_app.home, "archive_recovery_erros")
     os.makedirs(recovery, exist_ok=True)
+    concluded = os.path.join(idle_app.home, "archive_recovery")   # fallback de RIP que deu certo: fica de fora
+    os.makedirs(concluded, exist_ok=True)
+    shutil.copyfile(sample_png, os.path.join(concluded, "pronta.png"))
     shutil.copyfile(sample_png, os.path.join(recovery, "salva.png"))
     files = idle_app.list_error_files()
-    assert [(f["name"], f["where"]) for f in files] == [("salva.png", "recuperacao:archive_recovery")]
+    assert [(f["name"], f["where"]) for f in files] == [("salva.png", "recuperacao:archive_recovery_erros")]
     with pytest.raises(FileNotFoundError):
         idle_app.enqueue_error_file("salva.png")                 # não está na pasta de erros
     with pytest.raises(FileNotFoundError):
         idle_app.enqueue_error_file("salva.png", where="../etc")  # só pastas conhecidas
-    job = idle_app.enqueue_error_file("salva.png", "", "recuperacao:archive_recovery")
+    job = idle_app.enqueue_error_file("salva.png", "", "recuperacao:archive_recovery_erros")
     assert job["status"] == "fila" and not os.listdir(recovery)
+    with pytest.raises(FileNotFoundError):
+        idle_app.enqueue_error_file("pronta.png", "", "recuperacao:archive_recovery")

@@ -496,6 +496,11 @@ class App:
             archived = move_unique(source, target_folder)
             remove_archive_marker(source)
             self._cleanup_manual_folder(source)
+            if label == "pasta de concluidos":
+                try:
+                    os.utime(archived)     # "Concluídos" ordena pela hora em que terminou, não pela da arte
+                except OSError:
+                    pass
             with self.lock:
                 was_pending = self.archive_pending.pop(source, None) is not None
                 if job is not None:
@@ -508,7 +513,9 @@ class App:
         except Exception as primary_error:
             hot = os.path.normcase(os.path.realpath(self.s.hot_folder))
             recovery = None
-            for suffix in self.RECOVERY_FOLDERS:
+            # Erros vão para pastas próprias: só elas aparecem em "Pasta de erros", nunca um RIP que deu certo.
+            folders = self.ERROR_RECOVERY_FOLDERS if label == "pasta de erros" else self.RECOVERY_FOLDERS
+            for suffix in folders:
                 candidate = os.path.join(self.home, suffix)
                 if os.path.normcase(os.path.realpath(candidate)) != hot:
                     recovery = candidate
@@ -786,13 +793,14 @@ class App:
             return self._scan_hot_files(folder)
 
     RECOVERY_FOLDERS = ("archive_recovery", "archive_recovery_1", "archive_recovery_2")
+    ERROR_RECOVERY_FOLDERS = tuple(name + "_erros" for name in RECOVERY_FOLDERS)
 
     def _error_folders(self):
         """Pasta de erros e as pastas de recuperação (usadas quando o arquivamento normal falha)."""
         with self.settings_lock:
             folders = [("erros", os.path.realpath(self.s.error_folder))]
         folders += [("recuperacao:" + name, os.path.realpath(os.path.join(self.home, name)))
-                    for name in self.RECOVERY_FOLDERS]
+                    for name in self.ERROR_RECOVERY_FOLDERS]
         return folders
 
     @staticmethod
