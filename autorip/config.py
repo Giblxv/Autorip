@@ -83,6 +83,11 @@ class Settings:
     # PRT para printexp_host:printexp_port por TCP (protocolo do PrintExp não é
     # público; veja docs/PRINTEXP-TCP.md). Desligado por padrão.
     printexp_tcp_send: bool = False
+    # Volume de cada gota (picolitros) para estimar tinta: níveis 1, 2 e 3 do
+    # PRT (pequena, média, grande). Zero: mostra só gotas e cobertura.
+    ink_drop_small_pl: float = 0.0
+    ink_drop_medium_pl: float = 0.0
+    ink_drop_large_pl: float = 0.0
     # Atalho (.lnk) ou PrintExp.exe já existente, aberto pela aba "PrintExp" com
     # os parâmetros salvos dele. Vazio: procura um atalho "PrintExp" na Área de
     # Trabalho e no menu Iniciar.
@@ -182,6 +187,8 @@ class Settings:
         number("margin_top_in", 0, 10)
         number("margin_bottom_in", 0, 10)
         number("white_alpha_threshold", 0, 1)
+        for name in ("ink_drop_small_pl", "ink_drop_medium_pl", "ink_drop_large_pl"):
+            number(name, 0, 200)
         number("white_choke_mm", 0, 2)
         number("small_drop_ratio", 0.05, 0.95)
         number("white_density", 0, 1)

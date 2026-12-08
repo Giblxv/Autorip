@@ -1,0 +1,96 @@
+"""Estimativa de tinta e filme de um PRT pronto.
+
+Conta as gotas de cada canal direto no arquivo (quatro pontos de 2 bits por
+byte; níveis 1, 2 e 3 = gota pequena, média e grande) e converte em mililitros
+quando o volume de cada gota é informado nas configurações. O arquivo é lido em
+blocos e nunca é alterado; o resultado fica em cache pela identidade do arquivo.
+"""
+from __future__ import annotations
+
+import os
+import threading
+
+import numpy as np
+
+from .prt import HEADER_SIZE, read_header
+
+CHUNK_BYTES = 64 << 20
+PICOLITERS_PER_ML = 1e9
+
+# Para cada valor de byte: quantos dos quatro pontos têm nível 1, 2 e 3.
+_LEVELS = np.array([[sum(1 for shift in (6, 4, 2, 0) if (value >> shift) & 3 == level)
+                     for level in (1, 2, 3)] for value in range(256)], dtype=np.int64)
+
+_cache: dict = {}
+_cache_lock = threading.Lock()
+_count_lock = threading.Lock()
+
+
+def count_drops(path):
+    """Gotas por canal e nível: ``levels[canal] == [pequenas, médias, grandes]``."""
+    header = read_header(path)
+    rows, channels, plane = header["n_rows"], header["n_channels"], header["plane_bytes"]
+    histogram = np.zeros((channels, 256), dtype=np.int64)
+    rows_per_chunk = max(1, CHUNK_BYTES // (channels * plane))
+    data = np.memmap(path, dtype=np.uint8, mode="r", offset=HEADER_SIZE, shape=(rows, channels, plane))
+    try:
+        for start in range(0, rows, rows_per_chunk):
+            block = np.asarray(data[start:start + rows_per_chunk])
+            for channel in range(channels):
+                histogram[channel] += np.bincount(block[:, channel, :].ravel(), minlength=256)
+    finally:
+        del data
+    # O preenchimento no fim de cada linha é zero: não conta como gota.
+    levels = histogram @ _LEVELS
+    return dict(n_rows=rows, n_dots=header["n_dots"], n_channels=channels,
+                dpi_x=header["dpi_x"], dpi_y=header["dpi_y"], levels=levels.tolist())
+
+
+def cached_count(path):
+    info = os.stat(path, follow_symlinks=False)
+    key = (os.path.realpath(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    with _cache_lock:
+        if key in _cache:
+            return _cache[key]
+    with _count_lock:                      # um arquivo grande por vez
+        result = count_drops(path)
+    with _cache_lock:
+        if len(_cache) >= 64:
+            _cache.pop(next(iter(_cache)))
+        _cache[key] = result
+    return result
+
+
+def channel_names(settings, n_channels):
+    names = dict(enumerate(list(getattr(settings, "channel_order", ["K", "C", "M", "Y"]))[:4]))
+    for plane in getattr(settings, "white_planes", []) or []:
+        names[plane] = "Branco"
+    if getattr(settings, "print_mode", "dtf") == "dtf_uv":
+        names[getattr(settings, "varnish_plane", 5)] = "Verniz"
+    return [names.get(index, f"Canal {index + 1}") for index in range(n_channels)]
+
+
+def estimate(counts, names, drop_pl=(0.0, 0.0, 0.0), margins_cm=0.0):
+    """Resumo por canal (só os que têm tinta) e filme usado."""
+    area_dots = counts["n_rows"] * counts["n_dots"]
+    has_volume = any(volume > 0 for volume in drop_pl)
+    channels = []
+    total_ml = 0.0
+    for name, (small, medium, large) in zip(names, counts["levels"]):
+        drops = small + medium + large
+        if not drops:
+            continue
+        item = dict(name=name, drops=drops, coverage=round(100 * drops / area_dots, 2) if area_dots else 0.0)
+        if has_volume:
+            ml = (small * drop_pl[0] + medium * drop_pl[1] + large * drop_pl[2]) / PICOLITERS_PER_ML
+            item["ml"] = round(ml, 3)
+            total_ml += ml
+        channels.append(item)
+    width_cm = counts["n_dots"] / counts["dpi_x"] * 2.54
+    length_cm = counts["n_rows"] / counts["dpi_y"] * 2.54
+    result = dict(channels=channels, film_width_cm=round(width_cm, 2),
+                  film_length_cm=round(length_cm, 2),
+                  film_m2=round(width_cm * length_cm / 10_000, 4))
+    if has_volume:
+        result["total_ml"] = round(total_ml, 3)
+    return result

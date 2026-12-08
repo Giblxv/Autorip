@@ -18,7 +18,7 @@ from .watcher import EXTS, FolderWake, _signature, _stable_files
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
-from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts
+from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink
 from .mobile_access import MobileAccess
 from PIL import ImageDraw, ImageOps
 from .imaging import Image
@@ -1418,6 +1418,17 @@ class App:
                     self.log(f"Aviso: PRT movido, mas metadados auxiliares nao foram arquivados ({type(exc).__name__}).")
         self.log(f"Impresso: {os.path.basename(f)}")
 
+    def ink_estimate(self, name):
+        """Gotas, cobertura e (com volumes configurados) mL por canal de um PRT da fila."""
+        f = self._print_file(name)
+        with self.settings_lock:
+            settings = self.s
+        counts = ink.cached_count(f)
+        drops = (settings.ink_drop_small_pl, settings.ink_drop_medium_pl, settings.ink_drop_large_pl)
+        result = ink.estimate(counts, ink.channel_names(settings, counts["n_channels"]), drops)
+        result["name"] = os.path.basename(f)
+        return result
+
     def list_printed(self, limit=MAX_PRINTED_HISTORY):
         """Últimos PRTs marcados como impressos (mais recentes primeiro), para reimprimir."""
         with self.settings_lock:
@@ -1925,6 +1936,15 @@ class H(BaseHTTPRequestHandler):
                                         ai_providers=getattr(APP,"ai_provider_summary",[])), conditional=True)
         if u.path == "/api/prints":
             return self._send(200, APP.list_prints(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
+        if u.path == "/api/prints/ink":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            name = parse_qs(u.query).get("name", [""])[0]
+            try:
+                return self._send(200, APP.ink_estimate(name))
+            except FileNotFoundError:
+                return self._send(404, {"error": "PRT não encontrado na fila."})
+            except (OSError, ValueError) as exc:
+                return self._send(400, {"error": f"Não foi possível ler o PRT: {exc}"})
         if u.path == "/api/prints/history":
             return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/hot-files":
