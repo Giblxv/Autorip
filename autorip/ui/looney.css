@@ -109,3 +109,6 @@ body.ripping #head{opacity:1;animation:headPass 1.6s cubic-bezier(.45,0,.55,1) i
 
 .job .job-repeated{margin-left:6px;font-size:12px;font-weight:700;color:#fbbf24}
 #daySummary{margin-left:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+#printedFilter{width:100%;max-width:320px;margin:4px 0 8px;padding:8px 10px;border-radius:10px;border:2px solid var(--muted);background:transparent;color:inherit;font:inherit}
+.printed-row[hidden]{display:none}
+.printed-row button{flex-shrink:0;white-space:nowrap}
