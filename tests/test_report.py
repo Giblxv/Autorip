@@ -8,6 +8,7 @@ import pytest
 
 from autorip import report
 from test_server import panel, request  # noqa: F401 - fixture
+from test_job_queue import drain, idle_app  # noqa: F401 - fixture
 
 
 def rows(text):
@@ -76,3 +77,43 @@ def test_nomes_nao_viram_formula_no_excel(tmp_path):
     table = rows(report.day_csv(str(tmp_path), day))[1:]
     assert [row[2] for row in table] == ["'=HYPERLINK(\"http://x\")", "'@soma linha"]
     assert [row[3] for row in table] == ["'+cmd.PRT", "'-1.PRT"]
+
+
+def test_impressos_movidos_pelo_agente_entram_no_relatorio(idle_app, sample_png):  # noqa: F811
+    import shutil
+    app = idle_app                                              # sem threads disputando a varredura
+    folder = app.s.printed_folder
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "antigo.PRT"), "wb") as old:
+        old.write(b"x")
+    assert app._watch_printed(now=0.0) == 0                     # só memoriza
+    job = app.enqueue(sample_png, move_to_done=False)
+    drain(app)
+    name = os.path.basename(job["out"])
+    app.mark_printed(name)                                      # pelo painel: já registrado
+    shutil.copyfile(os.path.join(folder, name), os.path.join(folder, "agente.PRT"))
+    assert app._watch_printed(now=10.0) == 0                    # antes do intervalo
+    assert app._watch_printed(now=100.0) == 0                   # visto uma vez: espera confirmar
+    assert app._watch_printed(now=200.0) == 1
+    events = [(row[1], row[2]) for row in rows(report.day_csv(app.home, time.strftime("%Y-%m-%d")))[1:]]
+    assert ("Impresso (agente)", "agente.PRT") in events
+    assert [e for e in events if e[0].startswith("Impresso")].count(("Impresso", name)) == 1
+    assert ("Impresso (agente)", name) not in events            # sem duplicar o do painel
+    assert app._watch_printed(now=300.0) == 0
+
+
+def test_marcado_no_meio_da_varredura_nao_duplica(idle_app, sample_png):  # noqa: F811
+    app = idle_app
+    os.makedirs(app.s.printed_folder, exist_ok=True)
+    app._watch_printed(now=0.0)
+    job = app.enqueue(sample_png, move_to_done=False)
+    drain(app)
+    name = os.path.basename(job["out"])
+    import shutil
+    shutil.move(job["out"], os.path.join(app.s.printed_folder, name))  # aparece sem dono ainda
+    assert app._watch_printed(now=100.0) == 0
+    with app.lock:
+        app._printed_by_panel.add(name)                         # o painel registra logo depois
+    assert app._watch_printed(now=200.0) == 0
+    events = [row[1] for row in rows(report.day_csv(app.home, time.strftime("%Y-%m-%d")))[1:]]
+    assert "Impresso (agente)" not in events

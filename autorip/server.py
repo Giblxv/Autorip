@@ -40,6 +40,7 @@ OPAQUE_THUMBNAIL_REDUCING_GAP = 2.0 if int(Image.__version__.split('.', 1)[0]) >
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
 MAX_PRINTED_HISTORY = 40
+PRINTED_SCAN_SECONDS = 30.0
 SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key")
 
 
@@ -346,6 +347,7 @@ class App:
         self.upload_lock = threading.Lock()
         self.upload_receive_lock = threading.Lock()
         self.login_attempts = {}
+        self._printed_by_panel = set()
         self.archive_pending = {}
         self.invalid_journal_alerts = set()
         self.queued_sources = set()
@@ -1029,6 +1031,39 @@ class App:
         self.log(f"Fila: {'parada' if single == 'pause' else 'liberada'} ({changed} trabalho(s))")
         return {"action": action, "changed": changed}
 
+    def _watch_printed(self, now=None):
+        """Registra no relatório os PRTs que chegam à pasta de impressos por fora
+        do painel (agente PrintExp). A primeira leitura só memoriza o que já existe.
+
+        Um nome novo só conta depois de aparecer em duas varreduras sem ter sido
+        marcado pelo painel: um "✔ Impresso" no meio da varredura não duplica.
+        """
+        now = time.monotonic() if now is None else now
+        if now < getattr(self, "_printed_next_scan", 0.0):
+            return 0
+        self._printed_next_scan = now + PRINTED_SCAN_SECONDS
+        with self.settings_lock:
+            folder = self.s.printed_folder
+        try:
+            names = {entry.name for entry in os.scandir(folder)
+                     if entry.name.lower().endswith(".prt") and entry.is_file(follow_symlinks=False)}
+        except OSError:
+            return 0
+        if getattr(self, "_printed_folder", None) != folder:
+            self._printed_folder, self._printed_known, self._printed_pending = folder, names, set()
+            return 0
+        with self.lock:
+            ours = set(self._printed_by_panel)
+            self._printed_by_panel &= names              # some quando sai da pasta
+        fresh = names - self._printed_known - ours
+        confirmed = sorted(self._printed_pending & fresh)
+        self._printed_pending = fresh - set(confirmed)
+        self._printed_known = (self._printed_known & names) | set(confirmed) | ours
+        for name in confirmed:
+            size_cm = self._read_output_metadata(os.path.join(folder, name)) or (None, None)
+            self._report("Impresso (agente)", name, name, *size_cm)
+        return len(confirmed)
+
     def _scheduled_release(self, now=None):
         """Libera os segurados quando o relógio cruza ``hold_release_time`` (uma vez por dia).
 
@@ -1255,6 +1290,10 @@ class App:
                 self._scheduled_release()
             except Exception as e:
                 self.log(f"Falha na liberação programada: {type(e).__name__}: {e}")
+            try:
+                self._watch_printed()
+            except Exception as e:
+                self.log(f"Falha ao observar a pasta de impressos: {type(e).__name__}: {e}")
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
                 hot_folder = self.s.hot_folder
@@ -1449,6 +1488,8 @@ class App:
                 except Exception as exc:
                     self.log(f"Aviso: PRT movido, mas metadados auxiliares nao foram arquivados ({type(exc).__name__}).")
         self.log(f"Impresso: {os.path.basename(f)}")
+        with self.lock:
+            self._printed_by_panel.add(os.path.basename(moved))
         self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm)
 
     def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None):
