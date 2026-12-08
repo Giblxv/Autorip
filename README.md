@@ -1,4 +1,4 @@
-# AutoRIP 0.8.92 — automação de pré-impressão DTF / DTF UV
+# AutoRIP 0.8.93 — automação de pré-impressão DTF / DTF UV
 
 O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte cores, prepara a base branca e gera arquivos `.PRT` para fluxo com PrintExp. Ele não substitui o software/driver do fabricante e **o formato PRT deste projeto foi inferido de uma referência, não de uma especificação oficial**. Antes de produção, valide em uma impressora de teste: abertura no PrintExp, ordem de canais, dimensão, escala, branco, orientação e densidade. Comece com material de baixo custo; o arquivo pode não ser compatível com todo equipamento.
 
@@ -126,6 +126,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
+- **0.8.93:** **Fila no controle**: reordenar (⏭ Próximo, Antes, Depois) com a posição de cada trabalho, parar e liberar a fila inteira, segurar trabalhos novos até liberar (com horário programado), 💧 tinta e filme por PRT, histórico de impressos com reimpressão, relatório do dia em CSV e exportar/importar configurações. Motor RIP inalterado. [Notas](docs/releases/v0.8.93.md).
 - **0.8.92:** **Sessões com limite e expiração**: cada login vale até 30 dias sem uso e o painel guarda no máximo 256 sessões (cai a usada há mais tempo); o controle de tentativas de senha não acumula IPs. **Acessibilidade** (branch `work`): link "Ir para o painel" ao apertar Tab. Motor RIP inalterado. [Notas](docs/releases/v0.8.92.md).
 - **0.8.91:** **Envio experimental ao PrintExp por TCP**: opção (desligada por padrão) que põe o botão 📡 Enviar ao PrintExp nos trabalhos prontos; manda o PRT ao IPv4/porta configurados (aceita 127.0.0.1 para o PrintExp no mesmo computador) e registra a resposta no log, sem reenviar sozinho. Motor RIP inalterado. [Notas](docs/releases/v0.8.91.md).
 - **0.8.90:** **PrintExp sempre na aba**: com o PrintExp aberto, ele fica encaixado na aba 🖨 PrintExp o tempo todo; a aba AutoRIP o deixa logo atrás, sem desencaixar (Desencaixar devolve a janela normal). Corrige a aba vazia: a janela certa do PrintExp é escolhida (programas Delphi têm uma janela de aplicação invisível de tamanho zero) e o encaixe é conferido. Botão Diagnóstico. Motor RIP inalterado. [Notas](docs/releases/v0.8.90.md).
