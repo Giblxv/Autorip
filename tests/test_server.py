@@ -1,6 +1,7 @@
 import json
 import io
 import os
+import socket
 import sys
 import time
 import threading
@@ -193,6 +194,28 @@ def test_post_content_length_decimal_excessivo_nao_interrompe_handler():
     assert handler.rfile is original
     snapshot = metrics.snapshot()
     assert snapshot["started"] == snapshot["completed"] == 1
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        b"Content-Length: 0\r\nContent-Length: 0\r\n",
+        b"Content-Length: 0\r\nTransfer-Encoding: chunked\r\n",
+    ],
+)
+def test_post_rejeita_framing_ambiguo_e_fecha_conexao(panel, headers):
+    porta = int(panel.rsplit(":", 1)[1])
+    request_bytes = b"POST /api/state HTTP/1.1\r\nHost: localhost:%d\r\n%s\r\n" % (porta, headers)
+    with socket.create_connection(("127.0.0.1", porta), timeout=5) as client:
+        client.sendall(request_bytes)
+        response = bytearray()
+        while True:
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            response.extend(chunk)
+    assert response.startswith(b"HTTP/1.0 400")
+    assert b"duplicado" in response.lower() or b"transfer-encoding" in response.lower()
 
 
 def test_painel_rejeita_host_remoto_e_porta_incorreta(panel):

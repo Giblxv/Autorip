@@ -67,6 +67,23 @@ def _is_ascii_decimal(value):
     return isinstance(value, str) and bool(value) and value.isascii() and value.isdigit()
 
 
+def _validate_request_framing(headers):
+    """Rejeita framing ambíguo antes de ler um corpo de POST."""
+    get_all = getattr(headers, "get_all", None)
+    content_lengths = list(get_all("Content-Length") or []) if get_all else []
+    if not content_lengths:
+        value = headers.get("Content-Length")
+        if value is not None:
+            content_lengths = [value]
+    if len(content_lengths) > 1:
+        raise ValueError("Content-Length duplicado nao e aceito.")
+    transfer_encodings = list(get_all("Transfer-Encoding") or []) if get_all else []
+    if not transfer_encodings and headers.get("Transfer-Encoding") is not None:
+        transfer_encodings = [headers.get("Transfer-Encoding")]
+    if transfer_encodings:
+        raise ValueError("Transfer-Encoding nao e suportado em requisicoes.")
+
+
 def _clean_note(value):
     """Uma linha de texto: sem caracteres de controle, espaços colapsados, no máximo MAX_NOTE_LENGTH."""
     if value is None:
@@ -2711,11 +2728,18 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         SERVER_METRICS.begin()
-        raw_length = self.headers.get("Content-Length", "0")
         raw = self.rfile
+        try:
+            _validate_request_framing(self.headers)
+        except ValueError as exc:
+            self.close_connection = True
+            return self._send(400, {"error": str(exc)})
+        raw_length = self.headers.get("Content-Length", "0")
         try:
             body_length = int(raw_length) if _is_ascii_decimal(raw_length) else 0
         except ValueError:  # Python limita conversões de decimais extremamente longos.
+            body_length = MAX_DRAIN_BYTES + 1
+        except OverflowError:  # Python limita conversões de decimais extremamente longos.
             body_length = MAX_DRAIN_BYTES + 1
         self.rfile = _RequestBody(raw, body_length)
         try:
