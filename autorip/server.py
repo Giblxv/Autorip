@@ -35,7 +35,11 @@ MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
 DUPLICATE_WINDOW_SECONDS = 24 * 3600
 MAX_RECENT_ART = 500
+RECENT_ART_FILE = "artes_recentes.json"
 MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
+LOW_DISK_BYTES = 3 * 1024 ** 3
+DISK_CHECK_SECONDS = 15.0
+PRINTED_CLEANUP_SECONDS = 3600.0
 MAX_STATE_HISTORY = 12
 # Até o Pillow 12, resize(RGBA) descartava reducing_gap ao converter para RGBa.
 # Preserve os mesmos pixels ao reduzir diretamente uma origem opaca.
@@ -118,6 +122,31 @@ def _stamp_printed(path):
             os.utime(path)
     except OSError:
         pass                                    # arquivo preso pelo PrintExp: fica a data antiga
+
+
+def _load_recent_art(path, now):
+    """Histórico de artes das últimas 24 h; arquivo ausente ou estranho vira histórico vazio."""
+    try:
+        if os.path.islink(path) or os.path.getsize(path) > 4 * 1024 * 1024:
+            return {}
+        with open(path, encoding="utf-8") as source:
+            data = json.load(source)
+    except (OSError, ValueError):
+        return {}
+    recent = {}
+    items = data.get("items") if isinstance(data, dict) and data.get("version") == 1 else None
+    for item in items if isinstance(items, list) else []:
+        if not (isinstance(item, list) and len(item) == 5):
+            continue
+        digest, width, name, seen, source = item
+        if (isinstance(digest, str) and len(digest) == 64 and isinstance(name, str)
+                and (width is None or (isinstance(width, (int, float)) and not isinstance(width, bool)))
+                and isinstance(seen, (int, float)) and not isinstance(seen, bool)
+                and 0 <= now - seen <= DUPLICATE_WINDOW_SECONDS and (source is None or isinstance(source, str))):
+            recent[(digest, width)] = (name, float(seen), source)
+    while len(recent) > MAX_RECENT_ART:
+        del recent[next(iter(recent))]
+    return recent
 
 
 def _art_key(path, width_cm):
@@ -375,7 +404,10 @@ class App:
         self.queued_sources = set()
         self._admission_reservations = set()
         self.source_jobs = {}
-        self._recent_art = {}
+        self._recent_art = _load_recent_art(os.path.join(self.home, RECENT_ART_FILE), time.time())
+        self._recent_art_seq = 0
+        self._recent_art_saved = 0
+        self._recent_art_save_lock = threading.Lock()
         self.job_controls = {}
         self._watch_locks = []
         self._output_locks = []
@@ -729,7 +761,7 @@ class App:
                     self.log("ATENCAO: parametros de upload invalidos; arte preservada para revisao: "
                              + os.path.basename(path))
                 return None
-        return self.enqueue(path, width, move_to_done=True)
+        return self.enqueue(path, width, move_to_done=True, _recovery=True)
 
     def list_hot_files(self):
         with self.settings_lock:
@@ -871,7 +903,7 @@ class App:
             control["queued"] = True
             self.q.put(control["item"])
 
-    def enqueue(self, path, width_cm=None, move_to_done=True, *, _reservation=None):
+    def enqueue(self, path, width_cm=None, move_to_done=True, *, _reservation=None, _recovery=False):
         if width_cm is not None and (isinstance(width_cm, bool) or not isinstance(width_cm, (int, float)) or not math.isfinite(width_cm) or width_cm <= 0 or width_cm > 300):
             raise ValueError("A largura precisa estar entre 0 e 300 cm.")
         job = dict(id=secrets.token_hex(8), name=safe_filename(os.path.basename(path)), status="fila", progress=0.0, out="", error="")
@@ -893,7 +925,7 @@ class App:
                 self._admission_reservations.remove(_reservation)
             elif self._queue_used() >= MAX_PENDING_JOBS:
                 raise QueueFullError("Fila cheia: aguarde um trabalho terminar antes de enviar mais artes.")
-            self._note_repeated_art(job, art_key, time.time(), source_key)
+            art_snapshot = self._note_repeated_art(job, art_key, time.time(), source_key, recovery=_recovery)
             self.queued_sources.add(source_key)
             self.source_jobs[source_key] = job
             self.job_controls[job["id"]] = control
@@ -903,25 +935,64 @@ class App:
                 self.log(f"Fila: {job['name']} aguardando liberação")
             else:
                 self._schedule_job(control)
+        self._save_recent_art(art_snapshot)
         return job
 
-    def _note_repeated_art(self, job, art_key, now, source_key=None):
+    def _note_repeated_art(self, job, art_key, now, source_key=None, recovery=False):
         """Com self.lock: avisa (sem bloquear) se a mesma arte e largura entrou nas últimas 24 h.
 
-        O mesmo arquivo voltando à fila (recuperação depois de erro ou reinício) não conta."""
+        Só a recuperação do mesmo arquivo (erro ou reinício no meio do trabalho) não conta; reenviar
+        o mesmo arquivo pela hot folder conta. Devolve um retrato para gravar fora do lock."""
         if art_key is None:
-            return
+            return None
         recent = self.__dict__.setdefault("_recent_art", {})
         for key in [k for k, (_, seen, _) in recent.items() if now - seen > DUPLICATE_WINDOW_SECONDS]:
             del recent[key]
         previous = recent.pop(art_key, None)
-        if previous is not None and previous[2] != source_key:
+        if previous is not None and not (recovery and previous[2] == source_key):
             job["repeated_of"] = previous[0]
             self.log(f"Aviso: {job['name']} é a mesma arte de {previous[0]} enviada há "
                      f"{max(1, round((now - previous[1]) / 60))} min — confira antes de imprimir")
         recent[art_key] = (job["name"], now, source_key)
         while len(recent) > MAX_RECENT_ART:
             del recent[next(iter(recent))]
+        self._recent_art_seq = self.__dict__.get("_recent_art_seq", 0) + 1
+        return self._recent_art_seq, [[k[0], k[1], *v] for k, v in recent.items()]
+
+    def _save_recent_art(self, snapshot):
+        """Grava o histórico de artes (sobrevive a um reinício); falha de disco não para a fila."""
+        if snapshot is None or "_recent_art_save_lock" not in self.__dict__:
+            return
+        seq, items = snapshot
+        with self._recent_art_save_lock:
+            if seq <= self._recent_art_saved:
+                return                              # um retrato mais novo já foi gravado
+            try:
+                write_json_atomic(os.path.join(self.home, RECENT_ART_FILE), {"version": 1, "items": items})
+                self._recent_art_saved = seq
+            except (OSError, ValueError, TypeError):
+                pass
+
+    def disk_warning(self, now=None):
+        """Aviso no painel antes de um RIP falhar por falta de espaço (cache curto: pasta de rede pode ser lenta)."""
+        now = time.monotonic() if now is None else now
+        cached = self.__dict__.get("_disk_cache")
+        if cached and now - cached[0] < DISK_CHECK_SECONDS:
+            return cached[1]
+        with self.settings_lock:
+            folders = [("saída", self.s.output_folder)]
+            if getattr(self.s, "temp_folder", ""):
+                folders.append(("temporária", self.s.temp_folder))
+        warning = None
+        for label, folder in folders:
+            try:
+                free = shutil.disk_usage(folder).free
+            except (OSError, ValueError):
+                continue
+            if free < LOW_DISK_BYTES and (warning is None or free < warning["free_bytes"]):
+                warning = dict(folder=label, free_bytes=free, free_gb=round(free / 1024 ** 3, 1))
+        self._disk_cache = (now, warning)
+        return warning
 
     def _release_source(self, path):
         source_key = _source_key(path)
@@ -1087,6 +1158,7 @@ class App:
         self._printed_next_scan = now + PRINTED_SCAN_SECONDS
         with self.settings_lock:
             folder = self.s.printed_folder
+            output_folder = self.s.output_folder
         try:
             names = {entry.name for entry in os.scandir(folder)
                      if entry.name.lower().endswith(".prt") and entry.is_file(follow_symlinks=False)}
@@ -1103,10 +1175,78 @@ class App:
         self._printed_pending = fresh - set(confirmed)
         self._printed_known = (self._printed_known & names) | set(confirmed) | ours
         for name in confirmed:
+            self._adopt_orphan_metadata(output_folder, folder, name)
             _stamp_printed(os.path.join(folder, name))
-            size_cm = self._read_output_metadata(os.path.join(folder, name)) or (None, None)
+            size_cm = self._printed_size_cm(os.path.join(folder, name))
             self._report("Impresso (agente)", name, name, *size_cm)
         return len(confirmed)
+
+    def _adopt_orphan_metadata(self, output_folder, printed_folder, name):
+        """O agente move só o .PRT: leva junto o .meta.json que ficou órfão na saída."""
+        orphan = os.path.join(output_folder, name + ".meta.json")
+        target = os.path.join(printed_folder, name + ".meta.json")
+        with self.print_lock:
+            try:
+                if (os.path.lexists(os.path.join(output_folder, name)) or os.path.lexists(target)
+                        or os.path.islink(orphan) or not os.path.isfile(orphan)):
+                    return False
+                move_unique(orphan, printed_folder, name + ".meta.json")
+                return True
+            except OSError:
+                return False                        # fica para a limpeza manual; o relatório usa o cabeçalho
+
+    def _printed_size_cm(self, path):
+        """Medidas do PRT: o agente move só o .PRT, então sem .meta.json lê o cabeçalho."""
+        size_cm = self._read_output_metadata(path)
+        if size_cm is not None:
+            return size_cm
+        try:
+            header = read_header(path)
+            return (header["n_dots"] / header["dpi_x"] * 2.54, header["n_rows"] / header["dpi_y"] * 2.54)
+        except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError):
+            return (None, None)
+
+    def _clean_printed(self, now=None, force=False):
+        """Apaga PRTs impressos antigos (opção, 0 = nunca). Só *.PRT comuns da pasta de impressos,
+        pela data da impressão; o .meta.json vai junto. No máximo uma vez por hora."""
+        clock = time.monotonic()
+        if not force and clock - self.__dict__.get("_printed_cleanup_at", -PRINTED_CLEANUP_SECONDS) < PRINTED_CLEANUP_SECONDS:
+            return 0
+        self._printed_cleanup_at = clock
+        with self.settings_lock:
+            days = self.s.printed_retention_days
+            folder = self.s.printed_folder
+        if not days:
+            return 0
+        limit = (time.time() if now is None else now) - days * 86400
+        removed, freed = 0, 0
+        with self.print_lock:                       # não apaga no meio de uma reimpressão
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                return 0
+            for entry in entries:
+                if not entry.name.lower().endswith(".prt"):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode) or info.st_mtime >= limit:
+                        continue
+                    os.remove(entry.path)
+                except OSError:
+                    continue                        # preso pelo PrintExp: tenta na próxima hora
+                removed += 1
+                freed += info.st_size
+                metadata = entry.path + ".meta.json"
+                try:
+                    if os.path.isfile(metadata) and not os.path.islink(metadata):
+                        os.remove(metadata)
+                except OSError:
+                    pass
+        if removed:
+            self.log(f"Limpeza: {removed} PRT(s) impressos com mais de {days} dia(s) apagados "
+                     f"({freed / 1024 ** 3:.2f} GB liberados)")
+        return removed
 
     def _scheduled_release(self, now=None):
         """Libera os segurados quando o relógio cruza ``hold_release_time`` (uma vez por dia).
@@ -1338,6 +1478,10 @@ class App:
                 self._watch_printed()
             except Exception as e:
                 self.log(f"Falha ao observar a pasta de impressos: {type(e).__name__}: {e}")
+            try:
+                self._clean_printed()
+            except Exception as e:
+                self.log(f"Falha na limpeza de impressos antigos: {type(e).__name__}: {e}")
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
                 hot_folder = self.s.hot_folder
@@ -1383,7 +1527,7 @@ class App:
         for p, _ in _stable_files(recovery_candidates, wait=0.5):
             if not self._recover_marked_source(p, settings) and auto:
                 try:
-                    self.enqueue(p, move_to_done=True)
+                    self.enqueue(p, move_to_done=True, _recovery=True)
                 except QueueFullError:
                     continue
         if auto and self._has_capacity():
@@ -2083,6 +2227,7 @@ class H(BaseHTTPRequestHandler):
                 has_logo = (not os.path.islink(brand_path) and not os.path.islink(logo_path)
                             and os.path.isfile(logo_path)
                             and os.path.commonpath((os.path.realpath(APP.home), brand_dir)) == os.path.realpath(APP.home))
+            disk_low = APP.disk_warning()
             try:
                 pending = APP._outbox_counter.count(APP.home)
             except Exception:
@@ -2092,7 +2237,7 @@ class H(BaseHTTPRequestHandler):
                                         hot_folder_drive=cloud_drive.is_drive_path(hot_folder),
                                         icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
                                         queue_used=queue_used, queue_limit=MAX_PENDING_JOBS,
-                                        queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready,
+                                        queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
                                         ai_providers=getattr(APP,"ai_provider_summary",[])), conditional=True)
         if u.path == "/api/prints":
             return self._send(200, APP.list_prints(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
@@ -2114,6 +2259,13 @@ class H(BaseHTTPRequestHandler):
                 # não o do celular: o nome do arquivo diz qual dia veio.
                 return self._send(200, body, "text/csv; charset=utf-8",
                                   headers={"Content-Disposition": f'attachment; filename="autorip-{day}.csv"'})
+            except (ValueError, OSError) as exc:
+                return self._send(400, {"error": str(exc)})
+        if u.path == "/api/report/summary":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
+            try:
+                return self._send(200, report.day_summary(APP.home, day))
             except (ValueError, OSError) as exc:
                 return self._send(400, {"error": str(exc)})
         if u.path == "/api/prints/history":

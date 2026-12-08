@@ -65,5 +65,24 @@ e o registra como *Impresso (agente)*.
 
 Quando a mesma arte (conteúdo idêntico) entra de novo na fila com a mesma largura dentro de 24 horas, o
 trabalho mostra **⚠ arte repetida** e o log registra de qual arquivo ela é cópia. O aviso não bloqueia nada:
-pode ser uma reposição intencional. Serve para conferir antes de imprimir em dobro. O mesmo arquivo voltando
-à fila depois de um erro ou reinício não conta como repetição.
+pode ser uma reposição intencional. Serve para conferir antes de imprimir em dobro. A janela de 24 horas
+sobrevive a um reinício do AutoRIP (fica em `artes_recentes.json`). Reenviar o mesmo arquivo pela hot folder
+conta como repetição; só a recuperação automática de um trabalho interrompido não conta.
+
+## Pouco espaço em disco
+
+Quando a pasta de saída (ou a temporária, se configurada) fica com menos de 3 GB livres, o cabeçalho do painel
+mostra **💾 N GB livres na pasta …**. Libere espaço antes que um RIP falhe; o RIP também confere o espaço
+necessário para cada PRT antes de começar.
+
+## Limpeza de impressos antigos
+
+Em Configurações › Pastas, **Apagar PRTs impressos com mais de N dias** (0 = nunca, o padrão) apaga, uma vez
+por hora, os PRTs da pasta de impressos cuja impressão passou de N dias, junto com o `.meta.json`. Só arquivos
+`.PRT` comuns daquela pasta (sem subpastas nem atalhos); um PRT preso pelo PrintExp fica para a próxima hora.
+O log informa quantos foram apagados e quanto espaço voltou.
+
+## Resumo do dia
+
+Ao abrir **Histórico de impressos**, a linha do relatório mostra o resumo de hoje (dia do computador do
+AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões e os m² de filme impressos.
