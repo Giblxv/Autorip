@@ -59,7 +59,8 @@ abre direto no Excel em português.
 
 Quando o **agente PrintExp** move um PRT impresso sozinho, o AutoRIP percebe o
 arquivo novo na pasta de impressos (confere a cada 30 s, com o painel aberto)
-e o registra como *Impresso (agente)*.
+e o registra como *Impresso (agente)*, com as medidas do PRT. O agente leva o `.meta.json` junto; com um
+agente antigo, o AutoRIP faz isso por ele ao registrar a impressão.
 
 ## Aviso de arte repetida
 
