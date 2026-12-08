@@ -37,7 +37,8 @@ para o mais novo.
 
 - **💧** estima o gasto do PRT: gotas e cobertura de cada canal e o filme usado.
   Para ver mililitros, informe o volume das gotas (pequena, média e grande, em
-  picolitros) em **Configurações › Impressão**. É uma estimativa pelo arquivo;
+  picolitros) em **Configurações › Impressão**. Com o preço da tinta (R$ por
+  litro) e do filme (R$ por m²), mostra também o custo. É uma estimativa pelo arquivo;
   o gasto real depende da cabeça, das limpezas e da manutenção.
 - **✔ Impresso** move o PRT para a pasta de impressos.
 - **🗑** apaga o PRT da fila.
