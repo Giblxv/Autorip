@@ -59,6 +59,19 @@ SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "an
 MAX_SESSIONS = 256
 SESSION_IDLE_SECONDS = 30 * 24 * 3600
 MAX_LOGIN_TRACKED_IPS = 1024
+MAX_NOTE_LENGTH = 120
+
+
+def _clean_note(value):
+    """Uma linha de texto: sem caracteres de controle, espaços colapsados, no máximo MAX_NOTE_LENGTH."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("A observação precisa ser texto.")
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
+    if len(text) > MAX_NOTE_LENGTH:
+        raise ValueError(f"A observação pode ter no máximo {MAX_NOTE_LENGTH} caracteres.")
+    return text
 
 
 class SessionTokens:
@@ -93,6 +106,13 @@ class SessionTokens:
 
     def discard(self, token):
         self._last_used.pop(token, None)
+
+    def active_count(self):
+        """Sessões ainda válidas (as expiradas saem da contagem e da memória)."""
+        now = self.clock()
+        for token in [t for t, last in self._last_used.items() if now - last > self.idle_seconds]:
+            del self._last_used[token]
+        return len(self._last_used)
 
     def clear(self):
         self._last_used.clear()
@@ -655,6 +675,11 @@ class App:
                                "out": output or os.path.join(marker.get("output_dir", ""), marker.get("output", ""))}
                         if isinstance(marker.get("repeated_of"), str) and marker["repeated_of"]:
                             job["repeated_of"] = safe_filename(marker["repeated_of"])
+                        if isinstance(marker.get("note"), str) and marker["note"]:
+                            try:
+                                job["note"] = _clean_note(marker["note"])
+                            except ValueError:
+                                pass
                         integrations.outbox_add(self.home, job, info, services=services)
                     except Exception as outbox_error:
                         self.log(f"Recuperacao aguardando registro na outbox ({type(outbox_error).__name__}).")
@@ -713,8 +738,9 @@ class App:
                     continue
         return total
 
-    def receive_upload(self, handler, name, width_value):
+    def receive_upload(self, handler, name, width_value, note_value=""):
         width = _parse_width_cm(width_value)
+        note = _clean_note(note_value)
         raw_length = handler.headers.get("Content-Length", "0")
         if not raw_length.isdigit():
             raise ValueError("Content-Length invalido.")
@@ -736,12 +762,14 @@ class App:
                 with Image.open(temporary) as image:
                     image.verify()
                 # Persista a medida ANTES de tornar a imagem visível à recuperação.
-                write_json_atomic(request_path, {"version": 1, "width_cm": width,
-                                                "sha256": file_sha256(temporary)})
+                request = {"version": 1, "width_cm": width, "sha256": file_sha256(temporary)}
+                if note:
+                    request["note"] = note          # a recuperação após reinício mantém a observação
+                write_json_atomic(request_path, request)
                 with self.upload_lock:
                     try:
                         os.replace(temporary, path)
-                        return self.enqueue(path, width, move_to_done=True, _reservation=reservation)
+                        return self.enqueue(path, width, move_to_done=True, _reservation=reservation, note=note)
                     except BaseException:
                         # Não libere para recuperação uma imagem cujo pedido
                         # falhou; o sidecar e o restante são limpos abaixo.
@@ -759,6 +787,7 @@ class App:
     def _enqueue_manual_recovery(self, path):
         request_path = path + ".request.json"
         width = None  # Compatibilidade com uploads anteriores sem sidecar.
+        note = ""
         if os.path.lexists(request_path):
             try:
                 if os.path.islink(request_path) or os.path.getsize(request_path) > 8192:
@@ -773,6 +802,7 @@ class App:
                     raise ValueError("largura invalida")
                 if request.get("sha256") != file_sha256(path):
                     raise ValueError("identidade da imagem nao confere")
+                note = _clean_note(request.get("note", ""))
             except (OSError, ValueError, KeyError, TypeError):
                 with self.lock:
                     first_warning = request_path not in self.invalid_journal_alerts
@@ -783,7 +813,7 @@ class App:
                     self.log("ATENCAO: parametros de upload invalidos; arte preservada para revisao: "
                              + os.path.basename(path))
                 return None
-        return self.enqueue(path, width, move_to_done=True, _recovery=True)
+        return self.enqueue(path, width, move_to_done=True, _recovery=True, note=note)
 
     def list_hot_files(self):
         with self.settings_lock:
@@ -1021,10 +1051,13 @@ class App:
             control["queued"] = True
             self.q.put(control["item"])
 
-    def enqueue(self, path, width_cm=None, move_to_done=True, *, _reservation=None, _recovery=False):
+    def enqueue(self, path, width_cm=None, move_to_done=True, *, _reservation=None, _recovery=False, note=""):
         if width_cm is not None and (isinstance(width_cm, bool) or not isinstance(width_cm, (int, float)) or not math.isfinite(width_cm) or width_cm <= 0 or width_cm > 300):
             raise ValueError("A largura precisa estar entre 0 e 300 cm.")
+        note = _clean_note(note)
         job = dict(id=secrets.token_hex(8), name=safe_filename(os.path.basename(path)), status="fila", progress=0.0, out="", error="")
+        if note:
+            job["note"] = note          # antes de publicar: o worker grava a observação no marcador
         control = {"pause": threading.Event(), "cancel": threading.Event(), "queued": False,
                    "item": (job, path, width_cm, move_to_done)}
         source_key = _source_key(path)
@@ -1218,6 +1251,46 @@ class App:
                 if self.job_controls.get(item[0].get("id"), {}).get("item") is item
                 and self.job_controls[item[0]["id"]]["queued"]
                 and item[0].get("status") == "fila"]
+
+    def set_job_note(self, job_id, note):
+        """Observação livre (cliente, pedido) em qualquer trabalho do painel; vazio apaga."""
+        clean = _clean_note(note)
+        with self.lock:
+            job = next((item for item in self.jobs if item.get("id") == job_id), None)
+            if job is None:
+                raise KeyError("Trabalho não encontrado.")
+            if job.get("status") in ("pronto", "erro", "cancelado"):
+                # Relatório e integrações já foram gravados: mudar só o cartão os deixaria divergentes.
+                raise ValueError("A observação só pode mudar antes de o trabalho terminar.")
+            if clean:
+                job["note"] = clean
+            else:
+                job.pop("note", None)
+            view = dict(job)
+            control = self.job_controls.get(job_id)
+            source = control["item"][1] if control else None
+        if source:
+            self._persist_note(source, clean)
+        self.log(f"Observação em {job['name']}: {clean}" if clean else f"Observação removida de {job['name']}")
+        return view
+
+    def _persist_note(self, source, note):
+        """Envio pelo painel: regrava a observação no sidecar de recuperação (sobrevive a reinício)."""
+        request_path = source + ".request.json"
+        try:
+            if os.path.islink(request_path) or not os.path.isfile(request_path) or os.path.getsize(request_path) > 8192:
+                return
+            with open(request_path, encoding="utf-8") as current:
+                request = json.load(current)
+            if not isinstance(request, dict) or request.get("version") != 1:
+                return
+            if note:
+                request["note"] = note
+            else:
+                request.pop("note", None)
+            write_json_atomic(request_path, request)
+        except (OSError, ValueError) as exc:
+            self.log(f"Aviso: observação não gravada para recuperação ({type(exc).__name__}).")
 
     def move_job(self, job_id, where):
         """Muda a posição de um trabalho que espera na fila (topo, subir, descer).
@@ -1457,7 +1530,7 @@ class App:
         with self.lock:
             job.update(status="cancelado", error=message, progress=job.get("progress", 0.0))
         self.log(f"CANCELADO {job['name']}: {message}")
-        self._report("Cancelado", job["name"])
+        self._report("Cancelado", job["name"], note=job.get("note", ""))
         self._release_source(path)
         self._finish_output_use()
 
@@ -1501,6 +1574,8 @@ class App:
                       "outbox_handled": False, "source_signature": list(source_signature or ())}
             if job.get("repeated_of"):
                 marker["repeated_of"] = job["repeated_of"]      # a recuperação mantém o aviso nas integrações
+            if job.get("note"):
+                marker["note"] = job["note"]
             rip_started = None                                # erro antes do RIP: sem duração no relatório
             source_preview = _SourcePreview()
             try:
@@ -1571,7 +1646,8 @@ class App:
                 with self.lock:
                     job.update(status="erro", error=str(e)[:500])
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
-                self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started)
+                self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started,
+                             note=job.get("note", ""))
                 traceback.print_exc()
                 if archive_source:
                     self._note_retry_width(job, width_cm)
@@ -1596,7 +1672,7 @@ class App:
             with self.lock:
                 self.__dict__.setdefault("_rip_seconds", deque(maxlen=RIP_TIME_SAMPLES)).append(rip_seconds)
             self._report("RIP", job["name"], os.path.basename(out), info.get("width_cm"), info.get("height_cm"),
-                         rip_seconds)
+                         rip_seconds, note=job.get("note", ""))
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
                      f"{' (girada 90° para usar a largura da folha)' if info.get('rotated') else ''}"
                      f"{source_dpi_note(info)}")
@@ -1915,10 +1991,10 @@ class App:
             self._printed_by_panel.add(os.path.basename(moved))
         self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm)
 
-    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None):
+    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None, note=""):
         """Registra no relatório mensal; um disco cheio não pode parar a produção."""
         try:
-            report.record(self.home, event, name, prt, width_cm, height_cm, seconds)
+            report.record(self.home, event, name, prt, width_cm, height_cm, seconds, note=note or "")
         except Exception as exc:
             self.log(f"Aviso: relatório não atualizado ({type(exc).__name__}).")
 
@@ -2322,6 +2398,8 @@ class H(BaseHTTPRequestHandler):
         result["ai_accounts"] = ai_accounts.public(result["ai_accounts"])
         result["_ai_catalog"] = ai_accounts.catalog()
         result["_google_drive"] = cloud_drive.suggestions()
+        with APP.lock:
+            result["_sessions"] = APP.tokens.active_count()
         return result
 
     def _mobile_manager(self):
@@ -2684,6 +2762,16 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, APP.retry_job(job_id))
                 except FileNotFoundError as exc:
                     return self._send(404, {"error": str(exc)})
+            if u.path == "/api/jobs/note":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                data = self._json(max_bytes=4096)
+                job_id = data.get("id")
+                if not isinstance(job_id, str) or not job_id:
+                    raise ValueError("Informe o trabalho.")
+                try:
+                    return self._send(200, APP.set_job_note(job_id, data.get("note", "")))
+                except KeyError:
+                    return self._send(404, {"error": "Trabalho não encontrado."})
             if u.path == "/api/jobs/move":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=2048)
@@ -2737,7 +2825,7 @@ class H(BaseHTTPRequestHandler):
                 name = safe_filename(q.get("name", ["arte.png"])[0])
                 if not name.lower().endswith(EXTS):
                     return self._send(400, {"error": "formato nao suportado"})
-                job = APP.receive_upload(self, name, q.get("width", [""])[0])
+                job = APP.receive_upload(self, name, q.get("width", [""])[0], q.get("note", [""])[0])
                 return self._send(202, job)
             if u.path == "/api/login":
                 if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
@@ -2749,6 +2837,17 @@ class H(BaseHTTPRequestHandler):
                 if success:
                     return self._send(200, {"token": self._issue_token()})
                 return self._send(401, {"error": "senha incorreta"})
+            if u.path == "/api/logout":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                everyone = self._json(max_bytes=1024).get("all") is True
+                with APP.lock:
+                    if everyone:
+                        APP.tokens.clear()
+                    else:
+                        APP.tokens.discard(self.headers.get("X-Token", ""))
+                    remaining = APP.tokens.active_count()
+                APP.log("Painel: saiu de todos os aparelhos" if everyone else "Painel: sessão encerrada")
+                return self._send(200, {"ok": True, "sessions": remaining})
             if u.path == "/api/setpass":
                 d = self._json(max_bytes=8192); new = d.get("new", "")
                 if not isinstance(new, str) or len(new) < MIN_PASSWORD_LENGTH or len(new) > MAX_PASSWORD_LENGTH:
