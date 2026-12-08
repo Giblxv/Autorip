@@ -1265,6 +1265,49 @@ class App:
                      f"({freed / 1024 ** 3:.2f} GB liberados)")
         return removed
 
+    def _remember_retry(self, job, archived, width_cm, error_folder):
+        """Guarda onde a arte com erro/cancelada foi parar, para ↻ Tentar de novo."""
+        if not archived or job is None:
+            return
+        with self.lock:
+            retry = self.__dict__.setdefault("_retry_sources", {})
+            retry[job["id"]] = (archived, width_cm, error_folder)
+            while len(retry) > MAX_JOB_HISTORY:
+                del retry[next(iter(retry))]
+            job["retryable"] = True
+
+    def retry_job(self, job_id):
+        """Devolve a arte da pasta de erros à fila, com a mesma largura (novo trabalho)."""
+        with self.lock:
+            entry = self.__dict__.get("_retry_sources", {}).get(job_id)
+            job = next((item for item in self.jobs if item.get("id") == job_id), None)
+        if entry is None or job is None or job.get("status") not in ("erro", "cancelado"):
+            raise ValueError("Este trabalho não pode ser tentado de novo (a arte não está mais na pasta de erros).")
+        archived, width_cm, error_folder = entry
+        folder = os.path.normcase(os.path.realpath(error_folder))
+        if (os.path.islink(archived) or not os.path.isfile(archived)
+                or os.path.normcase(os.path.realpath(os.path.dirname(archived))) != folder):
+            with self.lock:
+                self._retry_sources.pop(job_id, None)
+                job.pop("retryable", None)
+            raise FileNotFoundError("A arte não está mais na pasta de erros.")
+        with self._reserve_admission() as reservation:
+            with self.lock:
+                if self._retry_sources.pop(job_id, None) is None:
+                    raise ValueError("Este trabalho já foi enviado de novo.")
+                job.pop("retryable", None)
+            try:
+                os.makedirs(self.processing_folder, exist_ok=True)
+                claimed = move_unique(archived, self.processing_folder, os.path.basename(archived))
+            except BaseException:
+                with self.lock:
+                    self._retry_sources[job_id] = entry
+                    job["retryable"] = True
+                raise
+            new_job = self.enqueue(claimed, width_cm, move_to_done=True, _reservation=reservation, _recovery=True)
+        self.log(f"Tentar de novo: {job['name']} voltou para a fila")
+        return new_job
+
     def _scheduled_release(self, now=None):
         """Libera os segurados quando o relógio cruza ``hold_release_time`` (uma vez por dia).
 
@@ -1285,10 +1328,11 @@ class App:
         self.log(f"Fila: liberação programada das {when} ({released} trabalho(s))")
         return released
 
-    def _cancel_job(self, job, path, move, settings, message):
+    def _cancel_job(self, job, path, move, settings, message, width_cm=None):
         remove_archive_marker(path)
         if move and os.path.isfile(path) and not os.path.islink(path):
-            self._archive_input(path, settings.error_folder, job, "pasta de erros")
+            self._remember_retry(job, self._archive_input(path, settings.error_folder, job, "pasta de erros"),
+                                 width_cm, settings.error_folder)
         with self.lock:
             job.update(status="cancelado", error=message, progress=job.get("progress", 0.0))
         self.log(f"CANCELADO {job['name']}: {message}")
@@ -1315,7 +1359,7 @@ class App:
                 settings, rip = self.s, self.rip
                 self._active_output_key = self._output_lock_key(settings.output_folder)
             if action == "cancel":
-                self._cancel_job(job, path, move, settings, "Cancelado antes do processamento.")
+                self._cancel_job(job, path, move, settings, "Cancelado antes do processamento.", width_cm)
                 continue
             if action == "pause":
                 self.log(f"PAUSADO {job['name']}")
@@ -1388,7 +1432,7 @@ class App:
                 continue
             except JobCancelled:
                 source_preview.close()
-                self._cancel_job(job, path, move, settings, "Cancelado pelo operador.")
+                self._cancel_job(job, path, move, settings, "Cancelado pelo operador.", width_cm)
                 continue
             except Exception as e:
                 source_preview.close()
@@ -1406,7 +1450,8 @@ class App:
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
                 traceback.print_exc()
                 if archive_source:
-                    self._archive_input(path, settings.error_folder, job, "pasta de erros")
+                    self._remember_retry(job, self._archive_input(path, settings.error_folder, job, "pasta de erros"),
+                                         width_cm, settings.error_folder)
                 self._release_source(path)
                 self._finish_output_use()
                 continue
@@ -2502,6 +2547,15 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(job_id, str) or not isinstance(action, str):
                     raise ValueError("O controle precisa informar id e acao.")
                 return self._send(200, APP.control_job(job_id, action))
+            if u.path == "/api/jobs/retry":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                job_id = self._json(max_bytes=2048).get("id")
+                if not isinstance(job_id, str):
+                    raise ValueError("Informe o trabalho.")
+                try:
+                    return self._send(200, APP.retry_job(job_id))
+                except FileNotFoundError as exc:
+                    return self._send(404, {"error": str(exc)})
             if u.path == "/api/jobs/move":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=2048)

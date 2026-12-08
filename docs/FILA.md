@@ -99,3 +99,9 @@ o espaço em disco das pastas e o log recente. Envie esse arquivo junto com a de
 
 Depois de três RIPs, o título **Fila de RIP** mostra **≈ N min**: o tempo restante do trabalho em andamento mais a
 mediana dos últimos 20 RIPs vezes o número de trabalhos esperando. A mediana ignora um RIP fora da curva.
+
+## Tentar de novo
+
+Um trabalho com **erro** ou **cancelado** guarda a arte na pasta de erros. Enquanto ela estiver lá, o trabalho
+mostra **↻ Tentar de novo**: a arte volta para a fila com a mesma largura, como um trabalho novo. Dá para
+corrigir o arquivo na pasta de erros (mesmo nome) antes de tentar. Se a arte saiu da pasta, o botão avisa e some.
