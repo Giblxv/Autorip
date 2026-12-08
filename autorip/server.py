@@ -1894,6 +1894,15 @@ class H(BaseHTTPRequestHandler):
                     for other, (times, until) in list(APP.login_attempts.items()):
                         if until <= now and not any(now - stamp < 60 for stamp in times):
                             del APP.login_attempts[other]
+                    # Rajada de muitos IPs ao mesmo tempo: teto rígido. Saem primeiro
+                    # os não bloqueados com a tentativa mais antiga; o IP atual fica.
+                    excess = len(APP.login_attempts) - MAX_LOGIN_TRACKED_IPS
+                    if excess > 0:
+                        ranked = sorted((key for key in APP.login_attempts if key != ip),
+                                        key=lambda key: (APP.login_attempts[key][1] > now,
+                                                         max(APP.login_attempts[key][0], default=0.0)))
+                        for other in ranked[:excess]:
+                            del APP.login_attempts[other]
 
     def _issue_token(self):
         token = secrets.token_hex(32)
