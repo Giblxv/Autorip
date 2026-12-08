@@ -1,10 +1,10 @@
-# AutoRIP 0.8.93 — automação de pré-impressão DTF / DTF UV
+# AutoRIP 0.8.94 — automação de pré-impressão DTF / DTF UV
 
 O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte cores, prepara a base branca e gera arquivos `.PRT` para fluxo com PrintExp. Ele não substitui o software/driver do fabricante e **o formato PRT deste projeto foi inferido de uma referência, não de uma especificação oficial**. Antes de produção, valide em uma impressora de teste: abertura no PrintExp, ordem de canais, dimensão, escala, branco, orientação e densidade. Comece com material de baixo custo; o arquivo pode não ser compatível com todo equipamento.
 
 ## Fluxo de processamento
 
-`PNG / TIFF / JPEG → orientação EXIF → conversão ICC (se configurada) → meio-tom de 2 bits → CMYK + base branca → arquivo PRT`
+`PNG / TIFF / JPEG / WebP → orientação EXIF → conversão ICC (se configurada) → meio-tom de 2 bits → CMYK + base branca → arquivo PRT`
 
 O formato de saída configurado por padrão usa 12 canais, 720 × 2400 dpi, canais de cor K/C/M/Y e branco no plano 4. Esses parâmetros e o perfil precisam corresponder à impressora, tinta, filme e PrintExp utilizados. A conversão sem perfil ICC é genérica; para consistência de cor, configure um perfil apropriado. Um perfil inexistente ou inválido é informado e interrompe o RIP — não há fallback silencioso.
 
@@ -24,7 +24,7 @@ A base branca respeita o alfa/transparência e oferece controles de densidade, r
 2. Execute `build_windows.bat` para gerar o executável one-file `dist\AutoRIP\AutoRIP.exe` e, com o Inno Setup 6 instalado, o instalador único `Output\AutoRIP_Setup.exe`.
 3. Para preparar o pacote em um computador conectado e compilar depois sem internet, use `preparar_offline.bat` e, no computador de build, `build_windows_offline.bat`.
 
-Também existe o workflow **Build Windows** no GitHub Actions. Em uma tag `v*`, ele compila em Windows e publica uma release com `AutoRIP.exe`, `PrintExpAgent.exe`, `AutoRIP_Setup.exe` e `SHA256SUMS.txt`; a release atual está em [v0.8.92](https://github.com/Giblxv/Autorip/releases/tag/v0.8.92). O executável one-file é portátil, mas o instalador é a opção recomendada para instalação, atalhos e configuração inicial.
+Também existe o workflow **Build Windows** no GitHub Actions. Em uma tag `v*`, ele compila em Windows e publica uma release com `AutoRIP.exe`, `PrintExpAgent.exe`, `AutoRIP_Setup.exe` e `SHA256SUMS.txt`; a release atual está em [v0.8.93](https://github.com/Giblxv/Autorip/releases/tag/v0.8.93). O executável one-file é portátil, mas o instalador é a opção recomendada para instalação, atalhos e configuração inicial.
 
 O RIP, a conversão ICC, o meio-tom, as integrações e a geração do `.PRT` rodam localmente no computador usando a conexão de internet do próprio Windows quando necessário. O executável Windows abre por padrão o **painel completo em uma janela nativa do Windows** (WebView2, o motor do Edge incluído no Windows 10/11), sem aba de navegador: fila, configurações, planejamento da folha e animações. Fechar a janela encerra o AutoRIP, com confirmação; o botão **⏻ Encerrar** do painel também fecha a janela. Sem WebView2, o programa abre a janela simples de status. A janela simples continua disponível no atalho **AutoRIP (modo direto)** ou com `AutoRIP.exe --direct` (`--headless` é aceito como alias), e `AutoRIP.exe --web` abre o painel no navegador. A velocidade depende principalmente de CPU, memória, resolução, tamanho da arte e perfil ICC.
 
@@ -70,7 +70,7 @@ A configuração da conta e as credenciais das integrações ficam no diretório
 
 - O modo offline vem **ligado por padrão**. O RIP local, a geração de `.PRT` e a fila de impressão funcionam sem rede.
 - O servidor local aplica senha de 8 a 128 caracteres, limite de tentativas, token de sessão em memória, validação de origem/CSRF e limites de upload/fila.
-- Artes para RIP, enviadas pelo painel ou pela hot folder, aceitam PNG, TIFF e JPEG sem teto artificial de pixels ou de bytes no upload. O processamento depende da RAM e do disco disponíveis; continuam a validação do formato, a reserva de 128 MiB de disco e os limites representáveis do PRT.
+- Artes para RIP, enviadas pelo painel ou pela hot folder, aceitam PNG, TIFF, JPEG e WebP sem teto artificial de pixels ou de bytes no upload. O processamento depende da RAM e do disco disponíveis; continuam a validação do formato, a reserva de 128 MiB de disco e os limites representáveis do PRT.
 - Integrações externas só funcionam se configuradas e com o modo offline desligado. Tokens não são incluídos em URLs Trello; redirects de APIs com credenciais são bloqueados. Downloads Trello são limitados, validados como imagem e restritos a hosts permitidos.
 - Notificações são enfileiradas localmente antes do envio e retentadas por serviço. O AutoRIP conserva avisos pendentes caso um canal falhe ou seja desativado.
 - O agente de IA é opcional e só é chamado quando solicitado. Ele recebe parâmetros técnicos permitidos, não chaves, caminhos locais, nomes de arquivo ou conteúdo do registro; pode pesquisar a web e apenas sugere mudanças, sem alterar a configuração.
@@ -126,6 +126,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
+- **0.8.94:** **Avisos e acertos na produção**: ⚠ arte repetida (mesma arte e largura em 24 h, sem bloquear), custo estimado de tinta e filme em R$, impressos movidos pelo agente PrintExp entram no relatório, entrada em WebP, trabalho segurado mostra "aguardando liberação". Corrige a ordem do histórico de impressos, o dia do relatório baixado pelo celular, mL com volume de gota incompleto e a importação de configurações vazias. Motor RIP inalterado. [Notas](docs/releases/v0.8.94.md).
 - **0.8.93:** **Fila no controle**: reordenar (⏭ Próximo, Antes, Depois) com a posição de cada trabalho, parar e liberar a fila inteira, segurar trabalhos novos até liberar (com horário programado), 💧 tinta e filme por PRT, histórico de impressos com reimpressão, relatório do dia em CSV e exportar/importar configurações. Motor RIP inalterado. [Notas](docs/releases/v0.8.93.md).
 - **0.8.92:** **Sessões com limite e expiração**: cada login vale até 30 dias sem uso e o painel guarda no máximo 256 sessões (cai a usada há mais tempo); o controle de tentativas de senha não acumula IPs. **Acessibilidade** (branch `work`): link "Ir para o painel" ao apertar Tab. Motor RIP inalterado. [Notas](docs/releases/v0.8.92.md).
 - **0.8.91:** **Envio experimental ao PrintExp por TCP**: opção (desligada por padrão) que põe o botão 📡 Enviar ao PrintExp nos trabalhos prontos; manda o PRT ao IPv4/porta configurados (aceita 127.0.0.1 para o PrintExp no mesmo computador) e registra a resposta no log, sem reenviar sozinho. Motor RIP inalterado. [Notas](docs/releases/v0.8.91.md).

@@ -33,6 +33,9 @@ MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
+DUPLICATE_WINDOW_SECONDS = 24 * 3600
+MAX_RECENT_ART = 500
+MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 MAX_STATE_HISTORY = 12
 # Até o Pillow 12, resize(RGBA) descartava reducing_gap ao converter para RGBa.
 # Preserve os mesmos pixels ao reduzir diretamente uma origem opaca.
@@ -40,6 +43,7 @@ OPAQUE_THUMBNAIL_REDUCING_GAP = 2.0 if int(Image.__version__.split('.', 1)[0]) >
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
 MAX_PRINTED_HISTORY = 40
+PRINTED_SCAN_SECONDS = 30.0
 SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key")
 
 
@@ -105,6 +109,25 @@ class JobPaused(Exception):
 
 class JobCancelled(Exception):
     """Cancelamento cooperativo sem publicar um PRT parcial."""
+
+
+def _stamp_printed(path):
+    """Mover preserva a data do arquivo; o histórico de impressos ordena pela hora da impressão."""
+    try:
+        if not os.path.islink(path):
+            os.utime(path)
+    except OSError:
+        pass                                    # arquivo preso pelo PrintExp: fica a data antiga
+
+
+def _art_key(path, width_cm):
+    """Conteúdo + largura pedida; None quando não dá para ler (o aviso é só um extra)."""
+    try:
+        if os.path.getsize(path) > MAX_DUPLICATE_HASH_BYTES:
+            return None
+        return (file_sha256(path), None if width_cm is None else round(float(width_cm), 3))
+    except (OSError, ValueError):
+        return None
 
 
 def _source_key(path):
@@ -346,11 +369,13 @@ class App:
         self.upload_lock = threading.Lock()
         self.upload_receive_lock = threading.Lock()
         self.login_attempts = {}
+        self._printed_by_panel = set()
         self.archive_pending = {}
         self.invalid_journal_alerts = set()
         self.queued_sources = set()
         self._admission_reservations = set()
         self.source_jobs = {}
+        self._recent_art = {}
         self.job_controls = {}
         self._watch_locks = []
         self._output_locks = []
@@ -853,6 +878,7 @@ class App:
         control = {"pause": threading.Event(), "cancel": threading.Event(), "queued": False,
                    "item": (job, path, width_cm, move_to_done)}
         source_key = _source_key(path)
+        art_key = _art_key(path, width_cm)
         with self.settings_lock:
             hold = self.s.hold_new_jobs
         if hold:
@@ -867,6 +893,7 @@ class App:
                 self._admission_reservations.remove(_reservation)
             elif self._queue_used() >= MAX_PENDING_JOBS:
                 raise QueueFullError("Fila cheia: aguarde um trabalho terminar antes de enviar mais artes.")
+            self._note_repeated_art(job, art_key, time.time(), source_key)
             self.queued_sources.add(source_key)
             self.source_jobs[source_key] = job
             self.job_controls[job["id"]] = control
@@ -877,6 +904,24 @@ class App:
             else:
                 self._schedule_job(control)
         return job
+
+    def _note_repeated_art(self, job, art_key, now, source_key=None):
+        """Com self.lock: avisa (sem bloquear) se a mesma arte e largura entrou nas últimas 24 h.
+
+        O mesmo arquivo voltando à fila (recuperação depois de erro ou reinício) não conta."""
+        if art_key is None:
+            return
+        recent = self.__dict__.setdefault("_recent_art", {})
+        for key in [k for k, (_, seen, _) in recent.items() if now - seen > DUPLICATE_WINDOW_SECONDS]:
+            del recent[key]
+        previous = recent.pop(art_key, None)
+        if previous is not None and previous[2] != source_key:
+            job["repeated_of"] = previous[0]
+            self.log(f"Aviso: {job['name']} é a mesma arte de {previous[0]} enviada há "
+                     f"{max(1, round((now - previous[1]) / 60))} min — confira antes de imprimir")
+        recent[art_key] = (job["name"], now, source_key)
+        while len(recent) > MAX_RECENT_ART:
+            del recent[next(iter(recent))]
 
     def _release_source(self, path):
         source_key = _source_key(path)
@@ -1028,6 +1073,40 @@ class App:
                 changed += 1
         self.log(f"Fila: {'parada' if single == 'pause' else 'liberada'} ({changed} trabalho(s))")
         return {"action": action, "changed": changed}
+
+    def _watch_printed(self, now=None):
+        """Registra no relatório os PRTs que chegam à pasta de impressos por fora
+        do painel (agente PrintExp). A primeira leitura só memoriza o que já existe.
+
+        Um nome novo só conta depois de aparecer em duas varreduras sem ter sido
+        marcado pelo painel: um "✔ Impresso" no meio da varredura não duplica.
+        """
+        now = time.monotonic() if now is None else now
+        if now < getattr(self, "_printed_next_scan", 0.0):
+            return 0
+        self._printed_next_scan = now + PRINTED_SCAN_SECONDS
+        with self.settings_lock:
+            folder = self.s.printed_folder
+        try:
+            names = {entry.name for entry in os.scandir(folder)
+                     if entry.name.lower().endswith(".prt") and entry.is_file(follow_symlinks=False)}
+        except OSError:
+            return 0
+        if getattr(self, "_printed_folder", None) != folder:
+            self._printed_folder, self._printed_known, self._printed_pending = folder, names, set()
+            return 0
+        with self.lock:
+            ours = set(self._printed_by_panel)
+            self._printed_by_panel &= names              # some quando sai da pasta
+        fresh = names - self._printed_known - ours
+        confirmed = sorted(self._printed_pending & fresh)
+        self._printed_pending = fresh - set(confirmed)
+        self._printed_known = (self._printed_known & names) | set(confirmed) | ours
+        for name in confirmed:
+            _stamp_printed(os.path.join(folder, name))
+            size_cm = self._read_output_metadata(os.path.join(folder, name)) or (None, None)
+            self._report("Impresso (agente)", name, name, *size_cm)
+        return len(confirmed)
 
     def _scheduled_release(self, now=None):
         """Libera os segurados quando o relógio cruza ``hold_release_time`` (uma vez por dia).
@@ -1255,6 +1334,10 @@ class App:
                 self._scheduled_release()
             except Exception as e:
                 self.log(f"Falha na liberação programada: {type(e).__name__}: {e}")
+            try:
+                self._watch_printed()
+            except Exception as e:
+                self.log(f"Falha ao observar a pasta de impressos: {type(e).__name__}: {e}")
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
                 hot_folder = self.s.hot_folder
@@ -1442,6 +1525,7 @@ class App:
                 printed_folder = self.s.printed_folder
             size_cm = self._read_output_metadata(f) or (None, None)
             moved = move_unique(f, printed_folder)
+            _stamp_printed(moved)
             metadata = f + ".meta.json"
             if os.path.isfile(metadata) and not os.path.islink(metadata):
                 try:
@@ -1449,6 +1533,8 @@ class App:
                 except Exception as exc:
                     self.log(f"Aviso: PRT movido, mas metadados auxiliares nao foram arquivados ({type(exc).__name__}).")
         self.log(f"Impresso: {os.path.basename(f)}")
+        with self.lock:
+            self._printed_by_panel.add(os.path.basename(moved))
         self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm)
 
     def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None):
@@ -1465,7 +1551,9 @@ class App:
             settings = self.s
         counts = ink.cached_count(f)
         drops = (settings.ink_drop_small_pl, settings.ink_drop_medium_pl, settings.ink_drop_large_pl)
-        result = ink.estimate(counts, ink.channel_names(settings, counts["n_channels"]), drops)
+        result = ink.estimate(counts, ink.channel_names(settings, counts["n_channels"]), drops,
+                              ink_price_per_liter=settings.ink_price_per_liter,
+                              film_price_per_m2=settings.film_price_per_m2)
         result["name"] = os.path.basename(f)
         return result
 
@@ -1768,7 +1856,7 @@ class H(BaseHTTPRequestHandler):
         self.connection.settimeout(180)
 
     def _send(self, code, body, ctype="application/json", *, conditional=False,
-              etag=None, cache="no-store"):
+              etag=None, cache="no-store", headers=None):
         reader = self.rfile
         if isinstance(reader, _RequestBody) and reader.remaining:
             if not reader.drain(MAX_DRAIN_BYTES):
@@ -1789,6 +1877,8 @@ class H(BaseHTTPRequestHandler):
         if etag is not None:
             self.send_header("ETag", etag)
             self.send_header("Vary", "X-Token")
+        for header, value in (headers or {}).items():
+            self.send_header(header, value)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
@@ -1893,6 +1983,15 @@ class H(BaseHTTPRequestHandler):
                     # tentativa no último minuto; o bloqueio ativo é mantido.
                     for other, (times, until) in list(APP.login_attempts.items()):
                         if until <= now and not any(now - stamp < 60 for stamp in times):
+                            del APP.login_attempts[other]
+                    # Rajada de muitos IPs ao mesmo tempo: teto rígido. Saem primeiro
+                    # os não bloqueados com a tentativa mais antiga; o IP atual fica.
+                    excess = len(APP.login_attempts) - MAX_LOGIN_TRACKED_IPS
+                    if excess > 0:
+                        ranked = sorted((key for key in APP.login_attempts if key != ip),
+                                        key=lambda key: (APP.login_attempts[key][1] > now,
+                                                         max(APP.login_attempts[key][0], default=0.0)))
+                        for other in ranked[:excess]:
                             del APP.login_attempts[other]
 
     def _issue_token(self):
@@ -2010,7 +2109,11 @@ class H(BaseHTTPRequestHandler):
             if not self._auth(): return self._send(401, {"error": "login"})
             day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
             try:
-                return self._send(200, report.day_csv(APP.home, day).encode("utf-8"), "text/csv; charset=utf-8")
+                body = report.day_csv(APP.home, day).encode("utf-8")
+                # Sem ?day= vale o dia do computador do AutoRIP (o mesmo que grava o relatório),
+                # não o do celular: o nome do arquivo diz qual dia veio.
+                return self._send(200, body, "text/csv; charset=utf-8",
+                                  headers={"Content-Disposition": f'attachment; filename="autorip-{day}.csv"'})
             except (ValueError, OSError) as exc:
                 return self._send(400, {"error": str(exc)})
         if u.path == "/api/prints/history":

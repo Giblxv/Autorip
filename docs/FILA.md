@@ -37,7 +37,8 @@ para o mais novo.
 
 - **💧** estima o gasto do PRT: gotas e cobertura de cada canal e o filme usado.
   Para ver mililitros, informe o volume das gotas (pequena, média e grande, em
-  picolitros) em **Configurações › Impressão**. É uma estimativa pelo arquivo;
+  picolitros) em **Configurações › Impressão**. Com o preço da tinta (R$ por
+  litro) e do filme (R$ por m²), mostra também o custo. É uma estimativa pelo arquivo;
   o gasto real depende da cabeça, das limpezas e da manutenção.
 - **✔ Impresso** move o PRT para a pasta de impressos.
 - **🗑** apaga o PRT da fila.
@@ -56,6 +57,13 @@ reimpressão e envio ao PrintExp do dia, com medidas e duração. O AutoRIP
 guarda um arquivo por mês na pasta `relatorios` dos dados do programa; ele
 abre direto no Excel em português.
 
-O relatório registra o que passa pelo painel. Quando o **agente PrintExp**
-move um PRT impresso sozinho, essa impressão fica no histórico do agente, não
-no CSV do AutoRIP.
+Quando o **agente PrintExp** move um PRT impresso sozinho, o AutoRIP percebe o
+arquivo novo na pasta de impressos (confere a cada 30 s, com o painel aberto)
+e o registra como *Impresso (agente)*.
+
+## Aviso de arte repetida
+
+Quando a mesma arte (conteúdo idêntico) entra de novo na fila com a mesma largura dentro de 24 horas, o
+trabalho mostra **⚠ arte repetida** e o log registra de qual arquivo ela é cópia. O aviso não bloqueia nada:
+pode ser uma reposição intencional. Serve para conferir antes de imprimir em dobro. O mesmo arquivo voltando
+à fila depois de um erro ou reinício não conta como repetição.

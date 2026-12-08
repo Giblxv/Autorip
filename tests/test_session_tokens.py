@@ -49,7 +49,10 @@ def test_tentativas_de_login_nao_acumulam_ips(app, monkeypatch):
     assert app.login_attempts == {}
     for index in range(20):
         server.H._record_login(Handler(f"192.168.1.{index}"), False)
-    assert len(app.login_attempts) == 20                 # todas recentes: mantidas
+    assert len(app.login_attempts) == 5                  # teto rígido mesmo com todas recentes
+    app.login_attempts.clear()
+    for index in range(4):
+        server.H._record_login(Handler(f"192.168.1.{index}"), False)
     blocked = Handler("192.168.2.1")
     for _ in range(5):
         server.H._record_login(blocked, False)
@@ -58,4 +61,20 @@ def test_tentativas_de_login_nao_acumulam_ips(app, monkeypatch):
             app.login_attempts[key] = ([stamp - 120 for stamp in times], until)
     server.H._record_login(Handler("192.168.3.1"), False)
     assert set(app.login_attempts) == {"192.168.2.1", "192.168.3.1"}
+    assert server.H._login_limited(blocked)
+
+
+def test_rajada_de_ips_respeita_teto_rigido(app, monkeypatch):
+    class Handler:
+        def __init__(self, ip): self.client_address = (ip, 1)
+    monkeypatch.setattr(server, "APP", app)
+    monkeypatch.setattr(server, "MAX_LOGIN_TRACKED_IPS", 10)
+    blocked = Handler("10.0.0.1")
+    for _ in range(5):
+        server.H._record_login(blocked, False)
+    for index in range(50):                               # todas recentes, sem bloqueio
+        server.H._record_login(Handler(f"10.1.0.{index}"), False)
+    assert len(app.login_attempts) == 10
+    assert "10.0.0.1" in app.login_attempts               # bloqueio ativo mantido
+    assert "10.1.0.49" in app.login_attempts              # o mais recente fica
     assert server.H._login_limited(blocked)

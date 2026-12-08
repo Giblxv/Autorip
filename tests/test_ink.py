@@ -99,3 +99,27 @@ def test_prt_truncado_depois_do_cabecalho(tmp_path, app, sample_png):
             ink.count_drops(str(cut))
     finally:
         ink.read_header = original
+
+
+def test_custo_estimado():
+    counts = dict(n_rows=1200, n_dots=720, n_channels=1, dpi_x=72, dpi_y=120, levels=[[0, 0, 10**9]])
+    result = ink.estimate(counts, ["K"], (0, 0, 10.0), ink_price_per_liter=500.0, film_price_per_m2=20.0)
+    # 1e9 gotas × 10 pL = 10 mL → R$ 5,00; filme 25,4 × 25,4 cm = 0,0645 m² → R$ 1,29
+    assert result["ink_cost"] == pytest.approx(5.0) and result["film_cost"] == pytest.approx(1.29)
+    assert result["total_cost"] == pytest.approx(6.29)
+    film_only = ink.estimate(counts, ["K"], film_price_per_m2=20.0)
+    assert "ink_cost" not in film_only and film_only["total_cost"] == pytest.approx(1.29)
+    assert "total_cost" not in ink.estimate(counts, ["K"], (0, 0, 10.0))
+
+
+def test_ml_exige_volume_de_todo_tamanho_usado():
+    counts = dict(n_rows=10, n_dots=10, n_channels=2, dpi_x=720, dpi_y=1200,
+                  levels=[[100, 0, 0], [0, 0, 50]])
+    partial = ink.estimate(counts, ["K", "C"], (2.0, 0.0, 0.0), ink_price_per_liter=100.0)
+    assert "total_ml" not in partial and "ink_cost" not in partial
+    assert all("ml" not in c for c in partial["channels"])
+    assert partial["missing_drop_sizes"] == ["grande"]
+    # o tamanho médio não aparece no PRT: não precisa de volume
+    full = ink.estimate(counts, ["K", "C"], (2.0, 0.0, 6.0))
+    assert full["total_ml"] == pytest.approx((100 * 2 + 50 * 6) / 1e9, abs=1e-3)
+    assert "missing_drop_sizes" not in full
