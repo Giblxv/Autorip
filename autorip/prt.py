@@ -87,6 +87,18 @@ def unpack2(b: np.ndarray, n_dots: int) -> np.ndarray:
     return d.reshape(b.shape[0], -1)[:, :n_dots]
 
 
+def _validate_plane_padding(block: np.ndarray, n_dots: int) -> None:
+    """Rejeita níveis não-zero fora dos pontos declarados no bloco lido."""
+    used_bytes, remainder = divmod(n_dots, 4)
+    if remainder:
+        unused_mask = (1 << (2 * (4 - remainder))) - 1
+        if np.any(block[..., used_bytes] & unused_mask):
+            raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
+        used_bytes += 1
+    if used_bytes < block.shape[-1] and np.any(block[..., used_bytes:]):
+        raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
+
+
 def make_header(dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels=12, bits=2):
     values = (dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels, bits)
     if any(type(value) is not int or value <= 0 or value >= 2**32 for value in values):
@@ -248,4 +260,5 @@ def read_rows(path, y0, y1):
                        shape=(h["n_rows"], h["n_channels"], h["plane_bytes"]))
     block = np.array(mapped[y0:y1])
     del mapped
+    _validate_plane_padding(block, h["n_dots"])
     return [unpack2(block[:, channel, :], h["n_dots"]) for channel in range(h["n_channels"])]

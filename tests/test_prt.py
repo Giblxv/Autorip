@@ -88,6 +88,23 @@ def test_read_rows_rejeita_intervalo_fora_do_arquivo(tmp_path):
         read_rows(path, 0, 3)
 
 
+@pytest.mark.parametrize("offset,value", [(1, 0b00000001), (2, 1)])
+def test_read_rows_rejeita_bits_nao_zero_no_padding(tmp_path, offset, value):
+    path = tmp_path / "padding-invalido.PRT"
+    # Cinco pontos ocupam dois bits do segundo byte; os demais são padding.
+    body = bytearray(8)
+    body[offset] = value
+    path.write_bytes(make_header(300, 300, 8, 1, 5, 1) + body)
+    with pytest.raises(ValueError, match="padding PRT"):
+        read_rows(path, 0, 1)
+
+
+def test_read_rows_aceita_padding_zero(tmp_path):
+    path = tmp_path / "padding-valido.PRT"
+    path.write_bytes(make_header(300, 300, 8, 1, 5, 1) + bytes(8))
+    assert np.array_equal(read_rows(path, 0, 1)[0], np.zeros((1, 5), dtype=np.uint8))
+
+
 
 def test_writer_sincroniza_arquivo_completo_antes_de_fechar(tmp_path, monkeypatch):
     from autorip import prt
