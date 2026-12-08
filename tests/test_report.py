@@ -55,6 +55,21 @@ def test_leitura_tolera_linhas_legadas_e_registros_csv_danificados(tmp_path):
     ]
 
 
+def test_leitura_limita_campos_csv_e_restaura_limite_global(tmp_path):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    valid = "2026-12-08 10:00:00;RIP;antes.png;antes.PRT;30,00;20,00;3,00;ok\n"
+    oversized = "2026-12-08 10:01:00;RIP;" + "x" * (report.CSV_MAX_FIELD_SIZE + 1) + ";a.PRT;1;1;1;ok\n"
+    path.write_text(";".join(report.HEADER) + "\n" + valid + oversized, encoding="utf-8")
+    original_limit = csv.field_size_limit()
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert result[1:] == [["2026-12-08 10:00:00", "RIP", "antes.png", "antes.PRT", "30,00", "20,00", "3,00", "ok"]]
+    assert csv.field_size_limit() == original_limit
+
+
 def test_producao_gera_linhas(app, sample_png):
     from conftest import wait_for_job
     job = app.enqueue(sample_png, move_to_done=False)

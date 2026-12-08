@@ -15,6 +15,8 @@ import time
 
 FIELDS = ("data_hora", "evento", "arquivo", "prt", "largura_cm", "altura_cm", "duracao_s")
 HEADER = ("Data e hora", "Evento", "Arquivo", "PRT", "Largura (cm)", "Altura (cm)", "Duração (s)", "Observação")
+# csv.field_size_limit is process-wide; cap report fields while reading, then restore it.
+CSV_MAX_FIELD_SIZE = 64 * 1024
 _lock = threading.Lock()
 
 
@@ -61,9 +63,10 @@ def day_csv(home, day):
     writer.writerow(HEADER)
     try:
         with _lock, open(path, encoding="utf-8-sig", newline="") as source:
-            reader = csv.reader(source, delimiter=";", strict=True)
-            next(reader, None)
+            previous_limit = csv.field_size_limit(min(csv.field_size_limit(), CSV_MAX_FIELD_SIZE))
             try:
+                reader = csv.reader(source, delimiter=";", strict=True)
+                next(reader, None)
                 for row in reader:
                     # Relatórios anteriores à coluna Observação têm sete campos.
                     # Outras larguras indicam registros truncados ou inesperados.
@@ -77,6 +80,8 @@ def day_csv(home, day):
                 # Um registro danificado não deve tornar o relatório do dia
                 # indisponível; as linhas completas anteriores continuam úteis.
                 pass
+            finally:
+                csv.field_size_limit(previous_limit)
     except FileNotFoundError:
         pass
     return "﻿" + out.getvalue()

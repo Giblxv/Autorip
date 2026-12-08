@@ -96,6 +96,8 @@ python -m pytest -q
 
 Os testes usam imagens sintéticas e servidores HTTP locais simulados; não exigem Drive, credenciais, perfil ICC externo nem impressora. Para o perfil e equipamento reais, faça também a validação física descrita no início deste README.
 
+Na leitura do relatório diário, cada campo CSV tem limite de 64 KiB. Um registro acima do limite é ignorado junto com o restante do arquivo, sem descartar linhas completas já lidas; o limite global do leitor CSV é restaurado ao final.
+
 O workflow do GitHub Actions executa a mesma suíte em pushes e pull requests para `main`.
 
 ## Morfologia e desempenho
