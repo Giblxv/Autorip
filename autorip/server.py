@@ -12,7 +12,7 @@ from .watermarks import WatermarkCache
 from .layout import LayoutItem, inspect_image, layout_to_svg, sheet_height
 from .nesting import nest_layout, utilization
 from .config import Settings
-from .engine import Rip
+from .engine import Rip, _HIGH_BIT_GRAY, _high_bit_gray_to_8bit
 from .prt import read_header
 from .prints import PrintCatalog
 from . import cloud_drive
@@ -365,6 +365,10 @@ def _load_thumbnail(path, bounds, *, orient=True):
             image = ImageOps.exif_transpose(source) if orientation in (2, 3, 4, 5, 6, 7, 8) else source
             if image is not source:
                 source.close()
+            if image.mode in _HIGH_BIT_GRAY:               # cinza de 16 bits: sem virar branco na miniatura
+                wide, image = image, _high_bit_gray_to_8bit(image)
+                if wide is not source:
+                    wide.close()
             image = _thumbnail_owned(image, bounds)
             result = image.copy() if image is source else image
             return result

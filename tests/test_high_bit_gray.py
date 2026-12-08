@@ -81,3 +81,12 @@ def test_inteiro_de_32_bits_usa_a_faixa_inteira():
     ints = Image.fromarray(np.array([[0, top // 2, top, 70000]], dtype=np.int32), "I")
     out = np.asarray(engine._high_bit_gray_to_8bit(ints)).tolist()
     assert out == [[0, 127, 255, 0]]                         # 70000 é escuro numa faixa de 32 bits, não branco
+
+
+def test_miniatura_de_cinza_16_bits_nao_fica_branca(tmp_path):
+    from autorip import server
+    path = tmp_path / "cinza.png"
+    Image.fromarray(np.full((40, 60), 16384, dtype=np.uint16)).save(path)   # 25% de cinza
+    thumb = server._load_thumbnail(str(path), (30, 30))
+    pixel = thumb.convert("RGB").getpixel((5, 5))
+    assert pixel[0] == 64 and thumb.size == (30, 20)
