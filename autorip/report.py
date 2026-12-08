@@ -28,9 +28,15 @@ def _number(value):
     return f"{float(value):.2f}".replace(".", ",")
 
 
+def _text(value):
+    """Nome de arquivo como texto puro: o Excel executaria ``=``, ``+``, ``-``, ``@`` como fórmula."""
+    value = str(value).replace("\r", " ").replace("\n", " ")
+    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t") else value
+
+
 def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=None, now=None):
     stamp = time.localtime(now if now is not None else time.time())
-    row = (time.strftime("%Y-%m-%d %H:%M:%S", stamp), event, name, prt,
+    row = (time.strftime("%Y-%m-%d %H:%M:%S", stamp), _text(event), _text(name), _text(prt),
            _number(width_cm), _number(height_cm), _number(seconds))
     folder = _folder(home)
     path = os.path.join(folder, time.strftime("%Y-%m", stamp) + ".csv")

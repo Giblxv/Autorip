@@ -67,3 +67,12 @@ def test_erro_inesperado_em_get_vira_500_com_log(panel, app, monkeypatch):  # no
     assert any("falha em GET /api/prints" in line for line in app.log_lines)
     monkeypatch.setattr(app, "list_prints", lambda: (_ for _ in ()).throw(FileNotFoundError("x")))
     assert request(panel, "/api/prints", headers={"X-Token": "g"})[0] == 404
+
+
+def test_nomes_nao_viram_formula_no_excel(tmp_path):
+    report.record(str(tmp_path), "RIP", "=HYPERLINK(\"http://x\")", "+cmd.PRT", now=0)
+    report.record(str(tmp_path), "RIP", "@soma\nlinha", "-1.PRT", now=0)
+    day = time.strftime("%Y-%m-%d", time.localtime(0))
+    table = rows(report.day_csv(str(tmp_path), day))[1:]
+    assert [row[2] for row in table] == ["'=HYPERLINK(\"http://x\")", "'@soma linha"]
+    assert [row[3] for row in table] == ["'+cmd.PRT", "'-1.PRT"]
