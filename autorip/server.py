@@ -2261,6 +2261,13 @@ class H(BaseHTTPRequestHandler):
                                   headers={"Content-Disposition": f'attachment; filename="autorip-{day}.csv"'})
             except (ValueError, OSError) as exc:
                 return self._send(400, {"error": str(exc)})
+        if u.path == "/api/report/summary":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
+            try:
+                return self._send(200, report.day_summary(APP.home, day))
+            except (ValueError, OSError) as exc:
+                return self._send(400, {"error": str(exc)})
         if u.path == "/api/prints/history":
             return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/hot-files":

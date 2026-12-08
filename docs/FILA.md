@@ -81,3 +81,8 @@ Em Configurações › Pastas, **Apagar PRTs impressos com mais de N dias** (0 =
 por hora, os PRTs da pasta de impressos cuja impressão passou de N dias, junto com o `.meta.json`. Só arquivos
 `.PRT` comuns daquela pasta (sem subpastas nem atalhos); um PRT preso pelo PrintExp fica para a próxima hora.
 O log informa quantos foram apagados e quanto espaço voltou.
+
+## Resumo do dia
+
+Ao abrir **Histórico de impressos**, a linha do relatório mostra o resumo de hoje (dia do computador do
+AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões e os m² de filme impressos.

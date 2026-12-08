@@ -68,3 +68,31 @@ def day_csv(home, day):
     except FileNotFoundError:
         pass
     return "﻿" + out.getvalue()
+
+
+def _parse_number(text):
+    try:
+        return float(text.replace(",", ".")) if text else None
+    except ValueError:
+        return None
+
+
+def day_summary(home, day):
+    """Totais do dia: RIPs, impressos (painel + agente), reimpressões e m² de filme impresso."""
+    rows = list(csv.reader(io.StringIO(day_csv(home, day).lstrip("\ufeff")), delimiter=";"))[1:]
+    summary = dict(day=day, rips=0, printed=0, reprints=0, film_m2=0.0)
+    for row in rows:
+        if len(row) < 6:
+            continue
+        event = row[1]
+        if event == "RIP":
+            summary["rips"] += 1
+        elif event.startswith("Impresso"):
+            summary["printed"] += 1
+            width, height = _parse_number(row[4]), _parse_number(row[5])
+            if width and height and width > 0 and height > 0:
+                summary["film_m2"] += width * height / 10_000
+        elif event == "Reimpressão":
+            summary["reprints"] += 1
+    summary["film_m2"] = round(summary["film_m2"], 3)
+    return summary
