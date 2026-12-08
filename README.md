@@ -10,6 +10,8 @@ O formato de saída configurado por padrão usa 12 canais, 720 × 2400 dpi, cana
 
 **PrintExp dentro do AutoRIP:** na janela do AutoRIP no Windows, o botão **🖨 PrintExp** encaixa o próprio PrintExp numa aba (mesmo programa, mesmos parâmetros, aberto pelo atalho que já existe no computador). O PrintExp nunca é fechado pelo AutoRIP. Se o PrintExp roda como administrador, abra o AutoRIP como administrador também. Veja [PRINTEXP-DENTRO-DO-AUTORIP](docs/PRINTEXP-DENTRO-DO-AUTORIP.md).
 
+**Fila no controle:** mude a ordem do RIP (⏭ Próximo, Antes, Depois), pare e libere a fila inteira, segure trabalhos novos até liberar (inclusive num horário programado), estime tinta e filme de cada PRT (💧), reimprima pelo histórico e baixe o relatório do dia em CSV. Veja [FILA](docs/FILA.md).
+
 **DTF UV:** em *Configurações › Impressão › Tipo de impressão*, escolha "DTF UV". A camada de branco é duplicada como **verniz** no plano escolhido em *Canal do verniz no PRT* (padrão: plano 5), com o mesmo recuo, furos fechados, densidade e gota; o espelho é desligado (o adesivo UV é visto pelo lado impresso). A ordem de deposição (branco → cor → verniz) é configurada no PrintExp. Estudo: [NEOSTAMPA-FILA-E-DTF-UV-2026-12](docs/research/NEOSTAMPA-FILA-E-DTF-UV-2026-12.md).
 
 A base branca respeita o alfa/transparência e oferece controles de densidade, recuo (choke) e preenchimento de furos. Não é um removedor de fundo: arquivos com fundo opaco continuam tendo fundo opaco. Prefira artes com transparência real e revise a máscara antes de imprimir.
