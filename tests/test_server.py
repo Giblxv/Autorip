@@ -597,6 +597,7 @@ def test_metricas_de_asset_distinguem_cache_falha_e_tamanho(monkeypatch, tmp_pat
     assert metrics.snapshot()["assets"] == {
         "requests": 4,
         "cache_hits": 1,
+        "coalesced": 0,
         "read_failures": 1,
         "size_rejections": 1,
     }

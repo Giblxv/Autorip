@@ -55,6 +55,7 @@ def test_diagnostico_expoe_metricas_de_servidor_sem_segredos(app, monkeypatch):
         "assets": {
             "requests": 0,
             "cache_hits": 0,
+            "coalesced": 0,
             "read_failures": 0,
             "size_rejections": 0,
         },

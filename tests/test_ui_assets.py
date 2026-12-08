@@ -73,6 +73,7 @@ def test_primeiro_carregamento_concorrente_do_mesmo_asset_e_deduplicado(monkeypa
     monkeypatch.setattr(server, "res_path", lambda *p: str(tmp_path.joinpath("autorip", *p)))
     monkeypatch.setattr(server, "_ui_asset_cache", {})
     monkeypatch.setattr(server, "_ui_asset_inflight", {})
+    monkeypatch.setattr(server, "SERVER_METRICS", server.ServerMetrics())
     opened = []
     first_read_started = threading.Event()
     release_read = threading.Event()
@@ -95,6 +96,7 @@ def test_primeiro_carregamento_concorrente_do_mesmo_asset_e_deduplicado(monkeypa
     assert all(result == results[0] for result in results)
     assert len(opened) == 1
     assert server._ui_asset_inflight == {}
+    assert server.SERVER_METRICS.snapshot()["assets"]["coalesced"] == 5
 
 
 def test_falha_inesperada_do_loader_e_repassada_a_todos_os_waiters(monkeypatch, tmp_path):

@@ -347,6 +347,7 @@ def _ui_asset(path):
         else:
             loader = False
     if not loader:
+        SERVER_METRICS.asset_coalesced()
         load.done.wait()
         if load.error is not None:
             raise load.error
@@ -2399,6 +2400,7 @@ class ServerMetrics:
         self._responses = {}
         self._asset_requests = 0
         self._asset_cache_hits = 0
+        self._asset_coalesced = 0
         self._asset_read_failures = 0
         self._asset_size_rejections = 0
 
@@ -2436,6 +2438,11 @@ class ServerMetrics:
         with self._lock:
             self._asset_read_failures += 1
 
+    def asset_coalesced(self):
+        """Registra um waiter atendido pela leitura concorrente já em curso."""
+        with self._lock:
+            self._asset_coalesced += 1
+
     def asset_rejection(self):
         with self._lock:
             self._asset_size_rejections += 1
@@ -2452,6 +2459,7 @@ class ServerMetrics:
                 "assets": {
                     "requests": self._asset_requests,
                     "cache_hits": self._asset_cache_hits,
+                    "coalesced": self._asset_coalesced,
                     "read_failures": self._asset_read_failures,
                     "size_rejections": self._asset_size_rejections,
                 },
