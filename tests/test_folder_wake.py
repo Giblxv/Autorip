@@ -1,6 +1,8 @@
 """Hot folder acordada por eventos do sistema, com polling como reserva."""
 import builtins
+import sys
 import time
+import types
 
 from autorip import watcher
 
@@ -90,3 +92,50 @@ def test_shutdown_impede_recriar_observador(tmp_path):
     wake.shutdown()
     assert not wake.active
     assert wake.watch(tmp_path) is False and not wake.active
+
+
+def test_observer_encerrado_e_recriado_no_proximo_ciclo(tmp_path, monkeypatch):
+    events = types.ModuleType("watchdog.events")
+    observers = types.ModuleType("watchdog.observers")
+    watchdog_package = types.ModuleType("watchdog")
+    watchdog_package.__path__ = []
+    events.FileSystemEventHandler = type("FileSystemEventHandler", (), {})
+
+    class FakeObserver:
+        instances = []
+
+        def __init__(self):
+            self.alive = False
+            self.instances.append(self)
+
+        def is_alive(self):
+            return self.alive
+
+        def schedule(self, _handler, _path, recursive=False):
+            assert recursive is False
+
+        def start(self):
+            self.alive = True
+
+        def stop(self):
+            self.alive = False
+
+        def join(self, timeout=None):
+            pass
+
+    observers.Observer = FakeObserver
+    monkeypatch.setitem(sys.modules, "watchdog", watchdog_package)
+    monkeypatch.setitem(sys.modules, "watchdog.events", events)
+    monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
+
+    wake = watcher.FolderWake()
+    try:
+        assert wake.watch(tmp_path) is True
+        assert wake.active
+        FakeObserver.instances[0].alive = False  # falha posterior à inicialização
+        assert not wake.active
+        assert wake.watch(tmp_path) is True
+        assert len(FakeObserver.instances) == 2
+        assert wake.active
+    finally:
+        wake.close()

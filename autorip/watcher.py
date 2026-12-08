@@ -73,7 +73,8 @@ class FolderWake:
 
     @property
     def active(self):
-        return self._observer is not None
+        observer = self._observer
+        return observer is not None and observer.is_alive()
 
     def watch(self, path):
         if self._shut:
@@ -383,8 +384,10 @@ def watch(s: Settings, log=print, stop=lambda: False):
         seen = {}
         archive_pending = {}
         log(f"Observando: {s.hot_folder}")
-        wake.watch(s.hot_folder)
         while not stop():
+            # O observer pode terminar depois de iniciado. Revalidá-lo a cada
+            # ciclo permite recriá-lo; enquanto isso, wait() mantém o polling.
+            wake.watch(s.hot_folder)
             try:
                 run_once(s, rip, log, seen, archive_pending)
             except Exception:
