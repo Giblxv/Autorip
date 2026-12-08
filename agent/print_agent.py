@@ -456,6 +456,20 @@ def move_unique(source: Path, destination_dir: Path) -> Path:
     return candidate
 
 
+def move_sidecar(source: Path, destination: Path, log: logging.Logger) -> bool:
+    """Leva o .meta.json do AutoRIP junto com o PRT impresso. Nunca falha a impressão já confirmada."""
+    sidecar = source.with_name(source.name + ".meta.json")
+    target = destination.with_name(destination.name + ".meta.json")
+    try:
+        if sidecar.is_symlink() or not sidecar.is_file() or target.exists():
+            return False
+        shutil.move(str(sidecar), str(target))
+        return True
+    except OSError as exc:
+        log.warning("Metadados de %s não acompanharam o PRT (%s).", source.name, type(exc).__name__)
+        return False
+
+
 def setup_logging(path: Path) -> logging.Logger:
     logger = logging.getLogger("PrintExpAgent")
     logger.setLevel(logging.INFO)
@@ -522,6 +536,7 @@ def process(path: Path, config: Config, state: State, driver: PrintExpDriver, lo
         state.set(path, digest, "concluido")
         destination = move_unique(path, config.printed_folder)
         log.info("Impressão confirmada: %s", destination.name)
+        move_sidecar(path, destination, log)
     except Exception as exc:
         message = f"{type(exc).__name__}: {exc}"
         state.set(path, digest, "revisao_manual", message)
