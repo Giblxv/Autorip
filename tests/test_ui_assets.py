@@ -97,6 +97,43 @@ def test_primeiro_carregamento_concorrente_do_mesmo_asset_e_deduplicado(monkeypa
     assert server._ui_asset_inflight == {}
 
 
+def test_falha_inesperada_do_loader_e_repassada_a_todos_os_waiters(monkeypatch, tmp_path):
+    ui = tmp_path / "autorip" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "planner.js").write_bytes(b"const ready = true;")
+    monkeypatch.setattr(server, "res_path", lambda *p: str(tmp_path.joinpath("autorip", *p)))
+    monkeypatch.setattr(server, "_ui_asset_cache", {})
+    monkeypatch.setattr(server, "_ui_asset_inflight", {})
+    first_read_started = threading.Event()
+    release_read = threading.Event()
+    failure = RuntimeError("falha inesperada ao ler asset")
+    real_open = open
+
+    def failing_open(path, *args, **kwargs):
+        if str(path).endswith("planner.js"):
+            first_read_started.set()
+            assert release_read.wait(timeout=2)
+            raise failure
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", failing_open)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = [pool.submit(server._ui_asset, "/planner.js") for _ in range(6)]
+        assert first_read_started.wait(timeout=2)
+        release_read.set()
+        errors = []
+        for future in futures:
+            try:
+                future.result(timeout=2)
+            except RuntimeError as exc:
+                errors.append(exc)
+
+    assert len(errors) == len(futures)
+    assert all(str(error) == str(failure) for error in errors)
+    assert server._ui_asset_inflight == {}
+    assert server._ui_asset_cache == {}
+
+
 def test_cache_de_assets_remove_os_mais_antigos_quando_excede_orcamento(monkeypatch, tmp_path):
     ui = tmp_path / "autorip" / "ui"
     ui.mkdir(parents=True)

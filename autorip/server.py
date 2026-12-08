@@ -314,12 +314,14 @@ class _UiAssetLoad:
     def __init__(self):
         self.done = threading.Event()
         self.result = None
+        self.error = None
 
 
-def _finish_ui_asset_load(name, load, result):
+def _finish_ui_asset_load(name, load, result=None, error=None):
     """Publica o resultado e acorda waiters, inclusive quando o resultado falha."""
     with _ui_asset_lock:
         load.result = result
+        load.error = error
         if _ui_asset_inflight.get(name) is load:
             del _ui_asset_inflight[name]
         load.done.set()
@@ -346,6 +348,8 @@ def _ui_asset(path):
             loader = False
     if not loader:
         load.done.wait()
+        if load.error is not None:
+            raise load.error
         return load.result
     SERVER_METRICS.asset()
     try:
@@ -355,8 +359,12 @@ def _ui_asset(path):
         SERVER_METRICS.asset_failure()
         _finish_ui_asset_load(name, load, False)
         return False
-    except BaseException:
-        _finish_ui_asset_load(name, load, False)
+    except Exception as exc:
+        SERVER_METRICS.asset_failure()
+        _finish_ui_asset_load(name, load, error=exc)
+        raise
+    except BaseException as exc:
+        _finish_ui_asset_load(name, load, error=exc)
         raise
     if limit is not None and len(data) > limit:
         SERVER_METRICS.asset_rejection()
