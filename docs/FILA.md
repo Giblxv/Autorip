@@ -65,8 +65,9 @@ e o registra como *Impresso (agente)*.
 
 Quando a mesma arte (conteúdo idêntico) entra de novo na fila com a mesma largura dentro de 24 horas, o
 trabalho mostra **⚠ arte repetida** e o log registra de qual arquivo ela é cópia. O aviso não bloqueia nada:
-pode ser uma reposição intencional. Serve para conferir antes de imprimir em dobro. O mesmo arquivo voltando
-à fila depois de um erro ou reinício não conta como repetição.
+pode ser uma reposição intencional. Serve para conferir antes de imprimir em dobro. A janela de 24 horas
+sobrevive a um reinício do AutoRIP (fica em `artes_recentes.json`). Reenviar o mesmo arquivo pela hot folder
+conta como repetição; só a recuperação automática de um trabalho interrompido não conta.
 
 ## Pouco espaço em disco
 

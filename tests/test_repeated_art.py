@@ -59,5 +59,49 @@ def test_mesmo_arquivo_voltando_a_fila_nao_e_repeticao(idle_app):
     job = {"name": "a.png"}
     with idle_app.lock:
         idle_app._note_repeated_art({"name": "a.png"}, ("h", 1.0), 100.0, "k1")
-        idle_app._note_repeated_art(job, ("h", 1.0), 200.0, "k1")
+        idle_app._note_repeated_art(job, ("h", 1.0), 200.0, "k1", recovery=True)
     assert "repeated_of" not in job
+
+
+def test_reenvio_pela_hot_folder_no_mesmo_caminho_avisa(idle_app):
+    """A hot folder devolve o arquivo ao mesmo caminho de processamento: sem recuperação, é repetição."""
+    job = {"name": "a.png"}
+    with idle_app.lock:
+        idle_app._note_repeated_art({"name": "a.png"}, ("h", 1.0), 100.0, "k1")
+        idle_app._note_repeated_art(job, ("h", 1.0), 200.0, "k1")
+    assert job["repeated_of"] == "a.png"
+
+
+def test_recuperacao_usa_o_sinal_explicito(idle_app, sample_png):
+    path = _copy(idle_app, sample_png, "a.png")
+    first = idle_app.enqueue(path, 20.0)
+    idle_app._release_source(path)                               # trabalho terminou ou caiu
+    with idle_app.lock:
+        idle_app.job_controls.pop(first["id"], None)
+    again = idle_app.enqueue(path, 20.0, _recovery=True)
+    assert "repeated_of" not in again
+
+
+def test_janela_sobrevive_a_reinicio(idle_app, sample_png):
+    idle_app.enqueue(_copy(idle_app, sample_png, "a.png"), 20.0)
+    saved = os.path.join(idle_app.home, server.RECENT_ART_FILE)
+    assert os.path.isfile(saved)
+    restarted = type(idle_app)()                                 # mesmo AUTORIP_HOME
+    with restarted.lock:
+        job = {"name": "b.png"}
+        restarted._note_repeated_art(job, server._art_key(_copy(idle_app, sample_png, "b.png"), 20.0),
+                                     server.time.time(), "outro")
+    assert job["repeated_of"] == "a.png"
+
+
+def test_arquivo_de_historico_estranho_e_ignorado(tmp_path):
+    path = tmp_path / "h.json"
+    now = 10_000_000.0
+    good = ["a" * 64, 20.0, "a.png", now - 60, "k"]
+    for content in ("nao e json", '{"version": 2, "items": []}', '{"version": 1, "items": 5}'):
+        path.write_text(content)
+        assert server._load_recent_art(str(path), now) == {}
+    import json
+    path.write_text(json.dumps({"version": 1, "items": [good, ["b" * 64, 20.0, "velho", now - 90_000, None],
+                                                         ["curto", 1, "x", now, None], [1, 2, 3]]}))
+    assert server._load_recent_art(str(path), now) == {("a" * 64, 20.0): ("a.png", now - 60, "k")}

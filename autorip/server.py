@@ -35,6 +35,7 @@ MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
 DUPLICATE_WINDOW_SECONDS = 24 * 3600
 MAX_RECENT_ART = 500
+RECENT_ART_FILE = "artes_recentes.json"
 MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 LOW_DISK_BYTES = 3 * 1024 ** 3
 DISK_CHECK_SECONDS = 15.0
@@ -121,6 +122,31 @@ def _stamp_printed(path):
             os.utime(path)
     except OSError:
         pass                                    # arquivo preso pelo PrintExp: fica a data antiga
+
+
+def _load_recent_art(path, now):
+    """Histórico de artes das últimas 24 h; arquivo ausente ou estranho vira histórico vazio."""
+    try:
+        if os.path.islink(path) or os.path.getsize(path) > 4 * 1024 * 1024:
+            return {}
+        with open(path, encoding="utf-8") as source:
+            data = json.load(source)
+    except (OSError, ValueError):
+        return {}
+    recent = {}
+    items = data.get("items") if isinstance(data, dict) and data.get("version") == 1 else None
+    for item in items if isinstance(items, list) else []:
+        if not (isinstance(item, list) and len(item) == 5):
+            continue
+        digest, width, name, seen, source = item
+        if (isinstance(digest, str) and len(digest) == 64 and isinstance(name, str)
+                and (width is None or (isinstance(width, (int, float)) and not isinstance(width, bool)))
+                and isinstance(seen, (int, float)) and not isinstance(seen, bool)
+                and 0 <= now - seen <= DUPLICATE_WINDOW_SECONDS and (source is None or isinstance(source, str))):
+            recent[(digest, width)] = (name, float(seen), source)
+    while len(recent) > MAX_RECENT_ART:
+        del recent[next(iter(recent))]
+    return recent
 
 
 def _art_key(path, width_cm):
@@ -378,7 +404,10 @@ class App:
         self.queued_sources = set()
         self._admission_reservations = set()
         self.source_jobs = {}
-        self._recent_art = {}
+        self._recent_art = _load_recent_art(os.path.join(self.home, RECENT_ART_FILE), time.time())
+        self._recent_art_seq = 0
+        self._recent_art_saved = 0
+        self._recent_art_save_lock = threading.Lock()
         self.job_controls = {}
         self._watch_locks = []
         self._output_locks = []
@@ -732,7 +761,7 @@ class App:
                     self.log("ATENCAO: parametros de upload invalidos; arte preservada para revisao: "
                              + os.path.basename(path))
                 return None
-        return self.enqueue(path, width, move_to_done=True)
+        return self.enqueue(path, width, move_to_done=True, _recovery=True)
 
     def list_hot_files(self):
         with self.settings_lock:
@@ -874,7 +903,7 @@ class App:
             control["queued"] = True
             self.q.put(control["item"])
 
-    def enqueue(self, path, width_cm=None, move_to_done=True, *, _reservation=None):
+    def enqueue(self, path, width_cm=None, move_to_done=True, *, _reservation=None, _recovery=False):
         if width_cm is not None and (isinstance(width_cm, bool) or not isinstance(width_cm, (int, float)) or not math.isfinite(width_cm) or width_cm <= 0 or width_cm > 300):
             raise ValueError("A largura precisa estar entre 0 e 300 cm.")
         job = dict(id=secrets.token_hex(8), name=safe_filename(os.path.basename(path)), status="fila", progress=0.0, out="", error="")
@@ -896,7 +925,7 @@ class App:
                 self._admission_reservations.remove(_reservation)
             elif self._queue_used() >= MAX_PENDING_JOBS:
                 raise QueueFullError("Fila cheia: aguarde um trabalho terminar antes de enviar mais artes.")
-            self._note_repeated_art(job, art_key, time.time(), source_key)
+            art_snapshot = self._note_repeated_art(job, art_key, time.time(), source_key, recovery=_recovery)
             self.queued_sources.add(source_key)
             self.source_jobs[source_key] = job
             self.job_controls[job["id"]] = control
@@ -906,25 +935,43 @@ class App:
                 self.log(f"Fila: {job['name']} aguardando liberação")
             else:
                 self._schedule_job(control)
+        self._save_recent_art(art_snapshot)
         return job
 
-    def _note_repeated_art(self, job, art_key, now, source_key=None):
+    def _note_repeated_art(self, job, art_key, now, source_key=None, recovery=False):
         """Com self.lock: avisa (sem bloquear) se a mesma arte e largura entrou nas últimas 24 h.
 
-        O mesmo arquivo voltando à fila (recuperação depois de erro ou reinício) não conta."""
+        Só a recuperação do mesmo arquivo (erro ou reinício no meio do trabalho) não conta; reenviar
+        o mesmo arquivo pela hot folder conta. Devolve um retrato para gravar fora do lock."""
         if art_key is None:
-            return
+            return None
         recent = self.__dict__.setdefault("_recent_art", {})
         for key in [k for k, (_, seen, _) in recent.items() if now - seen > DUPLICATE_WINDOW_SECONDS]:
             del recent[key]
         previous = recent.pop(art_key, None)
-        if previous is not None and previous[2] != source_key:
+        if previous is not None and not (recovery and previous[2] == source_key):
             job["repeated_of"] = previous[0]
             self.log(f"Aviso: {job['name']} é a mesma arte de {previous[0]} enviada há "
                      f"{max(1, round((now - previous[1]) / 60))} min — confira antes de imprimir")
         recent[art_key] = (job["name"], now, source_key)
         while len(recent) > MAX_RECENT_ART:
             del recent[next(iter(recent))]
+        self._recent_art_seq = self.__dict__.get("_recent_art_seq", 0) + 1
+        return self._recent_art_seq, [[k[0], k[1], *v] for k, v in recent.items()]
+
+    def _save_recent_art(self, snapshot):
+        """Grava o histórico de artes (sobrevive a um reinício); falha de disco não para a fila."""
+        if snapshot is None or "_recent_art_save_lock" not in self.__dict__:
+            return
+        seq, items = snapshot
+        with self._recent_art_save_lock:
+            if seq <= self._recent_art_saved:
+                return                              # um retrato mais novo já foi gravado
+            try:
+                write_json_atomic(os.path.join(self.home, RECENT_ART_FILE), {"version": 1, "items": items})
+                self._recent_art_saved = seq
+            except (OSError, ValueError, TypeError):
+                pass
 
     def disk_warning(self, now=None):
         """Aviso no painel antes de um RIP falhar por falta de espaço (cache curto: pasta de rede pode ser lenta)."""
@@ -1128,9 +1175,20 @@ class App:
         self._printed_known = (self._printed_known & names) | set(confirmed) | ours
         for name in confirmed:
             _stamp_printed(os.path.join(folder, name))
-            size_cm = self._read_output_metadata(os.path.join(folder, name)) or (None, None)
+            size_cm = self._printed_size_cm(os.path.join(folder, name))
             self._report("Impresso (agente)", name, name, *size_cm)
         return len(confirmed)
+
+    def _printed_size_cm(self, path):
+        """Medidas do PRT: o agente move só o .PRT, então sem .meta.json lê o cabeçalho."""
+        size_cm = self._read_output_metadata(path)
+        if size_cm is not None:
+            return size_cm
+        try:
+            header = read_header(path)
+            return (header["n_dots"] / header["dpi_x"] * 2.54, header["n_rows"] / header["dpi_y"] * 2.54)
+        except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError):
+            return (None, None)
 
     def _clean_printed(self, now=None, force=False):
         """Apaga PRTs impressos antigos (opção, 0 = nunca). Só *.PRT comuns da pasta de impressos,
@@ -1453,7 +1511,7 @@ class App:
         for p, _ in _stable_files(recovery_candidates, wait=0.5):
             if not self._recover_marked_source(p, settings) and auto:
                 try:
-                    self.enqueue(p, move_to_done=True)
+                    self.enqueue(p, move_to_done=True, _recovery=True)
                 except QueueFullError:
                     continue
         if auto and self._has_capacity():

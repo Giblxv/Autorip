@@ -103,6 +103,9 @@ def test_impressos_movidos_pelo_agente_entram_no_relatorio(idle_app, sample_png)
     assert app._watch_printed(now=200.0) == 1
     events = [(row[1], row[2]) for row in rows(report.day_csv(app.home, time.strftime("%Y-%m-%d")))[1:]]
     assert ("Impresso (agente)", "agente.PRT") in events
+    agent_row = next(row for row in rows(report.day_csv(app.home, time.strftime("%Y-%m-%d")))[1:]
+                     if row[1] == "Impresso (agente)")
+    assert float(agent_row[4].replace(",", ".")) > 0           # sem .meta.json: medidas do cabeçalho
     assert [e for e in events if e[0].startswith("Impresso")].count(("Impresso", name)) == 1
     assert ("Impresso (agente)", name) not in events            # sem duplicar o do painel
     assert app._watch_printed(now=300.0) == 0
