@@ -110,7 +110,9 @@ corrigir o arquivo na pasta de erros (mesmo nome) antes de tentar. Se a arte sai
 
 Mesmo depois de reiniciar o AutoRIP, abra **Pasta de erros · voltar para a fila** no cartão da hot folder: ele lista
 as artes da pasta de erros e **↻ Voltar para a fila** devolve cada uma, com a largura do campo de envio (vazio =
-largura da arte).
+largura da arte). A lista também mostra, marcadas com **· recuperação**, as artes que o AutoRIP guardou em
+`archive_recovery` quando não conseguiu mover para a pasta de erros. Nomes com caracteres que o Windows não aceita
+(como `:`) aparecem trocados por `_`, mas o botão devolve o arquivo certo.
 
 ## Refazer em outro tamanho
 

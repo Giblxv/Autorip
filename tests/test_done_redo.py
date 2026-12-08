@@ -69,3 +69,13 @@ def test_endpoints(panel, app, sample_png):  # noqa: F811
     status, body, _ = request(panel, "/api/done-files/redo", method="POST", data=b'{"name":"d.png","width":"12"}',
                               headers={"X-Token": "dn"})
     assert status == 202
+
+
+@pytest.mark.skipif(os.name == "nt", reason="o Windows não aceita ':' em nomes")
+def test_refaz_pelo_nome_real(idle_app, sample_png):
+    _done(idle_app, sample_png, "logo:v2.png")
+    [item] = idle_app.list_done_files()
+    assert item == {**item, "name": "logo_v2.png", "file": "logo:v2.png"}
+    with pytest.raises(FileNotFoundError):
+        idle_app.redo_done_file("logo_v2.png")
+    assert idle_app.redo_done_file("logo:v2.png")["status"] == "fila"
