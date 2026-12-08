@@ -63,8 +63,8 @@ def test_chave_de_transparencia_vira_alfa():
 def test_float_de_0_a_1_e_modo_i():
     floats = Image.fromarray(np.array([[0.0, 0.5, 1.0, np.nan]], dtype=np.float32), "F")
     assert np.asarray(engine._high_bit_gray_to_8bit(floats)).tolist() == [[0, 128, 255, 0]]
-    ints = Image.fromarray(np.array([[0, 65535, 70000, -5]], dtype=np.int32), "I")
-    assert np.asarray(engine._high_bit_gray_to_8bit(ints)).tolist() == [[0, 255, 255, 0]]
+    ints = Image.fromarray(np.array([[0, 65535, 32768, -5]], dtype=np.int32), "I")   # "I" com dados de 16 bits
+    assert np.asarray(engine._high_bit_gray_to_8bit(ints)).tolist() == [[0, 255, 128, 0]]
 
 
 def test_preserva_perfil_icc(gray8):
@@ -74,3 +74,10 @@ def test_preserva_perfil_icc(gray8):
     image.info["icc_profile"] = profile
     out = engine._high_bit_gray_to_8bit(image)
     assert out.info["icc_profile"] == profile
+
+
+def test_inteiro_de_32_bits_usa_a_faixa_inteira():
+    top = 2 ** 31 - 1
+    ints = Image.fromarray(np.array([[0, top // 2, top, 70000]], dtype=np.int32), "I")
+    out = np.asarray(engine._high_bit_gray_to_8bit(ints)).tolist()
+    assert out == [[0, 127, 255, 0]]                         # 70000 é escuro numa faixa de 32 bits, não branco

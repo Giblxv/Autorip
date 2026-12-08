@@ -87,10 +87,22 @@ O log informa quantos foram apagados e quanto espaço voltou.
 ## Resumo do dia
 
 Ao abrir **Histórico de impressos**, a linha do relatório mostra o resumo de hoje (dia do computador do
-AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões e os m² de filme impressos.
+AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões, erros, cancelados e os m² de filme
+impressos. Erros e cancelamentos também entram no relatório CSV.
 
 ## Diagnóstico para o suporte
 
 Em Configurações, **🩺 Diagnóstico** baixa um arquivo `autorip-diagnostico-….json` com a versão, o sistema,
 as configurações (tokens, chaves, contas de IA, e-mail do Jira e o caminho do webhook ficam ocultos), a fila,
 o espaço em disco das pastas e o log recente. Envie esse arquivo junto com a descrição do problema.
+
+## Tempo estimado da fila
+
+Depois de três RIPs, o título **Fila de RIP** mostra **≈ N min**: o tempo restante do trabalho em andamento mais a
+mediana dos últimos 20 RIPs vezes o número de trabalhos esperando. A mediana ignora um RIP fora da curva.
+
+## Tentar de novo
+
+Um trabalho com **erro** ou **cancelado** guarda a arte na pasta de erros. Enquanto ela estiver lá, o trabalho
+mostra **↻ Tentar de novo**: a arte volta para a fila com a mesma largura, como um trabalho novo. Dá para
+corrigir o arquivo na pasta de erros (mesmo nome) antes de tentar. Se a arte saiu da pasta, o botão avisa e some.

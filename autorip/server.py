@@ -1,6 +1,7 @@
 """Painel local do AutoRIP: servidor HTTP (127.0.0.1) + fila de jobs + modo automatico + senha."""
 import ipaddress
 import platform
+from collections import deque
 import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -41,6 +42,8 @@ MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 LOW_DISK_BYTES = 3 * 1024 ** 3
 DISK_CHECK_SECONDS = 15.0
 PRINTED_CLEANUP_SECONDS = 3600.0
+RIP_TIME_SAMPLES = 20
+MIN_RIP_TIME_SAMPLES = 3
 MAX_STATE_HISTORY = 12
 # Até o Pillow 12, resize(RGBA) descartava reducing_gap ao converter para RGBa.
 # Preserve os mesmos pixels ao reduzir diretamente uma origem opaca.
@@ -634,6 +637,8 @@ class App:
                     try:
                         job = {"id": marker["job_id"], "name": marker.get("name", os.path.basename(source)),
                                "out": output or os.path.join(marker.get("output_dir", ""), marker.get("output", ""))}
+                        if isinstance(marker.get("repeated_of"), str) and marker["repeated_of"]:
+                            job["repeated_of"] = safe_filename(marker["repeated_of"])
                         integrations.outbox_add(self.home, job, info, services=services)
                     except Exception as outbox_error:
                         self.log(f"Recuperacao aguardando registro na outbox ({type(outbox_error).__name__}).")
@@ -974,6 +979,17 @@ class App:
             except (OSError, ValueError, TypeError):
                 pass
 
+    def _queue_eta(self, jobs, waiting):
+        """Com self.lock: segundos para esvaziar a fila (trabalho atual + média dos últimos RIPs × espera)."""
+        samples = list(self.__dict__.get("_rip_seconds") or ())
+        if len(samples) < MIN_RIP_TIME_SAMPLES:
+            return None
+        samples.sort()
+        middle = samples[len(samples) // 2] if len(samples) % 2 else (samples[len(samples) // 2 - 1] + samples[len(samples) // 2]) / 2
+        current = sum(job.get("eta", middle) for job in jobs if job.get("status") == "processando")
+        total = current + middle * waiting
+        return int(round(total)) if total > 0 else None
+
     def disk_warning(self, now=None):
         """Aviso no painel antes de um RIP falhar por falta de espaço (cache curto: pasta de rede pode ser lenta)."""
         now = time.monotonic() if now is None else now
@@ -1249,6 +1265,49 @@ class App:
                      f"({freed / 1024 ** 3:.2f} GB liberados)")
         return removed
 
+    def _remember_retry(self, job, archived, width_cm, error_folder):
+        """Guarda onde a arte com erro/cancelada foi parar, para ↻ Tentar de novo."""
+        if not archived or job is None:
+            return
+        with self.lock:
+            retry = self.__dict__.setdefault("_retry_sources", {})
+            retry[job["id"]] = (archived, width_cm, error_folder)
+            while len(retry) > MAX_JOB_HISTORY:
+                del retry[next(iter(retry))]
+            job["retryable"] = True
+
+    def retry_job(self, job_id):
+        """Devolve a arte da pasta de erros à fila, com a mesma largura (novo trabalho)."""
+        with self.lock:
+            entry = self.__dict__.get("_retry_sources", {}).get(job_id)
+            job = next((item for item in self.jobs if item.get("id") == job_id), None)
+        if entry is None or job is None or job.get("status") not in ("erro", "cancelado"):
+            raise ValueError("Este trabalho não pode ser tentado de novo (a arte não está mais na pasta de erros).")
+        archived, width_cm, error_folder = entry
+        folder = os.path.normcase(os.path.realpath(error_folder))
+        if (os.path.islink(archived) or not os.path.isfile(archived)
+                or os.path.normcase(os.path.realpath(os.path.dirname(archived))) != folder):
+            with self.lock:
+                self._retry_sources.pop(job_id, None)
+                job.pop("retryable", None)
+            raise FileNotFoundError("A arte não está mais na pasta de erros.")
+        with self._reserve_admission() as reservation:
+            with self.lock:
+                if self._retry_sources.pop(job_id, None) is None:
+                    raise ValueError("Este trabalho já foi enviado de novo.")
+                job.pop("retryable", None)
+            try:
+                os.makedirs(self.processing_folder, exist_ok=True)
+                claimed = move_unique(archived, self.processing_folder, os.path.basename(archived))
+            except BaseException:
+                with self.lock:
+                    self._retry_sources[job_id] = entry
+                    job["retryable"] = True
+                raise
+            new_job = self.enqueue(claimed, width_cm, move_to_done=True, _reservation=reservation, _recovery=True)
+        self.log(f"Tentar de novo: {job['name']} voltou para a fila")
+        return new_job
+
     def _scheduled_release(self, now=None):
         """Libera os segurados quando o relógio cruza ``hold_release_time`` (uma vez por dia).
 
@@ -1269,13 +1328,15 @@ class App:
         self.log(f"Fila: liberação programada das {when} ({released} trabalho(s))")
         return released
 
-    def _cancel_job(self, job, path, move, settings, message):
+    def _cancel_job(self, job, path, move, settings, message, width_cm=None):
         remove_archive_marker(path)
         if move and os.path.isfile(path) and not os.path.islink(path):
-            self._archive_input(path, settings.error_folder, job, "pasta de erros")
+            self._remember_retry(job, self._archive_input(path, settings.error_folder, job, "pasta de erros"),
+                                 width_cm, settings.error_folder)
         with self.lock:
             job.update(status="cancelado", error=message, progress=job.get("progress", 0.0))
         self.log(f"CANCELADO {job['name']}: {message}")
+        self._report("Cancelado", job["name"])
         self._release_source(path)
         self._finish_output_use()
 
@@ -1299,7 +1360,7 @@ class App:
                 settings, rip = self.s, self.rip
                 self._active_output_key = self._output_lock_key(settings.output_folder)
             if action == "cancel":
-                self._cancel_job(job, path, move, settings, "Cancelado antes do processamento.")
+                self._cancel_job(job, path, move, settings, "Cancelado antes do processamento.", width_cm)
                 continue
             if action == "pause":
                 self.log(f"PAUSADO {job['name']}")
@@ -1317,6 +1378,9 @@ class App:
                       "name": job["name"], "output_dir": settings.output_folder,
                       "started_ns": time.time_ns(), "metadata_written": False,
                       "outbox_handled": False, "source_signature": list(source_signature or ())}
+            if job.get("repeated_of"):
+                marker["repeated_of"] = job["repeated_of"]      # a recuperação mantém o aviso nas integrações
+            rip_started = None                                # erro antes do RIP: sem duração no relatório
             source_preview = _SourcePreview()
             try:
                 if source_signature is None:
@@ -1370,7 +1434,7 @@ class App:
                 continue
             except JobCancelled:
                 source_preview.close()
-                self._cancel_job(job, path, move, settings, "Cancelado pelo operador.")
+                self._cancel_job(job, path, move, settings, "Cancelado pelo operador.", width_cm)
                 continue
             except Exception as e:
                 source_preview.close()
@@ -1386,9 +1450,11 @@ class App:
                 with self.lock:
                     job.update(status="erro", error=str(e)[:500])
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
+                self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started)
                 traceback.print_exc()
                 if archive_source:
-                    self._archive_input(path, settings.error_folder, job, "pasta de erros")
+                    self._remember_retry(job, self._archive_input(path, settings.error_folder, job, "pasta de erros"),
+                                         width_cm, settings.error_folder)
                 self._release_source(path)
                 self._finish_output_use()
                 continue
@@ -1405,8 +1471,11 @@ class App:
                 job["thumb"] = thumb
                 job.update(status="pronto", progress=1.0, out=out, size=job_size_summary(info))
                 job.pop("eta", None)
+            rip_seconds = time.monotonic() - rip_started
+            with self.lock:
+                self.__dict__.setdefault("_rip_seconds", deque(maxlen=RIP_TIME_SAMPLES)).append(rip_seconds)
             self._report("RIP", job["name"], os.path.basename(out), info.get("width_cm"), info.get("height_cm"),
-                         time.monotonic() - rip_started)
+                         rip_seconds)
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
                      f"{' (girada 90° para usar a largura da folha)' if info.get('rotated') else ''}"
                      f"{source_dpi_note(info)}")
@@ -2253,6 +2322,7 @@ class H(BaseHTTPRequestHandler):
                         job["position"] = positions[job["id"]]
                 queue_used = APP._queue_used()
                 queue_preparing = len(APP._admission_reservations)
+                queue_eta = APP._queue_eta(jobs, len(positions))
                 logs = list(APP.log_lines[-60:])
             with APP.settings_lock:
                 auto = APP.auto
@@ -2280,7 +2350,7 @@ class H(BaseHTTPRequestHandler):
                                         jobs=jobs, log=logs, hot_folder=hot_folder, output_folder=output_folder,
                                         hot_folder_drive=cloud_drive.is_drive_path(hot_folder),
                                         icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
-                                        queue_used=queue_used, queue_limit=MAX_PENDING_JOBS,
+                                        queue_used=queue_used, queue_limit=MAX_PENDING_JOBS, queue_eta=queue_eta,
                                         queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
                                         ai_providers=getattr(APP,"ai_provider_summary",[])), conditional=True)
         if u.path == "/api/prints":
@@ -2480,6 +2550,15 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(job_id, str) or not isinstance(action, str):
                     raise ValueError("O controle precisa informar id e acao.")
                 return self._send(200, APP.control_job(job_id, action))
+            if u.path == "/api/jobs/retry":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                job_id = self._json(max_bytes=2048).get("id")
+                if not isinstance(job_id, str):
+                    raise ValueError("Informe o trabalho.")
+                try:
+                    return self._send(200, APP.retry_job(job_id))
+                except FileNotFoundError as exc:
+                    return self._send(404, {"error": str(exc)})
             if u.path == "/api/jobs/move":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=2048)

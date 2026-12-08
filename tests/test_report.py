@@ -167,7 +167,7 @@ def test_resumo_do_dia(tmp_path):
     report.record(home, "Reimpressão", "a.PRT", "a-1.PRT", now=now)
     report.record(home, "RIP", "ontem.png", now=now - 86400)
     summary = report.day_summary(home, "2026-12-08")
-    assert summary == dict(day="2026-12-08", rips=2, printed=3, reprints=1, film_m2=0.8)
+    assert summary == dict(day="2026-12-08", rips=2, printed=3, reprints=1, errors=0, cancelled=0, film_m2=0.8)
     assert report.day_summary(home, "2026-12-01")["rips"] == 0
     with pytest.raises(ValueError):
         report.day_summary(home, "../x")
@@ -181,3 +181,26 @@ def test_endpoint_resumo(panel, app):  # noqa: F811
     data = json.loads(body)
     assert status == 200 and data["day"] == time.strftime("%Y-%m-%d") and data["rips"] >= 0
     assert request(panel, "/api/report/summary?day=x", headers={"X-Token": "s"})[0] == 400
+
+
+def test_erro_e_cancelado_entram_no_relatorio(idle_app, sample_png):  # noqa: F811
+    import shutil
+    app = idle_app
+    os.makedirs(app.processing_folder, exist_ok=True)
+    broken = os.path.join(app.processing_folder, "quebrada.png")
+    with open(broken, "wb") as handle:
+        handle.write(b"\x89PNG\r\n\x1a\nlixo")
+    app.enqueue(broken)
+    ok = os.path.join(app.processing_folder, "boa.png")
+    shutil.copyfile(sample_png, ok)
+    job = app.enqueue(ok)
+    app.control_job(job["id"], "cancel")
+    gone = os.path.join(app.processing_folder, "sumiu.png")
+    shutil.copyfile(sample_png, gone)
+    app.enqueue(gone)
+    os.remove(gone)                                             # some antes do worker: erro antes do RIP
+    drain(app)
+    events = [row[1] for row in rows(report.day_csv(app.home, time.strftime("%Y-%m-%d")))[1:]]
+    assert events.count("Erro") == 2 and events.count("Cancelado") == 1
+    summary = report.day_summary(app.home, time.strftime("%Y-%m-%d"))
+    assert summary["errors"] == 2 and summary["cancelled"] == 1
