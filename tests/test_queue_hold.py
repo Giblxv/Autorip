@@ -149,3 +149,10 @@ def test_horario_validado():
     for bad in ("24:00", "7:30", "22h30", 2230):
         with pytest.raises(ValueError):
             Settings(hold_release_time=bad).validate()
+
+
+def test_mover_trabalho_que_o_worker_acabou_de_pegar(idle_app, sample_png):  # noqa: F811
+    job = idle_app.enqueue(source(idle_app, sample_png, "r.png"))
+    idle_app.q.get_nowait()                     # worker pegou, ainda sem marcar "processando"
+    with pytest.raises(ValueError, match="começando"):
+        idle_app.move_job(job["id"], "top")

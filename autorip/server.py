@@ -990,7 +990,10 @@ class App:
             live = self._waiting_items()
             with self.q.mutex:
                 pending = self.q.queue
-                index = next(i for i, item in enumerate(live) if item[0] is job)
+                index = next((i for i, item in enumerate(live) if item[0] is job), None)
+                if index is None:
+                    # O worker já retirou o item e está começando este trabalho.
+                    raise ValueError("Este trabalho já está começando; não dá mais para mudar a posição.")
                 target = {"top": 0, "up": max(0, index - 1), "down": min(len(live) - 1, index + 1)}[where]
                 if target != index:
                     live.insert(target, live.pop(index))
