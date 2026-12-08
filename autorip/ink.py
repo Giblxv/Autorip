@@ -31,15 +31,21 @@ def count_drops(path):
     header = read_header(path)
     rows, channels, plane = header["n_rows"], header["n_channels"], header["plane_bytes"]
     histogram = np.zeros((channels, 256), dtype=np.int64)
-    rows_per_chunk = max(1, CHUNK_BYTES // (channels * plane))
-    data = np.memmap(path, dtype=np.uint8, mode="r", offset=HEADER_SIZE, shape=(rows, channels, plane))
-    try:
+    row_bytes = channels * plane
+    rows_per_chunk = max(1, CHUNK_BYTES // row_bytes)
+    buffer = np.empty(rows_per_chunk * row_bytes, dtype=np.uint8)
+    # Leitura comum, sem memmap: no Windows um arquivo mapeado não pode ser
+    # movido, e "✔ Impresso" logo depois desta estimativa falharia.
+    with open(path, "rb") as source:
+        source.seek(HEADER_SIZE)
         for start in range(0, rows, rows_per_chunk):
-            block = np.asarray(data[start:start + rows_per_chunk])
+            count = min(rows_per_chunk, rows - start)
+            view = memoryview(buffer)[:count * row_bytes]
+            if source.readinto(view) != count * row_bytes:
+                raise ValueError("corpo PRT truncado.")
+            block = buffer[:count * row_bytes].reshape(count, channels, plane)
             for channel in range(channels):
                 histogram[channel] += np.bincount(block[:, channel, :].ravel(), minlength=256)
-    finally:
-        del data
     # O preenchimento no fim de cada linha é zero: não conta como gota.
     levels = histogram @ _LEVELS
     return dict(n_rows=rows, n_dots=header["n_dots"], n_channels=channels,

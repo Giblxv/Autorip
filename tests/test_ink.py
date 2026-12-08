@@ -75,3 +75,27 @@ def test_volumes_validados():
         Settings(ink_drop_small_pl=-1.0).validate()
     with pytest.raises(ValueError):
         Settings(ink_drop_large_pl=500.0).validate()
+
+
+def test_estimativa_nao_prende_o_arquivo(app, sample_png):
+    path = _ripped(app, sample_png)
+    app.ink_estimate(os.path.basename(path))
+    app.mark_printed(os.path.basename(path))              # move logo depois (Windows: sem mapeamento)
+    assert not os.path.exists(path)
+
+
+def test_prt_truncado_depois_do_cabecalho(tmp_path, app, sample_png):
+    path = _ripped(app, sample_png)
+    data = open(path, "rb").read()
+    cut = tmp_path / "cortado.PRT"
+    cut.write_bytes(data)
+    import autorip.prt as prt_module
+    header = read_header(str(cut))
+    original = prt_module.read_header
+    ink.read_header = lambda p: header                     # cabeçalho ok, corpo some depois
+    try:
+        cut.write_bytes(data[:len(data) // 2])
+        with pytest.raises(ValueError, match="truncado"):
+            ink.count_drops(str(cut))
+    finally:
+        ink.read_header = original
