@@ -126,3 +126,31 @@ def test_marcado_no_meio_da_varredura_nao_duplica(idle_app, sample_png):  # noqa
     assert app._watch_printed(now=200.0) == 0
     events = [row[1] for row in rows(report.day_csv(app.home, time.strftime("%Y-%m-%d")))[1:]]
     assert "Impresso (agente)" not in events
+
+
+def test_agente_leva_o_meta_orfao_junto(idle_app, sample_png):  # noqa: F811
+    import shutil
+    app = idle_app
+    os.makedirs(app.s.printed_folder, exist_ok=True)
+    app._watch_printed(now=0.0)
+    job = app.enqueue(sample_png, move_to_done=False)
+    drain(app)
+    name = os.path.basename(job["out"])
+    meta = job["out"] + ".meta.json"
+    assert os.path.isfile(meta)
+    shutil.move(job["out"], os.path.join(app.s.printed_folder, name))   # como o agente: só o .PRT
+    app._watch_printed(now=100.0)
+    assert app._watch_printed(now=200.0) == 1
+    assert not os.path.exists(meta)
+    assert os.path.isfile(os.path.join(app.s.printed_folder, name + ".meta.json"))
+    assert app._read_output_metadata(os.path.join(app.s.printed_folder, name)) is not None
+
+
+def test_meta_nao_e_adotado_se_o_prt_ainda_esta_na_saida(idle_app, sample_png):  # noqa: F811
+    app = idle_app
+    job = app.enqueue(sample_png, move_to_done=False)
+    drain(app)
+    name = os.path.basename(job["out"])
+    os.makedirs(app.s.printed_folder, exist_ok=True)
+    assert app._adopt_orphan_metadata(app.s.output_folder, app.s.printed_folder, name) is False
+    assert os.path.isfile(job["out"] + ".meta.json")

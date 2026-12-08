@@ -1158,6 +1158,7 @@ class App:
         self._printed_next_scan = now + PRINTED_SCAN_SECONDS
         with self.settings_lock:
             folder = self.s.printed_folder
+            output_folder = self.s.output_folder
         try:
             names = {entry.name for entry in os.scandir(folder)
                      if entry.name.lower().endswith(".prt") and entry.is_file(follow_symlinks=False)}
@@ -1174,10 +1175,25 @@ class App:
         self._printed_pending = fresh - set(confirmed)
         self._printed_known = (self._printed_known & names) | set(confirmed) | ours
         for name in confirmed:
+            self._adopt_orphan_metadata(output_folder, folder, name)
             _stamp_printed(os.path.join(folder, name))
             size_cm = self._printed_size_cm(os.path.join(folder, name))
             self._report("Impresso (agente)", name, name, *size_cm)
         return len(confirmed)
+
+    def _adopt_orphan_metadata(self, output_folder, printed_folder, name):
+        """O agente move só o .PRT: leva junto o .meta.json que ficou órfão na saída."""
+        orphan = os.path.join(output_folder, name + ".meta.json")
+        target = os.path.join(printed_folder, name + ".meta.json")
+        with self.print_lock:
+            try:
+                if (os.path.lexists(os.path.join(output_folder, name)) or os.path.lexists(target)
+                        or os.path.islink(orphan) or not os.path.isfile(orphan)):
+                    return False
+                move_unique(orphan, printed_folder, name + ".meta.json")
+                return True
+            except OSError:
+                return False                        # fica para a limpeza manual; o relatório usa o cabeçalho
 
     def _printed_size_cm(self, path):
         """Medidas do PRT: o agente move só o .PRT, então sem .meta.json lê o cabeçalho."""
