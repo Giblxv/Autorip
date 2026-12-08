@@ -108,6 +108,8 @@ def read_header(path):
                   n_dots=h[5], n_channels=h[7], bits=h[8])
     if result["magic"] != MAGIC:
         raise ValueError("assinatura PRT invalida.")
+    if (h[6], h[9], h[10], h[11]) != (0, 0, 1, 0):
+        raise ValueError("campos de controle do cabecalho PRT invalidos.")
     if any(result[k] <= 0 for k in ("dpi_x", "dpi_y", "plane_bytes", "n_rows", "n_dots", "n_channels")):
         raise ValueError("dimensoes PRT precisam ser positivas.")
     if result["n_channels"] > MAX_CHANNELS or result["bits"] != 2:

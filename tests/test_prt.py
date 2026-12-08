@@ -1,4 +1,5 @@
 import os
+import struct
 import tempfile
 
 import numpy as np
@@ -65,6 +66,16 @@ def test_leitor_rejeita_bytes_apos_o_corpo_declarado(tmp_path):
     path = tmp_path / "bytes-excedentes.PRT"
     path.write_bytes(make_header(300, 300, 2, 1, 8, 12) + bytes(24) + b"\x00")
     with pytest.raises(ValueError, match="excedentes"):
+        read_header(path)
+
+
+@pytest.mark.parametrize("index,value", [(6, 1), (9, 1), (10, 0), (11, 1)])
+def test_leitor_rejeita_campos_de_controle_invalidos_no_cabecalho(tmp_path, index, value):
+    path = tmp_path / f"controle-{index}.PRT"
+    header = bytearray(make_header(300, 300, 2, 1, 8, 12))
+    struct.pack_into("<I", header, index * 4, value)
+    path.write_bytes(header + bytes(24))
+    with pytest.raises(ValueError, match="campos de controle"):
         read_header(path)
 
 
