@@ -14,7 +14,7 @@ import threading
 import time
 
 FIELDS = ("data_hora", "evento", "arquivo", "prt", "largura_cm", "altura_cm", "duracao_s")
-HEADER = ("Data e hora", "Evento", "Arquivo", "PRT", "Largura (cm)", "Altura (cm)", "Duração (s)")
+HEADER = ("Data e hora", "Evento", "Arquivo", "PRT", "Largura (cm)", "Altura (cm)", "Duração (s)", "Observação")
 _lock = threading.Lock()
 
 
@@ -34,10 +34,10 @@ def _text(value):
     return "'" + value if value[:1] in ("=", "+", "-", "@", "\t") else value
 
 
-def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=None, now=None):
+def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=None, now=None, note=""):
     stamp = time.localtime(now if now is not None else time.time())
     row = (time.strftime("%Y-%m-%d %H:%M:%S", stamp), _text(event), _text(name), _text(prt),
-           _number(width_cm), _number(height_cm), _number(seconds))
+           _number(width_cm), _number(height_cm), _number(seconds), _text(note))
     folder = _folder(home)
     path = os.path.join(folder, time.strftime("%Y-%m", stamp) + ".csv")
     with _lock:

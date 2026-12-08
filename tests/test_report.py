@@ -24,7 +24,7 @@ def test_registra_e_filtra_por_dia(tmp_path):
     assert text.startswith("﻿")
     table = rows(text)
     assert table[0] == list(report.HEADER)
-    assert table[1:] == [["2026-12-08 10:00:00", "RIP", "arte.png", "arte.PRT", "30,50", "12,25", "4,40"]]
+    assert table[1:] == [["2026-12-08 10:00:00", "RIP", "arte.png", "arte.PRT", "30,50", "12,25", "4,40", ""]]
     assert len(rows(report.day_csv(str(tmp_path), "2026-12-09"))) == 2
     assert rows(report.day_csv(str(tmp_path), "2025-01-01")) == [list(report.HEADER)]
     with open(tmp_path / "relatorios" / "2026-12.csv", encoding="utf-8-sig") as source:
