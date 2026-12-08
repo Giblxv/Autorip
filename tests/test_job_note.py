@@ -112,3 +112,33 @@ def test_endpoint_de_envio_com_observacao(panel, app, sample_png):  # noqa: F811
     status, body, _ = request(panel, "/api/upload?name=a.png&note=" + quote("Pedido Nº 5"), "POST",
                               sample_png.read_bytes(), {"X-Token": "up", "Content-Type": "application/octet-stream"})
     assert status == 202 and json.loads(body)["note"] == "Pedido Nº 5"
+
+
+def test_nao_muda_depois_de_terminar(idle_app, sample_png):
+    """Codex #152: relatório e integrações já gravados não podem divergir do cartão."""
+    job = idle_app.enqueue(str(sample_png), 3)
+    drain(idle_app)
+    assert job["status"] == "pronto"
+    with pytest.raises(ValueError):
+        idle_app.set_job_note(job["id"], "tarde demais")
+
+
+def test_edicao_no_cartao_sobrevive_a_reinicio(app_home, sample_png, monkeypatch):
+    """Codex #152: a observação editada na fila vai para o sidecar de recuperação do envio."""
+    with monkeypatch.context() as scoped:
+        scoped.setattr(server.threading.Thread, "start", lambda self: None)
+        paused = server.App()
+        job = _upload(paused, sample_png, "antes")
+        paused.set_job_note(job["id"], "depois")
+        _, source, _, _ = paused.q.get_nowait()
+        assert server.App()._enqueue_manual_recovery(source)["note"] == "depois"
+        paused.set_job_note(job["id"], "")
+        assert "note" not in server.App()._enqueue_manual_recovery(source)
+
+
+def test_sair_limpa_o_campo_de_senha():
+    """Codex #152 (P1): a senha não pode ficar no campo depois do login/saída."""
+    from pathlib import Path
+    html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+    body = html.split("function lockPanel(){", 1)[1].split("\n", 1)[0]
+    assert 'for(const id of ["pw","pw2"])' in body and 'field.value=""' in body

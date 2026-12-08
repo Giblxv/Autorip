@@ -133,8 +133,10 @@ todas as sessões.
 Dá para escrever a observação já no **📤 Enviar arquivos** (campo *Observação*, vale para todas as artes do envio;
 sobrevive a reinício) ou depois, no cartão. Cada trabalho tem **📝 Observação**: uma linha livre (cliente, número do pedido…), com até 120 caracteres. Ela aparece
 no cartão, na coluna **Observação** do relatório CSV (RIP, Erro e Cancelado) e nas integrações (`note` no webhook,
-"Obs.:" na descrição dos cartões). Deixe vazio para apagar. Para chegar às integrações mesmo se o AutoRIP reiniciar
-no meio do RIP, escreva a observação antes do trabalho começar.
+"Obs.:" na descrição dos cartões). Deixe vazio para apagar. Dá para mudar até o trabalho terminar; depois disso o relatório e as integrações já
+foram gravados e o botão some. Para chegar às integrações mesmo se o AutoRIP reiniciar no meio do RIP, escreva a
+observação antes do trabalho começar. Em artes enviadas pelo painel a observação sobrevive a um reinício antes do
+RIP; em artes que entraram pela hot folder, a observação escrita no cartão se perde nesse caso.
 
 Planilhas de meses anteriores continuam com 7 colunas; a coluna nova aparece a partir da primeira linha gravada
 nesta versão.

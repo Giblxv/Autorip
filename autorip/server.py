@@ -1259,13 +1259,38 @@ class App:
             job = next((item for item in self.jobs if item.get("id") == job_id), None)
             if job is None:
                 raise KeyError("Trabalho não encontrado.")
+            if job.get("status") in ("pronto", "erro", "cancelado"):
+                # Relatório e integrações já foram gravados: mudar só o cartão os deixaria divergentes.
+                raise ValueError("A observação só pode mudar antes de o trabalho terminar.")
             if clean:
                 job["note"] = clean
             else:
                 job.pop("note", None)
             view = dict(job)
+            control = self.job_controls.get(job_id)
+            source = control["item"][1] if control else None
+        if source:
+            self._persist_note(source, clean)
         self.log(f"Observação em {job['name']}: {clean}" if clean else f"Observação removida de {job['name']}")
         return view
+
+    def _persist_note(self, source, note):
+        """Envio pelo painel: regrava a observação no sidecar de recuperação (sobrevive a reinício)."""
+        request_path = source + ".request.json"
+        try:
+            if os.path.islink(request_path) or not os.path.isfile(request_path) or os.path.getsize(request_path) > 8192:
+                return
+            with open(request_path, encoding="utf-8") as current:
+                request = json.load(current)
+            if not isinstance(request, dict) or request.get("version") != 1:
+                return
+            if note:
+                request["note"] = note
+            else:
+                request.pop("note", None)
+            write_json_atomic(request_path, request)
+        except (OSError, ValueError) as exc:
+            self.log(f"Aviso: observação não gravada para recuperação ({type(exc).__name__}).")
 
     def move_job(self, job_id, where):
         """Muda a posição de um trabalho que espera na fila (topo, subir, descer).

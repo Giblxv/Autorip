@@ -114,7 +114,7 @@ function createPoller(task){let running=null,revision=0;return function run(forc
  if(appClosed||(!force&&document.hidden))return running||Promise.resolve();if(force)revision++;if(running)return running;
  running=(async()=>{try{let current;do{current=revision;await task(()=>current!==revision)}while(current!==revision&&!appClosed)}finally{running=null}})();return running;
 }}
-function lockPanel(){document.body.classList.remove("ripping");showOpenFolders(false);token="";jobsKey=printsKey=hotKey="";pollCache.clear();appliedState=appliedPrints=appliedHot=null;lastDone.clear();first=true;printRows.clear();hotRows.clear();jobRows.clear();resetThumbnails();
+function lockPanel(){for(const id of ["pw","pw2"]){const field=$(id);if(field)field.value=""}document.body.classList.remove("ripping");showOpenFolders(false);token="";jobsKey=printsKey=hotKey="";pollCache.clear();appliedState=appliedPrints=appliedHot=null;lastDone.clear();first=true;printRows.clear();hotRows.clear();jobRows.clear();resetThumbnails();
  resetSheetPlanner();window.resetMobileConnect?.();window.resetAiAccounts?.();window.resetUploads?.();
  $("pqn").textContent="—";$("pq").textContent="Faça login para ver a fila";$("hotFiles").textContent="Faça login para listar os arquivos.";
  $("jobs").textContent="Faça login para ver seus trabalhos";$("ripCount").textContent="—";{const q=$("queueEta");if(q)q.textContent=""}$("queuePreparing").textContent="";
@@ -251,7 +251,7 @@ function renderJobs(items){
    if(!["cancelando","pausando"].includes(j.status))addAction("cancel","✕ Cancelar","danger");
    e.appendChild(actions)}
   if(j.retryable&&["erro","cancelado"].includes(j.status)){const actions=document.createElement("div");actions.className="job-actions";const b=document.createElement("button");b.className="c";b.textContent="↻ Tentar de novo";b.dataset.action="retry";b.setAttribute("aria-label","Tentar de novo: "+j.name);b.title="Devolve a arte da pasta de erros para a fila, com a mesma largura";b.onclick=()=>retryJob(j.id,b);actions.appendChild(b);e.appendChild(actions);if(j.id===focusedJob&&focusedAction==="retry")focusTarget=b}
-  {const b=document.createElement("button");b.className="sm job-note-btn";b.textContent=j.note?"📝 Editar observação":"📝 Observação";b.dataset.action="note";b.title="Cliente, pedido ou outra anotação: aparece aqui, no relatório e nas integrações";b.setAttribute("aria-label","Observação de "+j.name);b.onclick=()=>editJobNote(j,b);e.appendChild(b);if(j.id===focusedJob&&focusedAction==="note")focusTarget=b}
+  if(!["pronto","erro","cancelado"].includes(j.status)){const b=document.createElement("button");b.className="sm job-note-btn";b.textContent=j.note?"📝 Editar observação":"📝 Observação";b.dataset.action="note";b.title="Cliente, pedido ou outra anotação: aparece aqui, no relatório e nas integrações";b.setAttribute("aria-label","Observação de "+j.name);b.onclick=()=>editJobNote(j,b);e.appendChild(b);if(j.id===focusedJob&&focusedAction==="note")focusTarget=b}
   nodes.push(e);jobRows.set(j.id,{signature,row:e,bar,fill,drop,percent:p,eta:etaEl,etaText});if(j.status==="pronto"&&!lastDone.has(j.id)){lastDone.add(j.id);if(!first)celebrate()}});
  reconcileRows(jobs,nodes);pruneThumbnails();jobs.scrollTop=scroll;if(focusedJob)(focusTarget||focusFallback||jobs).focus({preventScroll:true});
 }
