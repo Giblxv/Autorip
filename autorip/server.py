@@ -852,6 +852,11 @@ class App:
         control = {"pause": threading.Event(), "cancel": threading.Event(), "queued": False,
                    "item": (job, path, width_cm, move_to_done)}
         source_key = _source_key(path)
+        with self.settings_lock:
+            hold = self.s.hold_new_jobs
+        if hold:
+            control["pause"].set()
+            job.update(status="pausado", held=True, error="Aguardando liberação: clique em ▶ Liberar.")
         with self.lock:
             if source_key in self.queued_sources:
                 return self.source_jobs[source_key]
@@ -866,7 +871,10 @@ class App:
             self.job_controls[job["id"]] = control
             self.jobs.append(job)
             self.jobs[:] = self._retained_jobs(MAX_JOB_HISTORY)
-            self._schedule_job(control)
+            if hold:
+                self.log(f"Fila: {job['name']} aguardando liberação")
+            else:
+                self._schedule_job(control)
         return job
 
     def _release_source(self, path):
@@ -939,7 +947,11 @@ class App:
                 control["pause"].clear()
                 job["status"] = "fila"
                 self._schedule_job(control)
-                self.log(f"Fila: retomando {job['name']} desde o inicio seguro")
+                if job.pop("held", False):
+                    job["error"] = ""
+                    self.log(f"Fila: {job['name']} liberado")
+                else:
+                    self.log(f"Fila: retomando {job['name']} desde o inicio seguro")
                 return dict(job)
             if status in ("pronto", "erro", "cancelado"):
                 raise ValueError("O trabalho ja terminou.")
@@ -950,6 +962,24 @@ class App:
             self._schedule_job(control)
             self.log(f"Fila: cancelamento solicitado para {job['name']}")
             return dict(job)
+
+    def control_queue(self, action):
+        """Para (pausa) ou libera (retoma) de uma vez todos os trabalhos possíveis."""
+        if action not in ("pause_all", "resume_all"):
+            raise ValueError("Acao de fila invalida.")
+        wanted = ("fila", "processando") if action == "pause_all" else ("pausado",)
+        single = "pause" if action == "pause_all" else "resume"
+        changed = 0
+        with self.lock:
+            for job in list(self.jobs):
+                control = self.job_controls.get(job.get("id"))
+                if (control is None or control["cancel"].is_set()
+                        or job.get("status") not in wanted):
+                    continue
+                self.control_job(job["id"], single)
+                changed += 1
+        self.log(f"Fila: {'parada' if single == 'pause' else 'liberada'} ({changed} trabalho(s))")
+        return {"action": action, "changed": changed}
 
     def _cancel_job(self, job, path, move, settings, message):
         remove_archive_marker(path)
@@ -1930,6 +1960,12 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(job_id, str) or not isinstance(action, str):
                     raise ValueError("O controle precisa informar id e acao.")
                 return self._send(200, APP.control_job(job_id, action))
+            if u.path == "/api/jobs/control-all":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                action = self._json(max_bytes=2048).get("action")
+                if not isinstance(action, str):
+                    raise ValueError("Informe a acao da fila.")
+                return self._send(200, APP.control_queue(action))
             if u.path == "/api/hot-files/enqueue":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=8192)

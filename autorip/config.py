@@ -124,6 +124,9 @@ class Settings:
     # (ex.: SSD rápido), o PRT pronto é copiado e publicado sem sobrescrita.
     temp_folder: str = ""
     auto_mode: bool = True
+    # Segura cada trabalho novo como pausado até o operador liberar (ativação
+    # manual, como a caixa Active do neoStampa). Desligado: processa ao chegar.
+    hold_new_jobs: bool = False
     auto_update: bool = True
     poll_seconds: float = 2.0
 
@@ -156,7 +159,7 @@ class Settings:
             if value < minimum or value > maximum:
                 raise ValueError(f"Configuracao invalida: {name} precisa estar entre {minimum} e {maximum}.")
 
-        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate", "printexp_tcp_send"):
+        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate", "printexp_tcp_send", "hold_new_jobs"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser verdadeiro ou falso.")
 
