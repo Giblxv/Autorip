@@ -33,6 +33,28 @@ def test_registra_e_filtra_por_dia(tmp_path):
         report.day_csv(str(tmp_path), "../../etc")
 
 
+def test_leitura_tolera_linhas_legadas_e_registros_csv_danificados(tmp_path):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    path.write_text(
+        ";".join(report.HEADER) + "\n"
+        "2026-12-08 10:00:00;RIP;legado.png;legado.PRT;30,00;20,00;3,00\n"
+        "2026-12-08 10:01:00;RIP;curto.png\n"
+        "2026-12-08 10:02:00;Impresso;novo.PRT;novo.PRT;30,00;20,00;3,00;ok\n"
+        '2026-12-08 10:03:00;RIP;"registro sem fechamento\n'
+        "2026-12-08 10:04:00;RIP;depois.png;depois.PRT;30,00;20,00;3,00;ok\n",
+        encoding="utf-8",
+    )
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert result[1:] == [
+        ["2026-12-08 10:00:00", "RIP", "legado.png", "legado.PRT", "30,00", "20,00", "3,00", ""],
+        ["2026-12-08 10:02:00", "Impresso", "novo.PRT", "novo.PRT", "30,00", "20,00", "3,00", "ok"],
+    ]
+
+
 def test_producao_gera_linhas(app, sample_png):
     from conftest import wait_for_job
     job = app.enqueue(sample_png, move_to_done=False)

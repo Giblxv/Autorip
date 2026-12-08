@@ -61,11 +61,22 @@ def day_csv(home, day):
     writer.writerow(HEADER)
     try:
         with _lock, open(path, encoding="utf-8-sig", newline="") as source:
-            reader = csv.reader(source, delimiter=";")
+            reader = csv.reader(source, delimiter=";", strict=True)
             next(reader, None)
-            for row in reader:
-                if row and row[0].startswith(day):
-                    writer.writerow(row)
+            try:
+                for row in reader:
+                    # Relatórios anteriores à coluna Observação têm sete campos.
+                    # Outras larguras indicam registros truncados ou inesperados.
+                    if len(row) == len(HEADER) - 1:
+                        row.append("")
+                    if len(row) != len(HEADER):
+                        continue
+                    if row[0].startswith(day) and len(row[0]) >= 19:
+                        writer.writerow(row)
+            except (csv.Error, UnicodeDecodeError):
+                # Um registro danificado não deve tornar o relatório do dia
+                # indisponível; as linhas completas anteriores continuam úteis.
+                pass
     except FileNotFoundError:
         pass
     return "﻿" + out.getvalue()
