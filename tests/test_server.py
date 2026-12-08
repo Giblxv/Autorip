@@ -545,6 +545,41 @@ def test_endpoint_logo_nao_serve_caminho_arbitrario(panel, app, tmp_path):
     assert status == 404 and b"conteudo local" not in body
 
 
+def test_leitura_de_asset_fecha_arquivo_mesmo_com_falha(monkeypatch, tmp_path):
+    opened = []
+
+    class TrackingFile:
+        def __init__(self, payload, fail=False):
+            self.payload = payload
+            self.fail = fail
+            self.closed = False
+
+        def __enter__(self):
+            opened.append(self)
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self.closed = True
+
+        def read(self):
+            if self.fail:
+                raise OSError("falha de leitura")
+            return self.payload
+
+    successful = TrackingFile(b"asset")
+    monkeypatch.setattr(server_module, "open", lambda *_args, **_kwargs: successful,
+                        raising=False)
+    assert server_module._read_binary_file(str(tmp_path / "asset.bin")) == b"asset"
+    assert successful.closed is True
+
+    failed = TrackingFile(b"", fail=True)
+    monkeypatch.setattr(server_module, "open", lambda *_args, **_kwargs: failed,
+                        raising=False)
+    with pytest.raises(OSError, match="falha de leitura"):
+        server_module._read_binary_file(str(tmp_path / "asset.bin"))
+    assert failed.closed is True
+
+
 def test_endpoint_thumb_nao_serve_symlink_externo(panel, app, tmp_path):
     outside = tmp_path / "segredo.jpg"
     outside.write_bytes(b"segredo")

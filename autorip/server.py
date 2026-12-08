@@ -314,6 +314,12 @@ def _ui_asset(path):
         return _ui_asset_cache.setdefault(name, entry)
 
 
+def _read_binary_file(path):
+    """Lê um asset e libera o descritor antes de enviar o corpo HTTP."""
+    with open(path, "rb") as source:
+        return source.read()
+
+
 def home_dir():
     h = os.environ.get("AUTORIP_HOME")
     if not h:
@@ -2714,7 +2720,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 inside = os.path.commonpath((thumbs_root, os.path.realpath(f))) == thumbs_root
                 valid = inside and not os.path.islink(f) and os.path.isfile(f) and os.path.getsize(f) <= 10 * 1024 * 1024
-                return self._send(200, open(f, "rb").read(), "image/jpeg") if valid else self._send(404, {})
+                return self._send(200, _read_binary_file(f), "image/jpeg") if valid else self._send(404, {})
             except (OSError, ValueError):
                 return self._send(404, {})
         if u.path == "/api/brand-logo":
@@ -2725,7 +2731,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(404, {})
             f = os.path.join(brand_dir, "logo.png")
             if not os.path.islink(f) and os.path.isfile(f) and os.path.realpath(f) == os.path.join(brand_dir, "logo.png"):
-                return self._send(200, open(f, "rb").read(), "image/png")
+                return self._send(200, _read_binary_file(f), "image/png")
             return self._send(404, {})
         if u.path == "/api/settings":
             return self._send(200, self._settings_public()) if self._auth() else self._send(401, {"error": "login"})
