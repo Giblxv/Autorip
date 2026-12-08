@@ -60,3 +60,10 @@ abre direto no Excel em português.
 Quando o **agente PrintExp** move um PRT impresso sozinho, o AutoRIP percebe o
 arquivo novo na pasta de impressos (confere a cada 30 s, com o painel aberto)
 e o registra como *Impresso (agente)*.
+
+## Aviso de arte repetida
+
+Quando a mesma arte (conteúdo idêntico) entra de novo na fila com a mesma largura dentro de 24 horas, o
+trabalho mostra **⚠ arte repetida** e o log registra de qual arquivo ela é cópia. O aviso não bloqueia nada:
+pode ser uma reposição intencional. Serve para conferir antes de imprimir em dobro. O mesmo arquivo voltando
+à fila depois de um erro ou reinício não conta como repetição.

@@ -105,3 +105,5 @@ body.ripping #head{opacity:1;animation:headPass 1.6s cubic-bezier(.45,0,.55,1) i
 #openPrintExp[hidden]{display:none}
 #printedBox{margin-top:12px}#printedBox summary{cursor:pointer;color:var(--muted);font-size:14px}.printed-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--raised);font-size:13px;overflow-wrap:anywhere}
 .report-line{margin:8px 0}
+
+.job .job-repeated{margin-left:6px;font-size:12px;font-weight:700;color:var(--warn,#b45309)}

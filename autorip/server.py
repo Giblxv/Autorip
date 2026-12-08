@@ -33,6 +33,9 @@ MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
+DUPLICATE_WINDOW_SECONDS = 24 * 3600
+MAX_RECENT_ART = 500
+MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 MAX_STATE_HISTORY = 12
 # Até o Pillow 12, resize(RGBA) descartava reducing_gap ao converter para RGBa.
 # Preserve os mesmos pixels ao reduzir diretamente uma origem opaca.
@@ -106,6 +109,16 @@ class JobPaused(Exception):
 
 class JobCancelled(Exception):
     """Cancelamento cooperativo sem publicar um PRT parcial."""
+
+
+def _art_key(path, width_cm):
+    """Conteúdo + largura pedida; None quando não dá para ler (o aviso é só um extra)."""
+    try:
+        if os.path.getsize(path) > MAX_DUPLICATE_HASH_BYTES:
+            return None
+        return (file_sha256(path), None if width_cm is None else round(float(width_cm), 3))
+    except (OSError, ValueError):
+        return None
 
 
 def _source_key(path):
@@ -353,6 +366,7 @@ class App:
         self.queued_sources = set()
         self._admission_reservations = set()
         self.source_jobs = {}
+        self._recent_art = {}
         self.job_controls = {}
         self._watch_locks = []
         self._output_locks = []
@@ -855,6 +869,7 @@ class App:
         control = {"pause": threading.Event(), "cancel": threading.Event(), "queued": False,
                    "item": (job, path, width_cm, move_to_done)}
         source_key = _source_key(path)
+        art_key = _art_key(path, width_cm)
         with self.settings_lock:
             hold = self.s.hold_new_jobs
         if hold:
@@ -869,6 +884,7 @@ class App:
                 self._admission_reservations.remove(_reservation)
             elif self._queue_used() >= MAX_PENDING_JOBS:
                 raise QueueFullError("Fila cheia: aguarde um trabalho terminar antes de enviar mais artes.")
+            self._note_repeated_art(job, art_key, time.time(), source_key)
             self.queued_sources.add(source_key)
             self.source_jobs[source_key] = job
             self.job_controls[job["id"]] = control
@@ -879,6 +895,24 @@ class App:
             else:
                 self._schedule_job(control)
         return job
+
+    def _note_repeated_art(self, job, art_key, now, source_key=None):
+        """Com self.lock: avisa (sem bloquear) se a mesma arte e largura entrou nas últimas 24 h.
+
+        O mesmo arquivo voltando à fila (recuperação depois de erro ou reinício) não conta."""
+        if art_key is None:
+            return
+        recent = self.__dict__.setdefault("_recent_art", {})
+        for key in [k for k, (_, seen, _) in recent.items() if now - seen > DUPLICATE_WINDOW_SECONDS]:
+            del recent[key]
+        previous = recent.pop(art_key, None)
+        if previous is not None and previous[2] != source_key:
+            job["repeated_of"] = previous[0]
+            self.log(f"Aviso: {job['name']} é a mesma arte de {previous[0]} enviada há "
+                     f"{max(1, round((now - previous[1]) / 60))} min — confira antes de imprimir")
+        recent[art_key] = (job["name"], now, source_key)
+        while len(recent) > MAX_RECENT_ART:
+            del recent[next(iter(recent))]
 
     def _release_source(self, path):
         source_key = _source_key(path)
