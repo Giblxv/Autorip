@@ -718,6 +718,8 @@ def test_alias_de_caminho_nao_duplica_job_nem_recupera_journal_ativo(sample_png,
     # Sem threads: força a disputa enqueue/recovery sem depender do scheduler.
     app = server_module.App.__new__(server_module.App)
     app.lock = threading.RLock()
+    app.settings_lock = threading.RLock()
+    app.s = server_module.Settings()
     app.q = queue.Queue()
     app.queued_sources = set()
     app._admission_reservations = set()

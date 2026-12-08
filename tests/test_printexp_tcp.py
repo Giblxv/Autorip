@@ -169,3 +169,10 @@ def test_painel_tem_o_botao_e_a_opcao():
     html = (Path(__file__).resolve().parents[1] / "autorip/ui/index.html").read_text(encoding="utf-8")
     assert '"printexp_tcp_send"' in html and "/api/printexp/send" in html and "📡 Enviar ao PrintExp" in html
     assert "imprimir duas vezes" in html
+
+
+def test_ligar_envio_sem_ip_explica_no_painel(app):
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        app.apply_settings({"printexp_tcp_send": True, "printexp_host": ""})
+    assert app.s.printexp_tcp_send is False
+    Settings(printexp_tcp_send=True).validate()          # arquivo antigo continua carregando

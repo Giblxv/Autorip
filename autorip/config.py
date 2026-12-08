@@ -6,6 +6,7 @@ permissões privadas quando o sistema operacional suporta chmod POSIX.
 import json
 import ipaddress
 import math
+import re
 import os
 import tempfile
 from dataclasses import dataclass, asdict, field
@@ -83,6 +84,11 @@ class Settings:
     # PRT para printexp_host:printexp_port por TCP (protocolo do PrintExp não é
     # público; veja docs/PRINTEXP-TCP.md). Desligado por padrão.
     printexp_tcp_send: bool = False
+    # Volume de cada gota (picolitros) para estimar tinta: níveis 1, 2 e 3 do
+    # PRT (pequena, média, grande). Zero: mostra só gotas e cobertura.
+    ink_drop_small_pl: float = 0.0
+    ink_drop_medium_pl: float = 0.0
+    ink_drop_large_pl: float = 0.0
     # Atalho (.lnk) ou PrintExp.exe já existente, aberto pela aba "PrintExp" com
     # os parâmetros salvos dele. Vazio: procura um atalho "PrintExp" na Área de
     # Trabalho e no menu Iniciar.
@@ -124,6 +130,12 @@ class Settings:
     # (ex.: SSD rápido), o PRT pronto é copiado e publicado sem sobrescrita.
     temp_folder: str = ""
     auto_mode: bool = True
+    # Segura cada trabalho novo como pausado até o operador liberar (ativação
+    # manual, como a caixa Active do neoStampa). Desligado: processa ao chegar.
+    hold_new_jobs: bool = False
+    # Com hold_new_jobs: libera sozinho, uma vez por dia, os trabalhos segurados
+    # neste horário ("HH:MM", hora local). Vazio: só pelo botão.
+    hold_release_time: str = ""
     auto_update: bool = True
     poll_seconds: float = 2.0
 
@@ -156,7 +168,7 @@ class Settings:
             if value < minimum or value > maximum:
                 raise ValueError(f"Configuracao invalida: {name} precisa estar entre {minimum} e {maximum}.")
 
-        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate", "printexp_tcp_send"):
+        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate", "printexp_tcp_send", "hold_new_jobs"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser verdadeiro ou falso.")
 
@@ -179,6 +191,11 @@ class Settings:
         number("margin_top_in", 0, 10)
         number("margin_bottom_in", 0, 10)
         number("white_alpha_threshold", 0, 1)
+        if (not isinstance(self.hold_release_time, str)
+                or (self.hold_release_time and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", self.hold_release_time))):
+            raise ValueError("Configuracao invalida: hold_release_time precisa ser HH:MM (ex.: 22:30) ou vazio.")
+        for name in ("ink_drop_small_pl", "ink_drop_medium_pl", "ink_drop_large_pl"):
+            number(name, 0, 200)
         number("white_choke_mm", 0, 2)
         number("small_drop_ratio", 0.05, 0.95)
         number("white_density", 0, 1)

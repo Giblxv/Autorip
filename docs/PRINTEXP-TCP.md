@@ -67,6 +67,25 @@ Após identificar o protocolo, o cliente poderá transmitir em blocos, limitar
 tempo de conexão/envio e registrar confirmações. Reenvio automático de uma
 transferência incerta precisa considerar duplicação de trabalhos.
 
+## O que mais se sabe (pesquisa de dez/2026)
+
+- Um projeto que roda o PrintExp no Wine descreve o PrintExp como o próprio
+  receptor de porta bruta do RIP: "PrintExp also serves as the raw port
+  listner TCP interface for your raster image processor(RIP)", e "The print
+  job is sent to PrintExp(listening on 9100), not directly to the printer".
+  Por padrão ele só escuta em `localhost:9100`; para aceitar outro computador
+  é preciso mudar o `project.ini` para `0.0.0.0`
+  ([dounix/hoson](https://github.com/dounix/hoson)).
+- O manual do PrintEXP da Hosonsoft cita 9100 como porta padrão
+  ([manual](https://cncu.co.za/Other-Softwares/AM.CO.ZA%20PrintEXP%20Printer%20Control%20&%20Alignment%20Software/PrintEXP%20Printing%20Software%20Instruction.pdf)).
+- O PrintBridge, ferramenta de terceiros, só repassa o tráfego da porta 9200
+  para `127.0.0.1:9100`, o que reforça o modelo de fluxo bruto
+  ([PrintBridge](https://support.printfactory.cloud/portal/en/kb/articles/printbridge)).
+
+Nenhuma dessas fontes publica o formato exato (cabeçalho, confirmação). Com o
+AutoRIP e o PrintExp no mesmo computador, o ponto de partida mais provável é
+`127.0.0.1` e porta `9100`, que já é o padrão do AutoRIP.
+
 ## Envio experimental (v0.8.91)
 
 Em **Configurações › Conexão PrintExp**, marque *Enviar ao PrintExp por TCP

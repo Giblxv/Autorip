@@ -1,4 +1,4 @@
-# AutoRIP 0.8.92 — automação de pré-impressão DTF / DTF UV
+# AutoRIP 0.8.93 — automação de pré-impressão DTF / DTF UV
 
 O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte cores, prepara a base branca e gera arquivos `.PRT` para fluxo com PrintExp. Ele não substitui o software/driver do fabricante e **o formato PRT deste projeto foi inferido de uma referência, não de uma especificação oficial**. Antes de produção, valide em uma impressora de teste: abertura no PrintExp, ordem de canais, dimensão, escala, branco, orientação e densidade. Comece com material de baixo custo; o arquivo pode não ser compatível com todo equipamento.
 
@@ -9,6 +9,8 @@ O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte 
 O formato de saída configurado por padrão usa 12 canais, 720 × 2400 dpi, canais de cor K/C/M/Y e branco no plano 4. Esses parâmetros e o perfil precisam corresponder à impressora, tinta, filme e PrintExp utilizados. A conversão sem perfil ICC é genérica; para consistência de cor, configure um perfil apropriado. Um perfil inexistente ou inválido é informado e interrompe o RIP — não há fallback silencioso.
 
 **PrintExp dentro do AutoRIP:** na janela do AutoRIP no Windows, o botão **🖨 PrintExp** encaixa o próprio PrintExp numa aba (mesmo programa, mesmos parâmetros, aberto pelo atalho que já existe no computador). O PrintExp nunca é fechado pelo AutoRIP. Se o PrintExp roda como administrador, abra o AutoRIP como administrador também. Veja [PRINTEXP-DENTRO-DO-AUTORIP](docs/PRINTEXP-DENTRO-DO-AUTORIP.md).
+
+**Fila no controle:** mude a ordem do RIP (⏭ Próximo, Antes, Depois), pare e libere a fila inteira, segure trabalhos novos até liberar (inclusive num horário programado), estime tinta e filme de cada PRT (💧), reimprima pelo histórico e baixe o relatório do dia em CSV. Veja [FILA](docs/FILA.md).
 
 **DTF UV:** em *Configurações › Impressão › Tipo de impressão*, escolha "DTF UV". A camada de branco é duplicada como **verniz** no plano escolhido em *Canal do verniz no PRT* (padrão: plano 5), com o mesmo recuo, furos fechados, densidade e gota; o espelho é desligado (o adesivo UV é visto pelo lado impresso). A ordem de deposição (branco → cor → verniz) é configurada no PrintExp. Estudo: [NEOSTAMPA-FILA-E-DTF-UV-2026-12](docs/research/NEOSTAMPA-FILA-E-DTF-UV-2026-12.md).
 
@@ -124,6 +126,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
+- **0.8.93:** **Fila no controle**: reordenar (⏭ Próximo, Antes, Depois) com a posição de cada trabalho, parar e liberar a fila inteira, segurar trabalhos novos até liberar (com horário programado), 💧 tinta e filme por PRT, histórico de impressos com reimpressão, relatório do dia em CSV e exportar/importar configurações. Motor RIP inalterado. [Notas](docs/releases/v0.8.93.md).
 - **0.8.92:** **Sessões com limite e expiração**: cada login vale até 30 dias sem uso e o painel guarda no máximo 256 sessões (cai a usada há mais tempo); o controle de tentativas de senha não acumula IPs. **Acessibilidade** (branch `work`): link "Ir para o painel" ao apertar Tab. Motor RIP inalterado. [Notas](docs/releases/v0.8.92.md).
 - **0.8.91:** **Envio experimental ao PrintExp por TCP**: opção (desligada por padrão) que põe o botão 📡 Enviar ao PrintExp nos trabalhos prontos; manda o PRT ao IPv4/porta configurados (aceita 127.0.0.1 para o PrintExp no mesmo computador) e registra a resposta no log, sem reenviar sozinho. Motor RIP inalterado. [Notas](docs/releases/v0.8.91.md).
 - **0.8.90:** **PrintExp sempre na aba**: com o PrintExp aberto, ele fica encaixado na aba 🖨 PrintExp o tempo todo; a aba AutoRIP o deixa logo atrás, sem desencaixar (Desencaixar devolve a janela normal). Corrige a aba vazia: a janela certa do PrintExp é escolhida (programas Delphi têm uma janela de aplicação invisível de tamanho zero) e o encaixe é conferido. Botão Diagnóstico. Motor RIP inalterado. [Notas](docs/releases/v0.8.90.md).

@@ -1,0 +1,78 @@
+"""Relatório de produção em CSV (um arquivo por mês, filtrado por dia)."""
+import csv
+import io
+import os
+import time
+
+import pytest
+
+from autorip import report
+from test_server import panel, request  # noqa: F401 - fixture
+
+
+def rows(text):
+    return list(csv.reader(io.StringIO(text.lstrip("﻿")), delimiter=";"))
+
+
+def test_registra_e_filtra_por_dia(tmp_path):
+    day1 = time.mktime((2026, 12, 8, 10, 0, 0, 0, 0, -1))
+    day2 = time.mktime((2026, 12, 9, 11, 30, 0, 0, 0, -1))
+    report.record(str(tmp_path), "RIP", "arte.png", "arte.PRT", 30.5, 12.25, 4.4, now=day1)
+    report.record(str(tmp_path), "Impresso", "arte.PRT", "arte.PRT", now=day2)
+    text = report.day_csv(str(tmp_path), "2026-12-08")
+    assert text.startswith("﻿")
+    table = rows(text)
+    assert table[0] == list(report.HEADER)
+    assert table[1:] == [["2026-12-08 10:00:00", "RIP", "arte.png", "arte.PRT", "30,50", "12,25", "4,40"]]
+    assert len(rows(report.day_csv(str(tmp_path), "2026-12-09"))) == 2
+    assert rows(report.day_csv(str(tmp_path), "2025-01-01")) == [list(report.HEADER)]
+    with open(tmp_path / "relatorios" / "2026-12.csv", encoding="utf-8-sig") as source:
+        assert source.read().count("Data e hora") == 1            # cabeçalho uma vez só
+    with pytest.raises(ValueError):
+        report.day_csv(str(tmp_path), "../../etc")
+
+
+def test_producao_gera_linhas(app, sample_png):
+    from conftest import wait_for_job
+    job = app.enqueue(sample_png, move_to_done=False)
+    wait_for_job(job)
+    name = os.path.basename(job["out"])
+    app.mark_printed(name)
+    app.reprint(name)
+    table = rows(report.day_csv(app.home, time.strftime("%Y-%m-%d")))
+    assert [row[1] for row in table[1:]] == ["RIP", "Impresso", "Reimpressão"]
+    assert table[1][3] == name and float(table[1][4].replace(",", ".")) > 0
+
+
+def test_falha_no_relatorio_nao_para_producao(app, monkeypatch):
+    monkeypatch.setattr(report, "record", lambda *a, **k: (_ for _ in ()).throw(OSError("disco cheio")))
+    app._report("RIP", "x.png")
+    assert any("relatório não atualizado" in line for line in app.log_lines)
+
+
+def test_endpoint(panel, app):  # noqa: F811
+    app.tokens.add("r")
+    assert request(panel, "/api/report?day=2026-12-08")[0] == 401
+    status, body, headers = request(panel, "/api/report?day=2026-12-08", headers={"X-Token": "r"})
+    assert status == 200 and headers["Content-Type"].startswith("text/csv")
+    assert body.decode("utf-8").lstrip("﻿").startswith("Data e hora")
+    assert request(panel, "/api/report?day=ontem", headers={"X-Token": "r"})[0] == 400
+
+
+def test_erro_inesperado_em_get_vira_500_com_log(panel, app, monkeypatch):  # noqa: F811
+    app.tokens.add("g")
+    monkeypatch.setattr(app, "list_prints", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    status, body, _ = request(panel, "/api/prints", headers={"X-Token": "g"})
+    assert status == 500 and b"log" in body
+    assert any("falha em GET /api/prints" in line for line in app.log_lines)
+    monkeypatch.setattr(app, "list_prints", lambda: (_ for _ in ()).throw(FileNotFoundError("x")))
+    assert request(panel, "/api/prints", headers={"X-Token": "g"})[0] == 404
+
+
+def test_nomes_nao_viram_formula_no_excel(tmp_path):
+    report.record(str(tmp_path), "RIP", "=HYPERLINK(\"http://x\")", "+cmd.PRT", now=0)
+    report.record(str(tmp_path), "RIP", "@soma\nlinha", "-1.PRT", now=0)
+    day = time.strftime("%Y-%m-%d", time.localtime(0))
+    table = rows(report.day_csv(str(tmp_path), day))[1:]
+    assert [row[2] for row in table] == ["'=HYPERLINK(\"http://x\")", "'@soma linha"]
+    assert [row[3] for row in table] == ["'+cmd.PRT", "'-1.PRT"]

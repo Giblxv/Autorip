@@ -15,10 +15,10 @@ from .prt import read_header
 from .prints import PrintCatalog
 from . import cloud_drive
 from .watcher import EXTS, FolderWake, _signature, _stable_files
-from .paths import (ProcessLock, safe_filename, move_unique, next_available_path,
+from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
-from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts
+from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
 from PIL import ImageDraw, ImageOps
 from .imaging import Image
@@ -39,6 +39,7 @@ MAX_STATE_HISTORY = 12
 OPAQUE_THUMBNAIL_REDUCING_GAP = 2.0 if int(Image.__version__.split('.', 1)[0]) >= 13 else None
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
+MAX_PRINTED_HISTORY = 40
 SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key")
 
 
@@ -852,6 +853,11 @@ class App:
         control = {"pause": threading.Event(), "cancel": threading.Event(), "queued": False,
                    "item": (job, path, width_cm, move_to_done)}
         source_key = _source_key(path)
+        with self.settings_lock:
+            hold = self.s.hold_new_jobs
+        if hold:
+            control["pause"].set()
+            job.update(status="pausado", held=True, error="Aguardando liberação: clique em ▶ Liberar.")
         with self.lock:
             if source_key in self.queued_sources:
                 return self.source_jobs[source_key]
@@ -866,7 +872,10 @@ class App:
             self.job_controls[job["id"]] = control
             self.jobs.append(job)
             self.jobs[:] = self._retained_jobs(MAX_JOB_HISTORY)
-            self._schedule_job(control)
+            if hold:
+                self.log(f"Fila: {job['name']} aguardando liberação")
+            else:
+                self._schedule_job(control)
         return job
 
     def _release_source(self, path):
@@ -907,6 +916,7 @@ class App:
                 self.log(f"PrintExp TCP: FALHOU {name}: {exc}")
                 raise ValueError(str(exc)) from exc
             self.log(printexp_tcp.summary(name, result))
+            self._report("Enviado ao PrintExp (TCP)", name, os.path.basename(path), seconds=result.get("seconds"))
             with self.lock:
                 job["printexp_sent"] = time.strftime("%H:%M:%S")
             return result
@@ -939,7 +949,11 @@ class App:
                 control["pause"].clear()
                 job["status"] = "fila"
                 self._schedule_job(control)
-                self.log(f"Fila: retomando {job['name']} desde o inicio seguro")
+                if job.pop("held", False):
+                    job["error"] = ""
+                    self.log(f"Fila: {job['name']} liberado")
+                else:
+                    self.log(f"Fila: retomando {job['name']} desde o inicio seguro")
                 return dict(job)
             if status in ("pronto", "erro", "cancelado"):
                 raise ValueError("O trabalho ja terminou.")
@@ -950,6 +964,90 @@ class App:
             self._schedule_job(control)
             self.log(f"Fila: cancelamento solicitado para {job['name']}")
             return dict(job)
+
+    def _waiting_items(self):
+        """Com self.lock: itens válidos da fila do worker, na ordem de execução."""
+        with self.q.mutex:
+            pending = list(self.q.queue)
+        return [item for item in pending
+                if self.job_controls.get(item[0].get("id"), {}).get("item") is item
+                and self.job_controls[item[0]["id"]]["queued"]
+                and item[0].get("status") == "fila"]
+
+    def move_job(self, job_id, where):
+        """Muda a posição de um trabalho que espera na fila (topo, subir, descer).
+
+        Reordena a própria fila do worker; o trabalho em processamento e os
+        pausados não se movem. A lista do painel acompanha a nova ordem.
+        """
+        if where not in ("top", "up", "down"):
+            raise ValueError("Posicao invalida.")
+        with self.lock:
+            job = next((item for item in self.jobs if item.get("id") == job_id), None)
+            control = self.job_controls.get(job_id)
+            if job is None or control is None or job.get("status") != "fila" or not control["queued"]:
+                raise ValueError("Só trabalhos aguardando na fila podem mudar de posição.")
+            live = self._waiting_items()
+            with self.q.mutex:
+                pending = self.q.queue
+                index = next((i for i, item in enumerate(live) if item[0] is job), None)
+                if index is None:
+                    # O worker já retirou o item e está começando este trabalho.
+                    raise ValueError("Este trabalho já está começando; não dá mais para mudar a posição.")
+                target = {"top": 0, "up": max(0, index - 1), "down": min(len(live) - 1, index + 1)}[where]
+                if target != index:
+                    live.insert(target, live.pop(index))
+                    ordered = iter(live)
+                    # Mantém itens obsoletos (já descartados pelo worker) onde estão.
+                    replaced = [next(ordered) if any(item is other for other in live) else item for item in pending]
+                    pending.clear()
+                    pending.extend(replaced)
+                order = [item[0] for item in live]
+            slots = [i for i, item in enumerate(self.jobs) if any(item is other for other in order)]
+            for slot, item in zip(slots, order):
+                self.jobs[slot] = item
+            if target != index:
+                self.log(f"Fila: {job['name']} na posição {target + 1} de {len(live)}")
+            return dict(job, position=target + 1, waiting=len(live))
+
+    def control_queue(self, action):
+        """Para (pausa) ou libera (retoma) de uma vez todos os trabalhos possíveis."""
+        if action not in ("pause_all", "resume_all", "release_held"):
+            raise ValueError("Acao de fila invalida.")
+        wanted = ("fila", "processando") if action == "pause_all" else ("pausado",)
+        single = "pause" if action == "pause_all" else "resume"
+        changed = 0
+        with self.lock:
+            for job in list(self.jobs):
+                control = self.job_controls.get(job.get("id"))
+                if (control is None or control["cancel"].is_set()
+                        or job.get("status") not in wanted
+                        or (action == "release_held" and not job.get("held"))):
+                    continue
+                self.control_job(job["id"], single)
+                changed += 1
+        self.log(f"Fila: {'parada' if single == 'pause' else 'liberada'} ({changed} trabalho(s))")
+        return {"action": action, "changed": changed}
+
+    def _scheduled_release(self, now=None):
+        """Libera os segurados quando o relógio cruza ``hold_release_time`` (uma vez por dia).
+
+        Só conta a passagem do horário entre duas verificações: abrir o AutoRIP
+        depois do horário não libera nada de surpresa.
+        """
+        with self.settings_lock:
+            when = self.s.hold_release_time
+        stamp = time.localtime() if now is None else now
+        current = (time.strftime("%Y-%m-%d", stamp), time.strftime("%H:%M", stamp))
+        previous, self._release_checked = getattr(self, "_release_checked", None), current
+        if not when or previous is None:
+            return 0
+        crossed = (when <= current[1] and (previous[0] != current[0] or previous[1] < when))
+        if not crossed:
+            return 0
+        released = self.control_queue("release_held")["changed"]
+        self.log(f"Fila: liberação programada das {when} ({released} trabalho(s))")
+        return released
 
     def _cancel_job(self, job, path, move, settings, message):
         remove_archive_marker(path)
@@ -1087,6 +1185,8 @@ class App:
                 job["thumb"] = thumb
                 job.update(status="pronto", progress=1.0, out=out, size=job_size_summary(info))
                 job.pop("eta", None)
+            self._report("RIP", job["name"], os.path.basename(out), info.get("width_cm"), info.get("height_cm"),
+                         time.monotonic() - rip_started)
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
                      f"{' (girada 90° para usar a largura da folha)' if info.get('rotated') else ''}"
                      f"{source_dpi_note(info)}")
@@ -1151,6 +1251,10 @@ class App:
                 self._scan_inputs()
             except Exception as e:
                 self.log(f"Falha ao observar hot-folder: {type(e).__name__}: {e}")
+            try:
+                self._scheduled_release()
+            except Exception as e:
+                self.log(f"Falha na liberação programada: {type(e).__name__}: {e}")
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
                 hot_folder = self.s.hot_folder
@@ -1336,6 +1440,7 @@ class App:
             with self.settings_lock:
                 f = self._print_file(name)
                 printed_folder = self.s.printed_folder
+            size_cm = self._read_output_metadata(f) or (None, None)
             moved = move_unique(f, printed_folder)
             metadata = f + ".meta.json"
             if os.path.isfile(metadata) and not os.path.islink(metadata):
@@ -1344,6 +1449,105 @@ class App:
                 except Exception as exc:
                     self.log(f"Aviso: PRT movido, mas metadados auxiliares nao foram arquivados ({type(exc).__name__}).")
         self.log(f"Impresso: {os.path.basename(f)}")
+        self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm)
+
+    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None):
+        """Registra no relatório mensal; um disco cheio não pode parar a produção."""
+        try:
+            report.record(self.home, event, name, prt, width_cm, height_cm, seconds)
+        except Exception as exc:
+            self.log(f"Aviso: relatório não atualizado ({type(exc).__name__}).")
+
+    def ink_estimate(self, name):
+        """Gotas, cobertura e (com volumes configurados) mL por canal de um PRT da fila."""
+        f = self._print_file(name)
+        with self.settings_lock:
+            settings = self.s
+        counts = ink.cached_count(f)
+        drops = (settings.ink_drop_small_pl, settings.ink_drop_medium_pl, settings.ink_drop_large_pl)
+        result = ink.estimate(counts, ink.channel_names(settings, counts["n_channels"]), drops)
+        result["name"] = os.path.basename(f)
+        return result
+
+    def list_printed(self, limit=MAX_PRINTED_HISTORY):
+        """Últimos PRTs marcados como impressos (mais recentes primeiro), para reimprimir."""
+        with self.settings_lock:
+            folder = self.s.printed_folder
+        rows = []
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return []
+        for entry in entries:
+            if not entry.name.lower().endswith(".prt"):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode):
+                    rows.append((info.st_mtime_ns, entry.name, entry.path, info.st_size))
+            except OSError:
+                continue
+        rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        result = []
+        for mtime_ns, name, path, size in rows:
+            if len(result) >= limit:
+                break
+            try:
+                size_cm = self._read_output_metadata(path)
+                if size_cm is None:
+                    header = read_header(path)
+                    size_cm = (header["n_dots"] / header["dpi_x"] * 2.54, header["n_rows"] / header["dpi_y"] * 2.54)
+                else:
+                    read_header(path)            # sidecar válido não basta: o PRT precisa ser legível
+            except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError):
+                continue
+            result.append(dict(name=name, mb=round(size / 1048576, 1), mtime=mtime_ns // 1_000_000_000,
+                               width_cm=round(size_cm[0], 2), height_cm=round(size_cm[1], 2)))
+        return result
+
+    def reprint(self, name):
+        """Copia um PRT impresso de volta para a fila (nome livre, nunca sobrescreve)."""
+        name = safe_filename(name)
+        with self.print_lock:
+            with self.settings_lock:
+                printed_folder, output_folder = self.s.printed_folder, self.s.output_folder
+            source = os.path.join(printed_folder, name)
+            if not name.lower().endswith(".prt") or os.path.islink(source) or not os.path.isfile(source):
+                raise FileNotFoundError(name)
+            read_header(source)
+            os.makedirs(output_folder, exist_ok=True)
+            # Cópia nova (data de agora: entra no fim da fila), gravada oculta e
+            # sincronizada antes de ganhar o nome .PRT que o PrintExp enxerga.
+            fd, temporary = tempfile.mkstemp(prefix=".reprint.", suffix=".part", dir=output_folder)
+            try:
+                with os.fdopen(fd, "wb") as target, open(source, "rb") as origin:
+                    shutil.copyfileobj(origin, target, 1024 * 1024)
+                    target.flush()
+                    os.fsync(target.fileno())
+                final = publish_unique_file(temporary, os.path.join(output_folder, name))
+            finally:
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
+            sidecar = source + ".meta.json"
+            if os.path.isfile(sidecar) and not os.path.islink(sidecar) and not os.path.lexists(final + ".meta.json"):
+                try:
+                    shutil.copyfile(sidecar, final + ".meta.json")
+                except OSError:
+                    pass
+            by_name = os.path.join(self.home, "thumbs", "by_name")
+            old_thumb = os.path.join(by_name, os.path.splitext(name)[0] + ".jpg")
+            new_thumb = os.path.join(by_name, os.path.splitext(os.path.basename(final))[0] + ".jpg")
+            if (new_thumb != old_thumb and not os.path.islink(by_name) and os.path.isfile(old_thumb)
+                    and not os.path.islink(old_thumb) and not os.path.lexists(new_thumb)):
+                try:
+                    shutil.copyfile(old_thumb, new_thumb)
+                except OSError:
+                    pass
+        self.log(f"Reimpressão: {name} voltou para a fila como {os.path.basename(final)}")
+        self._report("Reimpressão", name, os.path.basename(final))
+        return {"name": os.path.basename(final)}
 
     def delete_print(self, name):
         with self.print_lock:
@@ -1448,6 +1652,10 @@ class App:
                 setattr(candidate, key, value)
             candidate.canonicalize_folders(self.home)
             candidate.validate()
+            # Só ao salvar pelo painel: um autorip.json antigo assim continua abrindo.
+            if candidate.printexp_tcp_send and not candidate.printexp_host:
+                raise ValueError("Para enviar ao PrintExp por TCP, informe o IPv4 do PrintExp "
+                                 "(127.0.0.1 se ele está neste computador).")
             new_rip = Rip(candidate)
             if new_rip.icc_error:
                 raise ValueError(new_rip.icc_error)
@@ -1715,6 +1923,22 @@ class H(BaseHTTPRequestHandler):
         return length
 
     def do_GET(self):
+        """Erro inesperado vira resposta JSON, nunca conexão derrubada sem resposta."""
+        try:
+            return self._do_get()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+        except FileNotFoundError:
+            return self._send(404, {"error": "nao encontrado"})
+        except (ValueError, OverflowError) as exc:
+            return self._send(400, {"error": str(exc)[:300]})
+        except Exception as exc:
+            if APP is not None:
+                APP.log(f"Painel: falha em GET {urlparse(self.path).path} ({type(exc).__name__})")
+            traceback.print_exc()
+            return self._send(500, {"error": "Falha interna; veja o log do AutoRIP."})
+
+    def _do_get(self):
         if not self._host_allowed():
             return self._send(403, {"error": "host local nao autorizado"})
         u = urlparse(self.path)
@@ -1736,6 +1960,10 @@ class H(BaseHTTPRequestHandler):
                                             brand="AutoRIP", has_logo=False, locked=True))
             with APP.lock:
                 jobs = [dict(job) for job in APP._retained_jobs(MAX_STATE_HISTORY)]
+                positions = {item[0]["id"]: index for index, item in enumerate(APP._waiting_items(), 1)}
+                for job in jobs:
+                    if job.get("id") in positions:
+                        job["position"] = positions[job["id"]]
                 queue_used = APP._queue_used()
                 queue_preparing = len(APP._admission_reservations)
                 logs = list(APP.log_lines[-60:])
@@ -1769,6 +1997,24 @@ class H(BaseHTTPRequestHandler):
                                         ai_providers=getattr(APP,"ai_provider_summary",[])), conditional=True)
         if u.path == "/api/prints":
             return self._send(200, APP.list_prints(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
+        if u.path == "/api/prints/ink":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            name = parse_qs(u.query).get("name", [""])[0]
+            try:
+                return self._send(200, APP.ink_estimate(name))
+            except FileNotFoundError:
+                return self._send(404, {"error": "PRT não encontrado na fila."})
+            except (OSError, ValueError) as exc:
+                return self._send(400, {"error": f"Não foi possível ler o PRT: {exc}"})
+        if u.path == "/api/report":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
+            try:
+                return self._send(200, report.day_csv(APP.home, day).encode("utf-8"), "text/csv; charset=utf-8")
+            except (ValueError, OSError) as exc:
+                return self._send(400, {"error": str(exc)})
+        if u.path == "/api/prints/history":
+            return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/hot-files":
             return self._send(200, APP.list_hot_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/thumb":
@@ -1930,6 +2176,19 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(job_id, str) or not isinstance(action, str):
                     raise ValueError("O controle precisa informar id e acao.")
                 return self._send(200, APP.control_job(job_id, action))
+            if u.path == "/api/jobs/move":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                data = self._json(max_bytes=2048)
+                job_id, where = data.get("id"), data.get("where")
+                if not isinstance(job_id, str) or not isinstance(where, str):
+                    raise ValueError("Informe o trabalho e a posicao.")
+                return self._send(200, APP.move_job(job_id, where))
+            if u.path == "/api/jobs/control-all":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                action = self._json(max_bytes=2048).get("action")
+                if not isinstance(action, str):
+                    raise ValueError("Informe a acao da fila.")
+                return self._send(200, APP.control_queue(action))
             if u.path == "/api/hot-files/enqueue":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=8192)
@@ -1973,6 +2232,9 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/prints/printed":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 APP.mark_printed(self._json().get("name", "")); return self._send(200, {"ok": True})
+            if u.path == "/api/prints/reprint":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                return self._send(200, APP.reprint(self._json(max_bytes=2048).get("name", "")))
             if u.path == "/api/prints/delete":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 APP.delete_print(self._json().get("name", "")); return self._send(200, {"ok": True})
