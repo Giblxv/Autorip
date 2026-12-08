@@ -85,6 +85,7 @@ def test_arquivo_na_pasta_de_recuperacao_tambem_volta(idle_app, monkeypatch, sam
     assert job["status"] == "erro" and job["retryable"]
     archived = idle_app._retry_sources[job["id"]][0]
     assert os.path.basename(os.path.dirname(archived)).startswith("archive_recovery")
+    assert os.path.basename(os.path.dirname(archived)).endswith("_erros")
     again = idle_app.retry_job(job["id"])
     assert again["status"] == "fila" and idle_app.job_controls[again["id"]]["item"][2] == 9.0
 

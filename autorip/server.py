@@ -37,6 +37,7 @@ MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
 DUPLICATE_WINDOW_SECONDS = 24 * 3600
 MAX_RECENT_ART = 500
+MAX_DONE_LISTING = 60
 RECENT_ART_FILE = "artes_recentes.json"
 MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 LOW_DISK_BYTES = 3 * 1024 ** 3
@@ -495,6 +496,11 @@ class App:
             archived = move_unique(source, target_folder)
             remove_archive_marker(source)
             self._cleanup_manual_folder(source)
+            if label == "pasta de concluidos":
+                try:
+                    os.utime(archived)     # "Concluídos" ordena pela hora em que terminou, não pela da arte
+                except OSError:
+                    pass
             with self.lock:
                 was_pending = self.archive_pending.pop(source, None) is not None
                 if job is not None:
@@ -507,7 +513,9 @@ class App:
         except Exception as primary_error:
             hot = os.path.normcase(os.path.realpath(self.s.hot_folder))
             recovery = None
-            for suffix in ("archive_recovery", "archive_recovery_1", "archive_recovery_2"):
+            # Erros vão para pastas próprias: só elas aparecem em "Pasta de erros", nunca um RIP que deu certo.
+            folders = self.ERROR_RECOVERY_FOLDERS if label == "pasta de erros" else self.RECOVERY_FOLDERS
+            for suffix in folders:
                 candidate = os.path.join(self.home, suffix)
                 if os.path.normcase(os.path.realpath(candidate)) != hot:
                     recovery = candidate
@@ -784,29 +792,102 @@ class App:
         with self._hot_listing_lock:
             return self._scan_hot_files(folder)
 
+    RECOVERY_FOLDERS = ("archive_recovery", "archive_recovery_1", "archive_recovery_2")
+    ERROR_RECOVERY_FOLDERS = tuple(name + "_erros" for name in RECOVERY_FOLDERS)
+
+    def _error_folders(self):
+        """Pasta de erros e as pastas de recuperação (usadas quando o arquivamento normal falha)."""
+        with self.settings_lock:
+            folders = [("erros", os.path.realpath(self.s.error_folder))]
+        folders += [("recuperacao:" + name, os.path.realpath(os.path.join(self.home, name)))
+                    for name in self.ERROR_RECOVERY_FOLDERS]
+        return folders
+
+    @staticmethod
+    def _named_file(folder, name, missing):
+        """Caminho de um arquivo direto da pasta pelo nome real; recusa caminhos, ocultos e links."""
+        if (not isinstance(name, str) or not name or len(name) > 255 or name != os.path.basename(name)
+                or any(ch in name for ch in "/\\\0") or name.startswith(".") or not name.lower().endswith(EXTS)):
+            raise FileNotFoundError(missing)
+        path = os.path.join(folder, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise FileNotFoundError(missing)
+        return path
+
     def list_error_files(self):
         """Artes na pasta de erros (falharam ou foram canceladas), para voltar à fila."""
-        with self.settings_lock:
-            folder = os.path.realpath(self.s.error_folder)
+        files = []
+        hot = os.path.normcase(os.path.realpath(self.s.hot_folder))
         with self._hot_listing_lock:
-            return self._scan_hot_files(folder)
+            for where, folder in self._error_folders():
+                if where != "erros" and (os.path.normcase(folder) == hot or not os.path.isdir(folder)):
+                    continue
+                for item in self._scan_hot_files(folder, with_file=True):
+                    item["where"] = where
+                    files.append(item)
+        return files
 
-    def enqueue_error_file(self, name, width_value=""):
+    def enqueue_error_file(self, name, width_value="", where="erros"):
         """Move uma arte da pasta de erros de volta à fila (sobrevive a reinício, ao contrário do ↻)."""
         width = _parse_width_cm(width_value)
-        safe_name = safe_filename(name)
+        folders = dict(self._error_folders())
+        missing = "Arquivo nao encontrado na pasta de erros."
+        if where not in folders:
+            raise FileNotFoundError(missing)
+        if where != "erros" and (os.path.normcase(folders[where])
+                                 == os.path.normcase(os.path.realpath(self.s.hot_folder))):
+            raise FileNotFoundError(missing)
+        source = self._named_file(folders[where], name, missing)
         with self.settings_lock:
-            folder = os.path.realpath(self.s.error_folder)
             processing = os.path.join(os.path.realpath(self.s.hot_folder), ".autorip_processing")
-        source = os.path.join(folder, safe_name)
-        if safe_name != name or not safe_name.lower().endswith(EXTS):
-            raise FileNotFoundError("Arquivo nao encontrado na pasta de erros.")
         job = self._enqueue_hot_source(source, processing, width)
-        self.log(f"Pasta de erros: {safe_name} voltou para a fila")
+        self.log(f"Pasta de erros: {safe_filename(name)} voltou para a fila")
+        return job
+
+    def list_done_files(self, limit=MAX_DONE_LISTING):
+        """Artes já processadas (pasta de concluídos), mais recentes primeiro, para refazer em outro tamanho."""
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.done_folder)
+        with self._hot_listing_lock:
+            files = self._scan_hot_files(folder, with_file=True)
+        files.sort(key=lambda item: item["mtime"], reverse=True)
+        return files[:limit]
+
+    def redo_done_file(self, name, width_value=""):
+        """Copia uma arte dos concluídos para a fila (o arquivo arquivado fica onde está)."""
+        width = _parse_width_cm(width_value)
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.done_folder)
+        source = self._named_file(folder, name, "Arquivo nao encontrado na pasta de concluidos.")
+        safe_name = safe_filename(name)
+        with self._reserve_admission() as reservation:
+            os.makedirs(self.processing_folder, exist_ok=True)
+            # Cópia oculta (.part, ignorada pela varredura) e publicação sem sobrescrever.
+            fd, staging = tempfile.mkstemp(prefix=".redo.", suffix=".part", dir=self.processing_folder)
+            try:
+                with os.fdopen(fd, "wb") as target, open(source, "rb") as origin:
+                    shutil.copyfileobj(origin, target, 1024 * 1024)
+                    target.flush()
+                    os.fsync(target.fileno())
+                final = publish_unique_file(staging, os.path.join(self.processing_folder, safe_name))
+            finally:
+                try:
+                    os.remove(staging)
+                except OSError:
+                    pass
+            try:
+                job = self.enqueue(final, width, move_to_done=True, _reservation=reservation)
+            except BaseException:
+                try:
+                    os.remove(final)
+                except OSError:
+                    pass
+                raise
+        self.log(f"Refazer: {safe_name} voltou para a fila" + (f" com {width:g} cm" if width else ""))
         return job
 
     @staticmethod
-    def _scan_hot_files(folder):
+    def _scan_hot_files(folder, with_file=False):
         result = []
         try:
             with os.scandir(folder) as entries:
@@ -818,8 +899,10 @@ class App:
                         info = entry.stat(follow_symlinks=False)
                         if not stat.S_ISREG(info.st_mode):
                             continue
-                        result.append((name.casefold(), {"name": safe_filename(name), "size": info.st_size,
-                                                        "mtime": info.st_mtime}))
+                        row = {"name": safe_filename(name), "size": info.st_size, "mtime": info.st_mtime}
+                        if with_file:
+                            row["file"] = name      # nome real (em POSIX pode ter ":" etc.); "name" é o rótulo
+                        result.append((name.casefold(), row))
                     except OSError:
                         continue
         except OSError:
@@ -2427,6 +2510,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
         if u.path == "/api/prints/history":
             return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
+        if u.path == "/api/done-files":
+            return self._send(200, APP.list_done_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/error-files":
             return self._send(200, APP.list_error_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/hot-files":
@@ -2612,16 +2697,29 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(action, str):
                     raise ValueError("Informe a acao da fila.")
                 return self._send(200, APP.control_queue(action))
-            if u.path == "/api/error-files/enqueue":
+            if u.path == "/api/done-files/redo":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 data = self._json(max_bytes=8192)
                 name, width = data.get("name"), data.get("width", "")
                 if not isinstance(name, str) or not name:
+                    raise ValueError("Informe o nome do arquivo concluido.")
+                if not isinstance(width, (str, int, float)) or isinstance(width, bool):
+                    raise ValueError("A largura precisa ser numerica.")
+                try:
+                    return self._send(202, APP.redo_done_file(name, width))
+                except FileNotFoundError as exc:
+                    return self._send(404, {"error": str(exc)})
+            if u.path == "/api/error-files/enqueue":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                data = self._json(max_bytes=8192)
+                name, width = data.get("name"), data.get("width", "")
+                where = data.get("where", "erros")
+                if not isinstance(name, str) or not name or not isinstance(where, str):
                     raise ValueError("Informe o nome do arquivo da pasta de erros.")
                 if not isinstance(width, (str, int, float)) or isinstance(width, bool):
                     raise ValueError("A largura precisa ser numerica.")
                 try:
-                    return self._send(202, APP.enqueue_error_file(name, width))
+                    return self._send(202, APP.enqueue_error_file(name, width, where))
                 except FileNotFoundError as exc:
                     return self._send(404, {"error": str(exc)})
             if u.path == "/api/hot-files/enqueue":
