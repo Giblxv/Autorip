@@ -117,3 +117,35 @@ def test_estado_mostra_posicao_na_espera(panel, app, sample_png, monkeypatch):  
     state = json.loads(request(panel, "/api/state", headers={"X-Token": "s"})[1])
     positions = {job["name"]: job.get("position") for job in state["jobs"]}
     assert positions == {"s2.png": 1, "s0.png": 2, "s1.png": 3}
+
+
+def _at(day, hhmm):
+    import time
+    hour, minute = map(int, hhmm.split(":"))
+    return time.localtime(time.mktime((2026, 12, day, hour, minute, 0, 0, 0, -1)))
+
+
+def test_liberacao_programada(idle_app, sample_png):  # noqa: F811
+    idle_app.s.hold_new_jobs = True
+    idle_app.s.hold_release_time = "22:30"
+    held = idle_app.enqueue(source(idle_app, sample_png, "h1.png"))
+    manual = idle_app.enqueue(source(idle_app, sample_png, "h2.png"))
+    manual.pop("held")                                         # pausa manual: não libera
+    assert idle_app._scheduled_release(_at(8, "23:00")) == 0   # primeira verificação: nada
+    assert idle_app._scheduled_release(_at(8, "23:05")) == 0   # já passou: não repete
+    assert idle_app._scheduled_release(_at(9, "22:29")) == 0
+    assert idle_app._scheduled_release(_at(9, "22:30")) == 1   # cruzou o horário
+    assert held["status"] == "fila" and manual["status"] == "pausado"
+    assert idle_app._scheduled_release(_at(9, "22:31")) == 0
+    third = idle_app.enqueue(source(idle_app, sample_png, "h3.png"))
+    assert idle_app._scheduled_release(_at(10, "22:40")) == 1  # passou de madrugada → hoje 22:40
+    assert third["status"] == "fila"
+    idle_app.s.hold_release_time = ""
+    assert idle_app._scheduled_release(_at(11, "22:30")) == 0
+
+
+def test_horario_validado():
+    from autorip.config import Settings
+    for bad in ("24:00", "7:30", "22h30", 2230):
+        with pytest.raises(ValueError):
+            Settings(hold_release_time=bad).validate()

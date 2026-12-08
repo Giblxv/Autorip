@@ -1009,7 +1009,7 @@ class App:
 
     def control_queue(self, action):
         """Para (pausa) ou libera (retoma) de uma vez todos os trabalhos possíveis."""
-        if action not in ("pause_all", "resume_all"):
+        if action not in ("pause_all", "resume_all", "release_held"):
             raise ValueError("Acao de fila invalida.")
         wanted = ("fila", "processando") if action == "pause_all" else ("pausado",)
         single = "pause" if action == "pause_all" else "resume"
@@ -1018,12 +1018,33 @@ class App:
             for job in list(self.jobs):
                 control = self.job_controls.get(job.get("id"))
                 if (control is None or control["cancel"].is_set()
-                        or job.get("status") not in wanted):
+                        or job.get("status") not in wanted
+                        or (action == "release_held" and not job.get("held"))):
                     continue
                 self.control_job(job["id"], single)
                 changed += 1
         self.log(f"Fila: {'parada' if single == 'pause' else 'liberada'} ({changed} trabalho(s))")
         return {"action": action, "changed": changed}
+
+    def _scheduled_release(self, now=None):
+        """Libera os segurados quando o relógio cruza ``hold_release_time`` (uma vez por dia).
+
+        Só conta a passagem do horário entre duas verificações: abrir o AutoRIP
+        depois do horário não libera nada de surpresa.
+        """
+        with self.settings_lock:
+            when = self.s.hold_release_time
+        stamp = time.localtime() if now is None else now
+        current = (time.strftime("%Y-%m-%d", stamp), time.strftime("%H:%M", stamp))
+        previous, self._release_checked = getattr(self, "_release_checked", None), current
+        if not when or previous is None:
+            return 0
+        crossed = (when <= current[1] and (previous[0] != current[0] or previous[1] < when))
+        if not crossed:
+            return 0
+        released = self.control_queue("release_held")["changed"]
+        self.log(f"Fila: liberação programada das {when} ({released} trabalho(s))")
+        return released
 
     def _cancel_job(self, job, path, move, settings, message):
         remove_archive_marker(path)
@@ -1227,6 +1248,10 @@ class App:
                 self._scan_inputs()
             except Exception as e:
                 self.log(f"Falha ao observar hot-folder: {type(e).__name__}: {e}")
+            try:
+                self._scheduled_release()
+            except Exception as e:
+                self.log(f"Falha na liberação programada: {type(e).__name__}: {e}")
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
                 hot_folder = self.s.hot_folder

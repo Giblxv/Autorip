@@ -6,6 +6,7 @@ permissões privadas quando o sistema operacional suporta chmod POSIX.
 import json
 import ipaddress
 import math
+import re
 import os
 import tempfile
 from dataclasses import dataclass, asdict, field
@@ -132,6 +133,9 @@ class Settings:
     # Segura cada trabalho novo como pausado até o operador liberar (ativação
     # manual, como a caixa Active do neoStampa). Desligado: processa ao chegar.
     hold_new_jobs: bool = False
+    # Com hold_new_jobs: libera sozinho, uma vez por dia, os trabalhos segurados
+    # neste horário ("HH:MM", hora local). Vazio: só pelo botão.
+    hold_release_time: str = ""
     auto_update: bool = True
     poll_seconds: float = 2.0
 
@@ -187,6 +191,9 @@ class Settings:
         number("margin_top_in", 0, 10)
         number("margin_bottom_in", 0, 10)
         number("white_alpha_threshold", 0, 1)
+        if (not isinstance(self.hold_release_time, str)
+                or (self.hold_release_time and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", self.hold_release_time))):
+            raise ValueError("Configuracao invalida: hold_release_time precisa ser HH:MM (ex.: 22:30) ou vazio.")
         for name in ("ink_drop_small_pl", "ink_drop_medium_pl", "ink_drop_large_pl"):
             number(name, 0, 200)
         number("white_choke_mm", 0, 2)
