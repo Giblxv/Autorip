@@ -144,7 +144,8 @@ def _load_recent_art(path, now):
         if not (isinstance(item, list) and len(item) == 5):
             continue
         digest, width, name, seen, source = item
-        if (isinstance(digest, str) and len(digest) == 64 and isinstance(name, str)
+        if (isinstance(digest, str) and len(digest) == 64
+                and all(char in "0123456789abcdef" for char in digest) and isinstance(name, str)
                 and (width is None or (isinstance(width, (int, float)) and not isinstance(width, bool)))
                 and isinstance(seen, (int, float)) and not isinstance(seen, bool)
                 and 0 <= now - seen <= DUPLICATE_WINDOW_SECONDS and (source is None or isinstance(source, str))):
