@@ -15,7 +15,7 @@ from .prt import read_header
 from .prints import PrintCatalog
 from . import cloud_drive
 from .watcher import EXTS, FolderWake, _signature, _stable_files
-from .paths import (ProcessLock, safe_filename, move_unique, next_available_path,
+from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts
@@ -39,6 +39,7 @@ MAX_STATE_HISTORY = 12
 OPAQUE_THUMBNAIL_REDUCING_GAP = 2.0 if int(Image.__version__.split('.', 1)[0]) >= 13 else None
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
+MAX_PRINTED_HISTORY = 40
 SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key")
 
 
@@ -1417,6 +1418,85 @@ class App:
                     self.log(f"Aviso: PRT movido, mas metadados auxiliares nao foram arquivados ({type(exc).__name__}).")
         self.log(f"Impresso: {os.path.basename(f)}")
 
+    def list_printed(self, limit=MAX_PRINTED_HISTORY):
+        """Últimos PRTs marcados como impressos (mais recentes primeiro), para reimprimir."""
+        with self.settings_lock:
+            folder = self.s.printed_folder
+        rows = []
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return []
+        for entry in entries:
+            if not entry.name.lower().endswith(".prt"):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode):
+                    rows.append((info.st_mtime_ns, entry.name, entry.path, info.st_size))
+            except OSError:
+                continue
+        rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        result = []
+        for mtime_ns, name, path, size in rows:
+            if len(result) >= limit:
+                break
+            try:
+                size_cm = self._read_output_metadata(path)
+                if size_cm is None:
+                    header = read_header(path)
+                    size_cm = (header["n_dots"] / header["dpi_x"] * 2.54, header["n_rows"] / header["dpi_y"] * 2.54)
+                else:
+                    read_header(path)            # sidecar válido não basta: o PRT precisa ser legível
+            except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError):
+                continue
+            result.append(dict(name=name, mb=round(size / 1048576, 1), mtime=mtime_ns // 1_000_000_000,
+                               width_cm=round(size_cm[0], 2), height_cm=round(size_cm[1], 2)))
+        return result
+
+    def reprint(self, name):
+        """Copia um PRT impresso de volta para a fila (nome livre, nunca sobrescreve)."""
+        name = safe_filename(name)
+        with self.print_lock:
+            with self.settings_lock:
+                printed_folder, output_folder = self.s.printed_folder, self.s.output_folder
+            source = os.path.join(printed_folder, name)
+            if not name.lower().endswith(".prt") or os.path.islink(source) or not os.path.isfile(source):
+                raise FileNotFoundError(name)
+            read_header(source)
+            os.makedirs(output_folder, exist_ok=True)
+            # Cópia nova (data de agora: entra no fim da fila), gravada oculta e
+            # sincronizada antes de ganhar o nome .PRT que o PrintExp enxerga.
+            fd, temporary = tempfile.mkstemp(prefix=".reprint.", suffix=".part", dir=output_folder)
+            try:
+                with os.fdopen(fd, "wb") as target, open(source, "rb") as origin:
+                    shutil.copyfileobj(origin, target, 1024 * 1024)
+                    target.flush()
+                    os.fsync(target.fileno())
+                final = publish_unique_file(temporary, os.path.join(output_folder, name))
+            finally:
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
+            sidecar = source + ".meta.json"
+            if os.path.isfile(sidecar) and not os.path.islink(sidecar) and not os.path.lexists(final + ".meta.json"):
+                try:
+                    shutil.copyfile(sidecar, final + ".meta.json")
+                except OSError:
+                    pass
+            by_name = os.path.join(self.home, "thumbs", "by_name")
+            old_thumb = os.path.join(by_name, os.path.splitext(name)[0] + ".jpg")
+            new_thumb = os.path.join(by_name, os.path.splitext(os.path.basename(final))[0] + ".jpg")
+            if (new_thumb != old_thumb and not os.path.islink(by_name) and os.path.isfile(old_thumb)
+                    and not os.path.islink(old_thumb) and not os.path.lexists(new_thumb)):
+                try:
+                    shutil.copyfile(old_thumb, new_thumb)
+                except OSError:
+                    pass
+        self.log(f"Reimpressão: {name} voltou para a fila como {os.path.basename(final)}")
+        return {"name": os.path.basename(final)}
+
     def delete_print(self, name):
         with self.print_lock:
             with self.settings_lock:
@@ -1845,6 +1925,8 @@ class H(BaseHTTPRequestHandler):
                                         ai_providers=getattr(APP,"ai_provider_summary",[])), conditional=True)
         if u.path == "/api/prints":
             return self._send(200, APP.list_prints(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
+        if u.path == "/api/prints/history":
+            return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/hot-files":
             return self._send(200, APP.list_hot_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/thumb":
@@ -2062,6 +2144,9 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/prints/printed":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 APP.mark_printed(self._json().get("name", "")); return self._send(200, {"ok": True})
+            if u.path == "/api/prints/reprint":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                return self._send(200, APP.reprint(self._json(max_bytes=2048).get("name", "")))
             if u.path == "/api/prints/delete":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 APP.delete_print(self._json().get("name", "")); return self._send(200, {"ok": True})

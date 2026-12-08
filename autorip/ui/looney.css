@@ -103,3 +103,4 @@ body.ripping #head{opacity:1;animation:headPass 1.6s cubic-bezier(.45,0,.55,1) i
 #peDiag{margin:14px;padding:12px;max-height:calc(100% - 28px);overflow:auto;white-space:pre-wrap;font:12px/1.5 Consolas,monospace;color:#e8e2ff;background:#140a26;border:1px solid #3a2a5c;border-radius:8px;user-select:text}
 #peDiag[hidden]{display:none}
 #openPrintExp[hidden]{display:none}
+#printedBox{margin-top:12px}#printedBox summary{cursor:pointer;color:var(--muted);font-size:14px}.printed-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--raised);font-size:13px;overflow-wrap:anywhere}
