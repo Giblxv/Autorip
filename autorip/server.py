@@ -2708,7 +2708,11 @@ class H(BaseHTTPRequestHandler):
         SERVER_METRICS.begin()
         raw_length = self.headers.get("Content-Length", "0")
         raw = self.rfile
-        self.rfile = _RequestBody(raw, int(raw_length) if raw_length.isdigit() else 0)
+        try:
+            body_length = int(raw_length) if raw_length.isdigit() else 0
+        except ValueError:  # Python limita conversões de decimais extremamente longos.
+            body_length = MAX_DRAIN_BYTES + 1
+        self.rfile = _RequestBody(raw, body_length)
         try:
             return self._do_post()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):

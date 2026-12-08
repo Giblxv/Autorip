@@ -145,6 +145,28 @@ def test_post_desconexao_do_cliente_nao_vaza_excecao(error):
     assert snapshot["started"] == snapshot["completed"] == 1
 
 
+def test_post_content_length_decimal_excessivo_nao_interrompe_handler():
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": "9" * 5000}
+    handler.rfile = io.BytesIO()
+    handler.close_connection = False
+    handler._do_post = lambda: handler.rfile.remaining
+    original = handler.rfile
+
+    try:
+        remaining = handler.do_POST()
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert remaining == server_module.MAX_DRAIN_BYTES + 1
+    assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["started"] == snapshot["completed"] == 1
+
+
 def test_painel_rejeita_host_remoto_e_porta_incorreta(panel):
     porta = int(panel.rsplit(":", 1)[1])
     for host in (f"evil.example:{porta}", f"127.0.0.1:{porta + 1}",
