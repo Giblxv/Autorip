@@ -1506,7 +1506,9 @@ class App:
             settings = self.s
         counts = ink.cached_count(f)
         drops = (settings.ink_drop_small_pl, settings.ink_drop_medium_pl, settings.ink_drop_large_pl)
-        result = ink.estimate(counts, ink.channel_names(settings, counts["n_channels"]), drops)
+        result = ink.estimate(counts, ink.channel_names(settings, counts["n_channels"]), drops,
+                              ink_price_per_liter=settings.ink_price_per_liter,
+                              film_price_per_m2=settings.film_price_per_m2)
         result["name"] = os.path.basename(f)
         return result
 

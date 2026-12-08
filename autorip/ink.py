@@ -76,7 +76,8 @@ def channel_names(settings, n_channels):
     return [names.get(index, f"Canal {index + 1}") for index in range(n_channels)]
 
 
-def estimate(counts, names, drop_pl=(0.0, 0.0, 0.0), margins_cm=0.0):
+def estimate(counts, names, drop_pl=(0.0, 0.0, 0.0), margins_cm=0.0, ink_price_per_liter=0.0,
+             film_price_per_m2=0.0):
     """Resumo por canal (só os que têm tinta) e filme usado."""
     area_dots = counts["n_rows"] * counts["n_dots"]
     has_volume = any(volume > 0 for volume in drop_pl)
@@ -99,4 +100,13 @@ def estimate(counts, names, drop_pl=(0.0, 0.0, 0.0), margins_cm=0.0):
                   film_m2=round(width_cm * length_cm / 10_000, 4))
     if has_volume:
         result["total_ml"] = round(total_ml, 3)
+    cost = 0.0
+    if has_volume and ink_price_per_liter > 0:
+        result["ink_cost"] = round(total_ml / 1000 * ink_price_per_liter, 2)
+        cost += result["ink_cost"]
+    if film_price_per_m2 > 0:
+        result["film_cost"] = round(result["film_m2"] * film_price_per_m2, 2)
+        cost += result["film_cost"]
+    if "ink_cost" in result or "film_cost" in result:
+        result["total_cost"] = round(cost, 2)
     return result

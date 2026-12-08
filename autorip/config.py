@@ -89,6 +89,9 @@ class Settings:
     ink_drop_small_pl: float = 0.0
     ink_drop_medium_pl: float = 0.0
     ink_drop_large_pl: float = 0.0
+    # Preços para o custo estimado do 💧 (0 = não mostrar custo).
+    ink_price_per_liter: float = 0.0
+    film_price_per_m2: float = 0.0
     # Atalho (.lnk) ou PrintExp.exe já existente, aberto pela aba "PrintExp" com
     # os parâmetros salvos dele. Vazio: procura um atalho "PrintExp" na Área de
     # Trabalho e no menu Iniciar.
@@ -196,6 +199,8 @@ class Settings:
             raise ValueError("Configuracao invalida: hold_release_time precisa ser HH:MM (ex.: 22:30) ou vazio.")
         for name in ("ink_drop_small_pl", "ink_drop_medium_pl", "ink_drop_large_pl"):
             number(name, 0, 200)
+        number("ink_price_per_liter", 0, 1_000_000)
+        number("film_price_per_m2", 0, 1_000_000)
         number("white_choke_mm", 0, 2)
         number("small_drop_ratio", 0.05, 0.95)
         number("white_density", 0, 1)
