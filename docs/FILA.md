@@ -1,0 +1,57 @@
+# Fila do AutoRIP: guia rápido
+
+## Fila de RIP
+
+Cada arte que chega vira um trabalho. A lista mostra o mais novo em cima; o
+texto **Nº a processar** diz a ordem real.
+
+| Botão | O que faz |
+| --- | --- |
+| Ⅱ Pausar | Pausa o trabalho. Se estiver em processamento, ele para com segurança e recomeça do início ao retomar. |
+| ▶ Retomar | Volta a fila um trabalho pausado. |
+| ✕ Cancelar | Cancela; a arte vai para a pasta de erros para revisão. |
+| ⏭ Próximo | Passa o trabalho para o primeiro lugar da espera. |
+| Antes / Depois | Troca o trabalho com o vizinho na ordem de processamento. |
+| Ⅱ Parar fila | Pausa todos os trabalhos na fila e o que está em processamento. |
+| ▶ Liberar tudo | Retoma todos os pausados e segurados. |
+
+Só trabalhos **na fila** mudam de posição; o que está em processamento e os
+pausados ficam onde estão.
+
+### Segurar trabalhos até liberar
+
+Em **Configurações › Modo automático**, ligue **Segurar trabalhos novos até eu
+liberar**. Cada arte nova entra pausada com o aviso *Aguardando liberação*.
+Clique em **▶ Liberar** no trabalho, ou em **▶ Liberar tudo**.
+
+Para processar sozinho num horário (por exemplo, à noite), preencha
+**Liberar os segurados sozinho às** com `HH:MM`. A liberação acontece uma vez
+por dia, quando o relógio passa desse horário com o AutoRIP aberto. Abrir o
+programa depois do horário não libera nada de surpresa. Trabalhos pausados à
+mão não são liberados pelo horário.
+
+## Fila de impressão
+
+Lista os `.PRT` prontos que o PrintExp ainda vai imprimir, do mais antigo
+para o mais novo.
+
+- **💧** estima o gasto do PRT: gotas e cobertura de cada canal e o filme usado.
+  Para ver mililitros, informe o volume das gotas (pequena, média e grande, em
+  picolitros) em **Configurações › Impressão**. É uma estimativa pelo arquivo;
+  o gasto real depende da cabeça, das limpezas e da manutenção.
+- **✔ Impresso** move o PRT para a pasta de impressos.
+- **🗑** apaga o PRT da fila.
+
+### Histórico e reimpressão
+
+Abra **Histórico de impressos · reimprimir** no fim do cartão. Ele lista os 40
+PRTs marcados como impressos mais recentes. **↻ Reimprimir** coloca uma cópia
+nova no fim da fila de impressão, sem apagar o histórico e sem sobrescrever
+outro arquivo (se o nome já existe, ganha um sufixo).
+
+### Relatório do dia
+
+**📄 Relatório de hoje (CSV)** baixa uma planilha com cada RIP, impressão,
+reimpressão e envio ao PrintExp do dia, com medidas e duração. O AutoRIP
+guarda um arquivo por mês na pasta `relatorios` dos dados do programa; ele
+abre direto no Excel em português.
