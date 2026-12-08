@@ -80,7 +80,11 @@ def estimate(counts, names, drop_pl=(0.0, 0.0, 0.0), margins_cm=0.0, ink_price_p
              film_price_per_m2=0.0):
     """Resumo por canal (só os que têm tinta) e filme usado."""
     area_dots = counts["n_rows"] * counts["n_dots"]
-    has_volume = any(volume > 0 for volume in drop_pl)
+    used = [any(levels[i] for levels in counts["levels"]) for i in range(3)]
+    configured = any(volume > 0 for volume in drop_pl)
+    # Só converte para mL quando todo tamanho de gota usado no PRT tem volume: um nível em 0
+    # subestimaria o consumo sem avisar.
+    has_volume = configured and all(drop_pl[i] > 0 for i in range(3) if used[i])
     channels = []
     total_ml = 0.0
     for name, (small, medium, large) in zip(names, counts["levels"]):
@@ -100,6 +104,10 @@ def estimate(counts, names, drop_pl=(0.0, 0.0, 0.0), margins_cm=0.0, ink_price_p
                   film_m2=round(width_cm * length_cm / 10_000, 4))
     if has_volume:
         result["total_ml"] = round(total_ml, 3)
+    elif configured:
+        result["missing_drop_sizes"] = [label for label, needed, volume
+                                        in zip(("pequena", "média", "grande"), used, drop_pl)
+                                        if needed and volume <= 0]
     cost = 0.0
     if has_volume and ink_price_per_liter > 0:
         result["ink_cost"] = round(total_ml / 1000 * ink_price_per_liter, 2)

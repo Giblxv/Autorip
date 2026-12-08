@@ -57,7 +57,13 @@ def test_endpoint(panel, app):  # noqa: F811
     status, body, headers = request(panel, "/api/report?day=2026-12-08", headers={"X-Token": "r"})
     assert status == 200 and headers["Content-Type"].startswith("text/csv")
     assert body.decode("utf-8").lstrip("﻿").startswith("Data e hora")
+    assert headers["Content-Disposition"] == 'attachment; filename="autorip-2026-12-08.csv"'
     assert request(panel, "/api/report?day=ontem", headers={"X-Token": "r"})[0] == 400
+    # sem ?day= vale o dia do computador do AutoRIP, e o nome do arquivo diz qual foi
+    import time
+    status, _, headers = request(panel, "/api/report", headers={"X-Token": "r"})
+    assert status == 200
+    assert headers["Content-Disposition"] == f'attachment; filename="autorip-{time.strftime("%Y-%m-%d")}.csv"'
 
 
 def test_erro_inesperado_em_get_vira_500_com_log(panel, app, monkeypatch):  # noqa: F811

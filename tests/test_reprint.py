@@ -73,3 +73,16 @@ def test_endpoints_de_historico(panel, app, sample_png):  # noqa: F811
     status, body, _ = request(panel, "/api/prints/reprint", "POST", json.dumps({"name": name}).encode(), headers)
     assert status == 200 and json.loads(body)["name"].endswith(".PRT")
     assert request(panel, "/api/prints/reprint", "POST", b'{"name":"x.PRT"}', headers)[0] == 404
+
+
+def test_historico_ordena_pela_hora_da_impressao(app, sample_png):
+    """Um PRT antigo impresso agora vem antes de um mais novo impresso antes."""
+    old = _rip(app, sample_png)
+    old_path = os.path.join(app.s.output_folder, old)
+    os.utime(old_path, (1_000_000, 1_000_000))          # gerado há muito tempo
+    new = _rip(app, sample_png)
+    app.mark_printed(new)
+    past = time.time() - 60
+    os.utime(os.path.join(app.s.printed_folder, new), (past, past))
+    app.mark_printed(old)
+    assert [item["name"] for item in app.list_printed()][:2] == [old, new]

@@ -1,4 +1,6 @@
 """Ativos do painel: memória, revalidação por ETag e a arte de fundo."""
+import json
+import re
 from autorip import server
 from tests.test_server import panel, request  # noqa: F401  (fixture)
 
@@ -66,5 +68,8 @@ def test_configuracoes_exportam_sem_segredos_e_importam_validando(panel):  # noq
     status, body, _ = request(panel, "/")
     html = body.decode("utf-8")
     assert 'onclick="exportCfg()"' in html and 'id="cfgImport"' in html
-    assert 'k.startsWith("_")||CFG_EXPORT_SKIP.has(k)||v===""' in html     # segredos chegam vazios
+    assert 'k.startsWith("_")||CFG_EXPORT_SKIP.has(k))continue' in html
+    # segredos ficam de fora pelo nome; vazios comuns (ex.: icc_path) viajam para limpar o destino
+    skip = re.search(r"const CFG_EXPORT_SKIP=new Set\((\[[^\]]*\])\)", html).group(1)
+    assert set(json.loads(skip)) == {"ai_accounts", *server.SECRET_FIELDS}
     assert "parsed.autorip_settings===1" in html

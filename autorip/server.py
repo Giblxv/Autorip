@@ -111,6 +111,15 @@ class JobCancelled(Exception):
     """Cancelamento cooperativo sem publicar um PRT parcial."""
 
 
+def _stamp_printed(path):
+    """Mover preserva a data do arquivo; o histórico de impressos ordena pela hora da impressão."""
+    try:
+        if not os.path.islink(path):
+            os.utime(path)
+    except OSError:
+        pass                                    # arquivo preso pelo PrintExp: fica a data antiga
+
+
 def _art_key(path, width_cm):
     """Conteúdo + largura pedida; None quando não dá para ler (o aviso é só um extra)."""
     try:
@@ -1094,6 +1103,7 @@ class App:
         self._printed_pending = fresh - set(confirmed)
         self._printed_known = (self._printed_known & names) | set(confirmed) | ours
         for name in confirmed:
+            _stamp_printed(os.path.join(folder, name))
             size_cm = self._read_output_metadata(os.path.join(folder, name)) or (None, None)
             self._report("Impresso (agente)", name, name, *size_cm)
         return len(confirmed)
@@ -1515,6 +1525,7 @@ class App:
                 printed_folder = self.s.printed_folder
             size_cm = self._read_output_metadata(f) or (None, None)
             moved = move_unique(f, printed_folder)
+            _stamp_printed(moved)
             metadata = f + ".meta.json"
             if os.path.isfile(metadata) and not os.path.islink(metadata):
                 try:
@@ -1845,7 +1856,7 @@ class H(BaseHTTPRequestHandler):
         self.connection.settimeout(180)
 
     def _send(self, code, body, ctype="application/json", *, conditional=False,
-              etag=None, cache="no-store"):
+              etag=None, cache="no-store", headers=None):
         reader = self.rfile
         if isinstance(reader, _RequestBody) and reader.remaining:
             if not reader.drain(MAX_DRAIN_BYTES):
@@ -1866,6 +1877,8 @@ class H(BaseHTTPRequestHandler):
         if etag is not None:
             self.send_header("ETag", etag)
             self.send_header("Vary", "X-Token")
+        for header, value in (headers or {}).items():
+            self.send_header(header, value)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
@@ -2096,7 +2109,11 @@ class H(BaseHTTPRequestHandler):
             if not self._auth(): return self._send(401, {"error": "login"})
             day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
             try:
-                return self._send(200, report.day_csv(APP.home, day).encode("utf-8"), "text/csv; charset=utf-8")
+                body = report.day_csv(APP.home, day).encode("utf-8")
+                # Sem ?day= vale o dia do computador do AutoRIP (o mesmo que grava o relatório),
+                # não o do celular: o nome do arquivo diz qual dia veio.
+                return self._send(200, body, "text/csv; charset=utf-8",
+                                  headers={"Content-Disposition": f'attachment; filename="autorip-{day}.csv"'})
             except (ValueError, OSError) as exc:
                 return self._send(400, {"error": str(exc)})
         if u.path == "/api/prints/history":
