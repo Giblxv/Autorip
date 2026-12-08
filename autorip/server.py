@@ -1,6 +1,7 @@
 """Painel local do AutoRIP: servidor HTTP (127.0.0.1) + fila de jobs + modo automatico + senha."""
 import ipaddress
 import platform
+from collections import deque
 import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -41,6 +42,8 @@ MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 LOW_DISK_BYTES = 3 * 1024 ** 3
 DISK_CHECK_SECONDS = 15.0
 PRINTED_CLEANUP_SECONDS = 3600.0
+RIP_TIME_SAMPLES = 20
+MIN_RIP_TIME_SAMPLES = 3
 MAX_STATE_HISTORY = 12
 # Até o Pillow 12, resize(RGBA) descartava reducing_gap ao converter para RGBa.
 # Preserve os mesmos pixels ao reduzir diretamente uma origem opaca.
@@ -974,6 +977,17 @@ class App:
             except (OSError, ValueError, TypeError):
                 pass
 
+    def _queue_eta(self, jobs, waiting):
+        """Com self.lock: segundos para esvaziar a fila (trabalho atual + média dos últimos RIPs × espera)."""
+        samples = list(self.__dict__.get("_rip_seconds") or ())
+        if len(samples) < MIN_RIP_TIME_SAMPLES:
+            return None
+        samples.sort()
+        middle = samples[len(samples) // 2] if len(samples) % 2 else (samples[len(samples) // 2 - 1] + samples[len(samples) // 2]) / 2
+        current = sum(job.get("eta", middle) for job in jobs if job.get("status") == "processando")
+        total = current + middle * waiting
+        return int(round(total)) if total > 0 else None
+
     def disk_warning(self, now=None):
         """Aviso no painel antes de um RIP falhar por falta de espaço (cache curto: pasta de rede pode ser lenta)."""
         now = time.monotonic() if now is None else now
@@ -1405,8 +1419,11 @@ class App:
                 job["thumb"] = thumb
                 job.update(status="pronto", progress=1.0, out=out, size=job_size_summary(info))
                 job.pop("eta", None)
+            rip_seconds = time.monotonic() - rip_started
+            with self.lock:
+                self.__dict__.setdefault("_rip_seconds", deque(maxlen=RIP_TIME_SAMPLES)).append(rip_seconds)
             self._report("RIP", job["name"], os.path.basename(out), info.get("width_cm"), info.get("height_cm"),
-                         time.monotonic() - rip_started)
+                         rip_seconds)
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
                      f"{' (girada 90° para usar a largura da folha)' if info.get('rotated') else ''}"
                      f"{source_dpi_note(info)}")
@@ -2253,6 +2270,7 @@ class H(BaseHTTPRequestHandler):
                         job["position"] = positions[job["id"]]
                 queue_used = APP._queue_used()
                 queue_preparing = len(APP._admission_reservations)
+                queue_eta = APP._queue_eta(jobs, len(positions))
                 logs = list(APP.log_lines[-60:])
             with APP.settings_lock:
                 auto = APP.auto
@@ -2280,7 +2298,7 @@ class H(BaseHTTPRequestHandler):
                                         jobs=jobs, log=logs, hot_folder=hot_folder, output_folder=output_folder,
                                         hot_folder_drive=cloud_drive.is_drive_path(hot_folder),
                                         icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
-                                        queue_used=queue_used, queue_limit=MAX_PENDING_JOBS,
+                                        queue_used=queue_used, queue_limit=MAX_PENDING_JOBS, queue_eta=queue_eta,
                                         queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
                                         ai_providers=getattr(APP,"ai_provider_summary",[])), conditional=True)
         if u.path == "/api/prints":

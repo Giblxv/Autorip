@@ -94,3 +94,8 @@ AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões e os 
 Em Configurações, **🩺 Diagnóstico** baixa um arquivo `autorip-diagnostico-….json` com a versão, o sistema,
 as configurações (tokens, chaves, contas de IA, e-mail do Jira e o caminho do webhook ficam ocultos), a fila,
 o espaço em disco das pastas e o log recente. Envie esse arquivo junto com a descrição do problema.
+
+## Tempo estimado da fila
+
+Depois de três RIPs, o título **Fila de RIP** mostra **≈ N min**: o tempo restante do trabalho em andamento mais a
+mediana dos últimos 20 RIPs vezes o número de trabalhos esperando. A mediana ignora um RIP fora da curva.
