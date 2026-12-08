@@ -94,6 +94,13 @@ class SessionTokens:
     def discard(self, token):
         self._last_used.pop(token, None)
 
+    def active_count(self):
+        """Sessões ainda válidas (as expiradas saem da contagem e da memória)."""
+        now = self.clock()
+        for token in [t for t, last in self._last_used.items() if now - last > self.idle_seconds]:
+            del self._last_used[token]
+        return len(self._last_used)
+
     def clear(self):
         self._last_used.clear()
 
@@ -2322,6 +2329,8 @@ class H(BaseHTTPRequestHandler):
         result["ai_accounts"] = ai_accounts.public(result["ai_accounts"])
         result["_ai_catalog"] = ai_accounts.catalog()
         result["_google_drive"] = cloud_drive.suggestions()
+        with APP.lock:
+            result["_sessions"] = APP.tokens.active_count()
         return result
 
     def _mobile_manager(self):
@@ -2749,6 +2758,17 @@ class H(BaseHTTPRequestHandler):
                 if success:
                     return self._send(200, {"token": self._issue_token()})
                 return self._send(401, {"error": "senha incorreta"})
+            if u.path == "/api/logout":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                everyone = self._json(max_bytes=1024).get("all") is True
+                with APP.lock:
+                    if everyone:
+                        APP.tokens.clear()
+                    else:
+                        APP.tokens.discard(self.headers.get("X-Token", ""))
+                    remaining = APP.tokens.active_count()
+                APP.log("Painel: saiu de todos os aparelhos" if everyone else "Painel: sessão encerrada")
+                return self._send(200, {"ok": True, "sessions": remaining})
             if u.path == "/api/setpass":
                 d = self._json(max_bytes=8192); new = d.get("new", "")
                 if not isinstance(new, str) or len(new) < MIN_PASSWORD_LENGTH or len(new) > MAX_PASSWORD_LENGTH:

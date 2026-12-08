@@ -120,3 +120,10 @@ largura da arte). A lista também mostra, marcadas com **· recuperação**, as 
 concluídos, pela hora em que terminaram (mais recentes primeiro). **↻ Refazer** copia a arte para a fila com a largura do campo de envio (vazio =
 largura da arte): o original continua arquivado, então dá para refazer quantas vezes quiser. Ao terminar, a cópia
 também vai para concluídos, com nome livre (nada é sobrescrito).
+
+## Sair do painel
+
+No fim das **⚙ Configurações**, **🚪 Sair** encerra a sessão neste aparelho. **Sair de todos os aparelhos**
+encerra a sessão em todos os celulares e computadores de uma vez (use se perdeu um celular); cada um pede a senha
+de novo. Quando há mais de um aparelho conectado, a mesma linha mostra quantos são. Trocar a senha também derruba
+todas as sessões.
