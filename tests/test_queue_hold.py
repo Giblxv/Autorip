@@ -66,7 +66,7 @@ def test_configuracao_e_painel():
         Settings(hold_new_jobs="sim").validate()
     html = (Path(__file__).resolve().parents[1] / "autorip/ui/index.html").read_text(encoding="utf-8")
     assert '"hold_new_jobs"' in html and "controlQueue('pause_all')" in html and "▶ Liberar tudo" in html
-    assert 'j.held?"▶ Liberar"' in html
+    assert 'j.held?"▶ Liberar"' in html and '"aguardando liberação"' in html
 
 
 def test_reordenar_muda_a_ordem_do_rip(idle_app, sample_png, monkeypatch):  # noqa: F811
