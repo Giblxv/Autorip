@@ -1,6 +1,8 @@
 """Ativos do painel: memória, revalidação por ETag e a arte de fundo."""
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from autorip import server
 from tests.test_server import panel, request  # noqa: F401  (fixture)
 
@@ -62,6 +64,37 @@ def test_ativo_e_lido_do_disco_uma_unica_vez(monkeypatch):
     second = server._ui_asset("/looney.css")
     assert first == second and first[1].startswith("text/css")
     assert len([p for p in opened if str(p).endswith("looney.css")]) == 1
+
+
+def test_primeiro_carregamento_concorrente_do_mesmo_asset_e_deduplicado(monkeypatch, tmp_path):
+    ui = tmp_path / "autorip" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "planner.js").write_bytes(b"const ready = true;")
+    monkeypatch.setattr(server, "res_path", lambda *p: str(tmp_path.joinpath("autorip", *p)))
+    monkeypatch.setattr(server, "_ui_asset_cache", {})
+    monkeypatch.setattr(server, "_ui_asset_inflight", {})
+    opened = []
+    first_read_started = threading.Event()
+    release_read = threading.Event()
+    real_open = open
+
+    def blocking_open(path, *args, **kwargs):
+        if str(path).endswith("planner.js"):
+            opened.append(path)
+            first_read_started.set()
+            assert release_read.wait(timeout=2)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", blocking_open)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = [pool.submit(server._ui_asset, "/planner.js") for _ in range(6)]
+        assert first_read_started.wait(timeout=2)
+        release_read.set()
+        results = [future.result(timeout=2) for future in futures]
+
+    assert all(result == results[0] for result in results)
+    assert len(opened) == 1
+    assert server._ui_asset_inflight == {}
 
 
 def test_cache_de_assets_remove_os_mais_antigos_quando_excede_orcamento(monkeypatch, tmp_path):

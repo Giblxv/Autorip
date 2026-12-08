@@ -305,6 +305,24 @@ UI_ASSETS = {
 MAX_UI_ASSET_CACHE_BYTES = 8 * 1024 * 1024
 _ui_asset_cache = {}
 _ui_asset_lock = threading.Lock()
+_ui_asset_inflight = {}
+
+
+class _UiAssetLoad:
+    """Resultado compartilhado enquanto uma thread carrega um asset do disco."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.result = None
+
+
+def _finish_ui_asset_load(name, load, result):
+    """Publica o resultado e acorda waiters, inclusive quando o resultado falha."""
+    with _ui_asset_lock:
+        load.result = result
+        if _ui_asset_inflight.get(name) is load:
+            del _ui_asset_inflight[name]
+        load.done.set()
 
 
 def _ui_asset(path):
@@ -320,30 +338,48 @@ def _ui_asset(path):
             _ui_asset_cache[name] = _ui_asset_cache.pop(name)
             SERVER_METRICS.asset(cache_hit=True)
             return cached
+        load = _ui_asset_inflight.get(name)
+        if load is None:
+            load = _ui_asset_inflight[name] = _UiAssetLoad()
+            loader = True
+        else:
+            loader = False
+    if not loader:
+        load.done.wait()
+        return load.result
     SERVER_METRICS.asset()
     try:
         with open(res_path("ui", name), "rb") as source:
             data = source.read() if limit is None else source.read(limit + 1)
     except OSError:
         SERVER_METRICS.asset_failure()
+        _finish_ui_asset_load(name, load, False)
         return False
+    except BaseException:
+        _finish_ui_asset_load(name, load, False)
+        raise
     if limit is not None and len(data) > limit:
         SERVER_METRICS.asset_rejection()
+        _finish_ui_asset_load(name, load, False)
         return False
     entry = (data, ctype, '"' + hashlib.sha256(data).hexdigest()[:32] + '"')
     with _ui_asset_lock:
         cached = _ui_asset_cache.get(name)
         if cached is not None:
             _ui_asset_cache[name] = _ui_asset_cache.pop(name)
-            return cached
-        if len(data) <= MAX_UI_ASSET_CACHE_BYTES:
+            result = cached
+        elif len(data) <= MAX_UI_ASSET_CACHE_BYTES:
             cached_bytes = sum(len(item[0]) for item in _ui_asset_cache.values())
             while _ui_asset_cache and cached_bytes + len(data) > MAX_UI_ASSET_CACHE_BYTES:
                 first = next(iter(_ui_asset_cache))
                 removed = _ui_asset_cache.pop(first)
                 cached_bytes -= len(removed[0])
             _ui_asset_cache[name] = entry
-        return entry
+            result = entry
+        else:
+            result = entry
+    _finish_ui_asset_load(name, load, result)
+    return result
 
 
 def _read_binary_file(path):
