@@ -80,7 +80,7 @@ def _parse_number(text):
 def day_summary(home, day):
     """Totais do dia: RIPs, impressos (painel + agente), reimpressões e m² de filme impresso."""
     rows = list(csv.reader(io.StringIO(day_csv(home, day).lstrip("\ufeff")), delimiter=";"))[1:]
-    summary = dict(day=day, rips=0, printed=0, reprints=0, film_m2=0.0)
+    summary = dict(day=day, rips=0, printed=0, reprints=0, errors=0, cancelled=0, film_m2=0.0)
     for row in rows:
         if len(row) < 6:
             continue
@@ -94,5 +94,9 @@ def day_summary(home, day):
                 summary["film_m2"] += width * height / 10_000
         elif event == "Reimpressão":
             summary["reprints"] += 1
+        elif event == "Erro":
+            summary["errors"] += 1
+        elif event == "Cancelado":
+            summary["cancelled"] += 1
     summary["film_m2"] = round(summary["film_m2"], 3)
     return summary

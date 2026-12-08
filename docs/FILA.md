@@ -87,7 +87,8 @@ O log informa quantos foram apagados e quanto espaço voltou.
 ## Resumo do dia
 
 Ao abrir **Histórico de impressos**, a linha do relatório mostra o resumo de hoje (dia do computador do
-AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões e os m² de filme impressos.
+AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões, erros, cancelados e os m² de filme
+impressos. Erros e cancelamentos também entram no relatório CSV.
 
 ## Diagnóstico para o suporte
 

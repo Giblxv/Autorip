@@ -1336,6 +1336,7 @@ class App:
         with self.lock:
             job.update(status="cancelado", error=message, progress=job.get("progress", 0.0))
         self.log(f"CANCELADO {job['name']}: {message}")
+        self._report("Cancelado", job["name"])
         self._release_source(path)
         self._finish_output_use()
 
@@ -1379,6 +1380,7 @@ class App:
                       "outbox_handled": False, "source_signature": list(source_signature or ())}
             if job.get("repeated_of"):
                 marker["repeated_of"] = job["repeated_of"]      # a recuperação mantém o aviso nas integrações
+            rip_started = None                                # erro antes do RIP: sem duração no relatório
             source_preview = _SourcePreview()
             try:
                 if source_signature is None:
@@ -1448,6 +1450,7 @@ class App:
                 with self.lock:
                     job.update(status="erro", error=str(e)[:500])
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
+                self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started)
                 traceback.print_exc()
                 if archive_source:
                     self._remember_retry(job, self._archive_input(path, settings.error_folder, job, "pasta de erros"),
