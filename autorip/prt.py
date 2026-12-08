@@ -263,7 +263,14 @@ def read_rows(path, y0, y1):
     mapped = np.memmap(path, dtype=np.uint8, mode="r",
                        offset=HEADER_SIZE + y0 * row_bytes,
                        shape=(y1 - y0, h["n_channels"], h["plane_bytes"]))
-    block = np.array(mapped)
-    del mapped
+    try:
+        block = np.array(mapped)
+    finally:
+        # NumPy não expõe close() em memmap. Fechar o mmap subjacente depois
+        # da cópia evita handles pendurados entre consultas, sobretudo no Windows.
+        mmap_obj = getattr(mapped, "_mmap", None)
+        if mmap_obj is not None:
+            mmap_obj.close()
+        del mapped
     _validate_plane_padding(block, h["n_dots"])
     return [unpack2(block[:, channel, :], h["n_dots"]) for channel in range(h["n_channels"])]

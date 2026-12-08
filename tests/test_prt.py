@@ -109,6 +109,62 @@ def test_read_rows_mapeia_somente_o_intervalo_solicitado(tmp_path, monkeypatch):
     assert np.all(rows[0] == 2)
 
 
+def test_read_rows_fecha_o_mmap_apos_copiar_a_fatia(tmp_path, monkeypatch):
+    path = tmp_path / "fecha-mmap.PRT"
+    writer = PrtWriter(path, 300, 300, 2, 8)
+    writer.write_block([np.full((2, 8), 1, dtype=np.uint8)] * 12)
+    writer.close()
+
+    original_memmap = np.memmap
+    fechamentos = []
+
+    class MmapTracker:
+        def close(self):
+            fechamentos.append(True)
+
+    class TrackedMemmap:
+        def __init__(self, value):
+            self.value = value
+            self._mmap = MmapTracker()
+
+        def __array__(self, dtype=None, copy=None):
+            return np.asarray(self.value, dtype=dtype)
+
+    def tracked_memmap(*args, **kwargs):
+        return TrackedMemmap(original_memmap(*args, **kwargs))
+
+    monkeypatch.setattr(np, "memmap", tracked_memmap)
+    rows = read_rows(path, 0, 1)
+
+    assert len(fechamentos) == 1
+    assert np.all(rows[0] == 1)
+
+
+def test_read_rows_fecha_o_mmap_se_a_copia_falhar(tmp_path, monkeypatch):
+    path = tmp_path / "fecha-mmap-erro.PRT"
+    writer = PrtWriter(path, 300, 300, 1, 8)
+    writer.write_block([np.zeros((1, 8), dtype=np.uint8)] * 12)
+    writer.close()
+
+    fechamentos = []
+
+    class MmapTracker:
+        def close(self):
+            fechamentos.append(True)
+
+    class BrokenMemmap:
+        _mmap = MmapTracker()
+
+        def __array__(self, dtype=None, copy=None):
+            raise RuntimeError("falha ao copiar mmap")
+
+    monkeypatch.setattr(np, "memmap", lambda *args, **kwargs: BrokenMemmap())
+    with pytest.raises(RuntimeError, match="falha ao copiar"):
+        read_rows(path, 0, 1)
+
+    assert len(fechamentos) == 1
+
+
 @pytest.mark.parametrize("offset,value", [(1, 0b00000001), (2, 1)])
 def test_read_rows_rejeita_bits_nao_zero_no_padding(tmp_path, offset, value):
     path = tmp_path / "padding-invalido.PRT"
