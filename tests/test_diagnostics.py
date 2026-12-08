@@ -52,6 +52,12 @@ def test_diagnostico_expoe_metricas_de_servidor_sem_segredos(app, monkeypatch):
         "client_disconnects": 1,
         "internal_errors": 1,
         "responses": {"200": 1},
+        "assets": {
+            "requests": 0,
+            "cache_hits": 0,
+            "read_failures": 0,
+            "size_rejections": 0,
+        },
     }
 
 

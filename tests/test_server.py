@@ -580,6 +580,28 @@ def test_leitura_de_asset_fecha_arquivo_mesmo_com_falha(monkeypatch, tmp_path):
     assert failed.closed is True
 
 
+def test_metricas_de_asset_distinguem_cache_falha_e_tamanho(monkeypatch, tmp_path):
+    metrics = server_module.ServerMetrics()
+    monkeypatch.setattr(server_module, "SERVER_METRICS", metrics)
+    monkeypatch.setattr(server_module, "_ui_asset_cache", {})
+    monkeypatch.setattr(server_module, "res_path", lambda *parts: str(tmp_path.joinpath(*parts)))
+    (tmp_path / "ui").mkdir()
+    (tmp_path / "ui" / "brand-mark.png").write_bytes(b"ok")
+
+    assert server_module._ui_asset("/brand-mark.png")[0] == b"ok"
+    assert server_module._ui_asset("/brand-mark.png")[0] == b"ok"
+    (tmp_path / "ui" / "mobile-android-qr.png").write_bytes(b"x" * (256 * 1024 + 1))
+    assert server_module._ui_asset("/mobile-android-qr.png") is False
+    assert server_module._ui_asset("/mobile-ios-guide-qr.png") is False
+
+    assert metrics.snapshot()["assets"] == {
+        "requests": 4,
+        "cache_hits": 1,
+        "read_failures": 1,
+        "size_rejections": 1,
+    }
+
+
 def test_endpoint_thumb_nao_serve_symlink_externo(panel, app, tmp_path):
     outside = tmp_path / "segredo.jpg"
     outside.write_bytes(b"segredo")

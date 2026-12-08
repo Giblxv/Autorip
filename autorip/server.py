@@ -301,13 +301,17 @@ def _ui_asset(path):
     with _ui_asset_lock:
         cached = _ui_asset_cache.get(name)
     if cached is not None:
+        SERVER_METRICS.asset(cache_hit=True)
         return cached
+    SERVER_METRICS.asset()
     try:
         with open(res_path("ui", name), "rb") as source:
             data = source.read() if limit is None else source.read(limit + 1)
     except OSError:
+        SERVER_METRICS.asset_failure()
         return False
     if limit is not None and len(data) > limit:
+        SERVER_METRICS.asset_rejection()
         return False
     entry = (data, ctype, '"' + hashlib.sha256(data).hexdigest()[:32] + '"')
     with _ui_asset_lock:
@@ -2321,6 +2325,10 @@ class ServerMetrics:
         self._client_disconnects = 0
         self._internal_errors = 0
         self._responses = {}
+        self._asset_requests = 0
+        self._asset_cache_hits = 0
+        self._asset_read_failures = 0
+        self._asset_size_rejections = 0
 
     def begin(self):
         with self._lock:
@@ -2345,6 +2353,21 @@ class ServerMetrics:
         with self._lock:
             self._internal_errors += 1
 
+    def asset(self, *, cache_hit=False):
+        """Registra acesso a asset sem guardar nome, caminho ou tamanho."""
+        with self._lock:
+            self._asset_requests += 1
+            if cache_hit:
+                self._asset_cache_hits += 1
+
+    def asset_failure(self):
+        with self._lock:
+            self._asset_read_failures += 1
+
+    def asset_rejection(self):
+        with self._lock:
+            self._asset_size_rejections += 1
+
     def snapshot(self):
         with self._lock:
             return {
@@ -2354,6 +2377,12 @@ class ServerMetrics:
                 "client_disconnects": self._client_disconnects,
                 "internal_errors": self._internal_errors,
                 "responses": dict(sorted(self._responses.items())),
+                "assets": {
+                    "requests": self._asset_requests,
+                    "cache_hits": self._asset_cache_hits,
+                    "read_failures": self._asset_read_failures,
+                    "size_rejections": self._asset_size_rejections,
+                },
             }
 
 
