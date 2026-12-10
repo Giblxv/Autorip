@@ -15,6 +15,31 @@ from .prt import read_header
 EXTS = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 
 
+class HotFolderMetrics:
+    """Contadores locais e agregados da recuperação do observador."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._events_lost = 0
+        self._reconciliation_scans = 0
+
+    def event_lost(self):
+        with self._lock:
+            self._events_lost += 1
+
+    def reconciliation_scan(self):
+        with self._lock:
+            self._reconciliation_scans += 1
+
+    def snapshot(self):
+        with self._lock:
+            return {"events_lost": self._events_lost,
+                    "reconciliation_scans": self._reconciliation_scans}
+
+
+HOT_FOLDER_METRICS = HotFolderMetrics()
+
+
 def _signature(path):
     info = os.stat(path, follow_symlinks=False)
     if not stat.S_ISREG(info.st_mode):
@@ -62,8 +87,11 @@ class FolderWake:
     MIN_INTERVAL = 0.25
     RETRY_SECONDS = 30.0
 
-    def __init__(self):
+    def __init__(self, metrics=None):
         self._event = threading.Event()
+        self._metrics = metrics or HOT_FOLDER_METRICS
+        self._reconciliation_pending = False
+        self._reconciliation_lock = threading.Lock()
         self._observer = None
         self._path = None
         self._last = 0.0
@@ -87,6 +115,8 @@ class FolderWake:
         # Eventos pertencem à pasta observada. Não deixe uma alteração da
         # pasta anterior acordar a primeira varredura da nova pasta.
         self._event.clear()
+        with self._reconciliation_lock:
+            self._reconciliation_pending = False
         self._path = path
         try:
             from watchdog.events import FileSystemEventHandler
@@ -95,6 +125,9 @@ class FolderWake:
             self._unavailable = True   # sem a biblioteca, polling definitivo
             return False
         event = self._event
+        metrics = self._metrics
+        reconciliation_lock = self._reconciliation_lock
+        wake = self
 
         class _Handler(FileSystemEventHandler):
             def on_any_event(self, _event):
@@ -106,6 +139,9 @@ class FolderWake:
                 # recebida. A varredura completa é a forma segura de
                 # reconciliar a hot-folder; não dependemos de um nome
                 # específico que pode ter sido perdido.
+                metrics.event_lost()
+                with reconciliation_lock:
+                    wake._reconciliation_pending = True
                 event.set()
 
         observer = Observer()
@@ -140,6 +176,15 @@ class FolderWake:
         self._event.clear()
         self._last = time.monotonic()
         return fired
+
+    def consume_reconciliation(self):
+        """Consome o pedido de varredura completa gerado por overflow."""
+        with self._reconciliation_lock:
+            if not self._reconciliation_pending:
+                return False
+            self._reconciliation_pending = False
+        self._metrics.reconciliation_scan()
+        return True
 
     def shutdown(self):
         """Encerra de vez: watch() deixa de recriar o observador."""

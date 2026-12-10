@@ -17,7 +17,7 @@ from .engine import Rip, _HIGH_BIT_GRAY, _high_bit_gray_to_8bit
 from .prt import read_header
 from .prints import PrintCatalog
 from . import cloud_drive
-from .watcher import EXTS, FolderWake, _signature, _stable_files
+from .watcher import EXTS, FolderWake, HOT_FOLDER_METRICS, _signature, _stable_files
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
@@ -637,7 +637,7 @@ class App:
             self.log("AVISO: sem perfil ICC; a conversao CMYK generica do Pillow nao substitui o perfil da impressora.")
         # Observador e aviso no log antes de servir pedidos: o estado do painel
         # não muda depois por causa disso.
-        self._wake = FolderWake()
+        self._wake = FolderWake(metrics=HOT_FOLDER_METRICS)
         try:
             self._wake.watch(self.s.hot_folder)
         except OSError:
@@ -1946,6 +1946,8 @@ class App:
         self._integration_thread.start()
         wake = self._wake
         while True:
+            if wake.consume_reconciliation():
+                self.log("[RECUPERACAO] Varredura completa após eventos perdidos na hot-folder.")
             try:
                 self._scan_inputs()
             except Exception as e:
@@ -2166,6 +2168,7 @@ class App:
                     queue=dict(used=queue_used, limit=MAX_PENDING_JOBS, jobs=jobs),
                     prints_waiting=waiting, disk=disk, settings=settings, log=log,
                     integrations=self._integration_status(),
+                    hot_folder=HOT_FOLDER_METRICS.snapshot(),
                     trello=integrations.TRELLO_METRICS.snapshot(),
                     server=SERVER_METRICS.snapshot())
 

@@ -187,12 +187,17 @@ def test_eventos_perdidos_acordam_varredura_de_reconciliacao(tmp_path, monkeypat
     monkeypatch.setitem(sys.modules, "watchdog.events", events)
     monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
 
-    wake = watcher.FolderWake()
+    metrics = watcher.HotFolderMetrics()
+    wake = watcher.FolderWake(metrics=metrics)
     try:
         assert wake.watch(tmp_path) is True
         assert wake.wait(0) is False
         wake._observer.handler.on_events_lost(object())
+        wake._observer.handler.on_events_lost(object())
         assert wake.wait(0.01) is True
+        assert wake.consume_reconciliation() is True
+        assert wake.consume_reconciliation() is False
+        assert metrics.snapshot() == {"events_lost": 2, "reconciliation_scans": 1}
     finally:
         wake.close()
 

@@ -47,7 +47,9 @@ def test_diagnostico_expoe_metricas_de_servidor_sem_segredos(app, monkeypatch):
     metrics.end()
     metrics.internal_error()
 
-    data = app.diagnostics()["server"]
+    diagnostic = app.diagnostics()
+    assert diagnostic["hot_folder"] == {"events_lost": 0, "reconciliation_scans": 0}
+    data = diagnostic["server"]
 
     assert data == {
         "started": 2,
