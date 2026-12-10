@@ -101,6 +101,17 @@ def test_envio_interrompido_avisa_para_nao_reenviar(prt):
         tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: Broken())
 
 
+def test_detecta_prt_truncado_durante_o_envio(prt):
+    class TruncatingSocket:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def sendall(self, _): prt.write_bytes(b"truncado")
+
+    with pytest.raises(tcp.SendError, match="mudou durante o envio.*Não reenvie"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: TruncatingSocket())
+
+
 @pytest.mark.parametrize("host", ["127.0.0.1", "192.168.0.215", "10.1.2.3"])
 def test_destino_aceita_loopback_e_lan(host):
     assert tcp.printer_endpoint(host, 9100) == (host, 9100)
