@@ -22,6 +22,7 @@ from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
+from .accounts import Accounts
 from PIL import ImageDraw, ImageOps
 from .imaging import Image
 import segno
@@ -415,6 +416,7 @@ class App:
         self.mobile_access_lock = threading.RLock()
         self.auto = self.s.auto_mode
         self.jobs, self.log_lines, self.tokens = [], [], SessionTokens()
+        self.accounts = Accounts(os.path.join(self.home, "accounts.json"))
         self.q = queue.Queue()
         self.lock = threading.RLock()
         self.settings_lock = threading.RLock()
@@ -1060,6 +1062,9 @@ class App:
             raise ValueError("A largura precisa estar entre 0 e 300 cm.")
         note = _clean_note(note)
         job = dict(id=secrets.token_hex(8), name=safe_filename(os.path.basename(path)), status="fila", progress=0.0, out="", error="")
+        operator = self.accounts.current() if getattr(self, "accounts", None) is not None else None
+        if operator:
+            job["operator"] = operator  # vai para o índice impresso nas margens
         if note:
             job["note"] = note          # antes de publicar: o worker grava a observação no marcador
         control = {"pause": threading.Event(), "cancel": threading.Event(), "queued": False,
@@ -1615,6 +1620,8 @@ class App:
                         raise JobCancelled()
                     if control and control["pause"].is_set():
                         raise JobPaused()
+                # Índice com o nome de quem enviou (ou de quem está logado agora).
+                rip.label_operator = job.get("operator") or self.accounts.current() or ""
                 info = rip.process(path, out, width_cm, progress=prog,
                                    before_publish=before_publish, control=control_check,
                                    source_ready=source_preview.capture)
@@ -2371,7 +2378,10 @@ class H(BaseHTTPRequestHandler):
         with APP.lock:
             # Tokens aleatórios de 256 bits: consulta hash evita varrer/copiar
             # todas as sessões a cada polling de cada telefone.
-            return bool(incoming) and incoming in APP.tokens
+            if bool(incoming) and incoming in APP.tokens:
+                return True
+        accounts = getattr(APP, "accounts", None)
+        return accounts is not None and accounts.resolve(incoming) is not None
 
     def _host_allowed(self):
         """Aceita apenas hosts explicitamente autorizados e a porta real."""
@@ -2424,7 +2434,9 @@ class H(BaseHTTPRequestHandler):
         result["_ai_catalog"] = ai_accounts.catalog()
         result["_google_drive"] = cloud_drive.suggestions()
         with APP.lock:
-            result["_sessions"] = APP.tokens.active_count()
+            result["_sessions"] = APP.tokens.active_count() + APP.accounts.session_count()
+        result["_account"] = APP.accounts.current()
+        result["_accounts"] = APP.accounts.names()
         return result
 
     def _mobile_manager(self):
@@ -2474,6 +2486,73 @@ class H(BaseHTTPRequestHandler):
                                                          max(APP.login_attempts[key][0], default=0.0)))
                         for other in ranked[:excess]:
                             del APP.login_attempts[other]
+
+    def _is_loopback_client(self):
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            return False
+
+    def _account_post(self, path):
+        accounts = APP.accounts
+        if path == "/api/account/auto":
+            # O computador do AutoRIP continua logado entre aberturas do programa:
+            # a conta salva em accounts.json vale para quem está na própria máquina.
+            # Aparelhos da rede entram pelo QR (sessão embutida) ou com a senha.
+            if not self._is_loopback_client():
+                return self._send(403, {"error": "Disponível apenas no computador do AutoRIP."})
+            self._json(max_bytes=1024)
+            token = accounts.issue()
+            if token is None:
+                return self._send(401, {"error": "login"})
+            return self._send(200, {"token": token, "account": accounts.current()})
+        if path == "/api/account/login":
+            if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
+            data = self._json(max_bytes=8192)
+            name = accounts.verify(data.get("name", ""), data.get("password", ""))
+            self._record_login(name is not None)
+            if name is None:
+                return self._send(401, {"error": "conta ou senha incorreta"})
+            with APP.lock:
+                APP.tokens.clear()          # quem entrou com a senha antiga do painel sai junto
+            token = accounts.login(name)
+            APP.log(f"Conta: {name} entrou")
+            return self._send(200, {"token": token, "account": name})
+        if path == "/api/account/create":
+            data = self._json(max_bytes=8192)
+            first = not accounts.has_accounts()
+            if not self._auth():
+                if not first:
+                    return self._send(401, {"error": "Entre com uma conta para cadastrar outra."})
+                if APP.has_pass():
+                    # Instalação que já tinha senha do painel: a primeira conta exige essa senha.
+                    if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
+                    legacy = data.get("panel_password", "")
+                    ok = isinstance(legacy, str) and len(legacy) <= MAX_PASSWORD_LENGTH and APP.check_pass(legacy)
+                    self._record_login(ok)
+                    if not ok:
+                        return self._send(401, {"error": "Informe a senha atual do painel para criar a primeira conta."})
+            name = accounts.create(data.get("name"), data.get("password"))
+            APP.log(f"Conta criada: {name}")
+            result = {"ok": True, "account": name, "accounts": accounts.names()}
+            if first:
+                with APP.lock:
+                    APP.tokens.clear()
+                result["token"] = accounts.login(name)
+            return self._send(200, result)
+        if path == "/api/account/logout":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            self._json(max_bytes=1024)
+            previous = accounts.logout()
+            with APP.lock:
+                APP.tokens.clear()
+            APP.log(f"Conta: {previous} saiu" if previous else "Conta: sessão encerrada")
+            return self._send(200, {"ok": True})
+        if path == "/api/account/remove":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            accounts.remove(self._json(max_bytes=2048).get("name"))
+            return self._send(200, {"ok": True, "accounts": accounts.names()})
+        return self._send(404, {"error": "nao encontrado"})
 
     def _issue_token(self):
         token = secrets.token_hex(32)
@@ -2537,7 +2616,9 @@ class H(BaseHTTPRequestHandler):
                 # Mantem o monitor do browser vivo na tela de login, sem expor
                 # filas, nomes de artes, logs ou caminhos de producao.
                 return self._send(200, dict(version=__version__, instance=INSTANCE_ID, has_pass=APP.has_pass(),
-                                            brand="AutoRIP", has_logo=False, locked=True))
+                                            brand="AutoRIP", has_logo=False, locked=True,
+                                            has_accounts=APP.accounts.has_accounts(),
+                                            accounts=APP.accounts.names()))
             with APP.lock:
                 jobs = [dict(job) for job in APP._retained_jobs(MAX_STATE_HISTORY)]
                 positions = {item[0]["id"]: index for index, item in enumerate(APP._waiting_items(), 1)}
@@ -2576,7 +2657,9 @@ class H(BaseHTTPRequestHandler):
                                         icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
                                         queue_used=queue_used, queue_limit=MAX_PENDING_JOBS, queue_eta=queue_eta,
                                         queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
-                                        ai_providers=getattr(APP,"ai_provider_summary",[])), conditional=True)
+                                        ai_providers=getattr(APP,"ai_provider_summary",[]),
+                                        account=APP.accounts.current(), accounts=APP.accounts.names()),
+                          conditional=True)
         if u.path == "/api/prints":
             return self._send(200, APP.list_prints(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
         if u.path == "/api/prints/ink":
@@ -2667,8 +2750,12 @@ class H(BaseHTTPRequestHandler):
             if not url:
                 return self._send(409, {"error": "Ative o acesso pela rede local neste diálogo e escolha o IPv4 do computador."})
             image = io.BytesIO()
-            segno.make_qr(url, error="M").save(image, kind="svg", scale=7, border=4)
-            return self._send(200, {"url": url, "svg": image.getvalue().decode("utf-8")})
+            pairing = APP.accounts.issue()
+            # O celular que lê o QR entra direto na conta logada no PC; o texto
+            # exibido no diálogo continua sem a sessão.
+            target = f"{url}#pair={pairing}" if pairing else url
+            segno.make_qr(target, error="M").save(image, kind="svg", scale=7, border=4)
+            return self._send(200, {"url": url, "svg": image.getvalue().decode("utf-8"), "paired": bool(pairing)})
         self._send(404, {"error": "nao encontrado"})
 
     def do_POST(self):
@@ -2852,6 +2939,11 @@ class H(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "formato nao suportado"})
                 job = APP.receive_upload(self, name, q.get("width", [""])[0], q.get("note", [""])[0])
                 return self._send(202, job)
+            if u.path.startswith("/api/account/"):
+                return self._account_post(u.path)
+            if u.path in ("/api/login", "/api/setpass") and APP.accounts.has_accounts():
+                # Com contas cadastradas, a senha única do painel deixa de abrir sessões.
+                return self._send(401, {"error": "Entre com a sua conta."})
             if u.path == "/api/login":
                 if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
                 password = self._json(max_bytes=8192).get("password", "")

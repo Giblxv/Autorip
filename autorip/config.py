@@ -26,6 +26,9 @@ WHITE_DROP_LEVELS = {"large": None, "medium": 2, "small": 1}
 # "dtf_uv": adesivo UV (filme A + B): branco, cor e verniz por cima; o verniz
 # é uma cópia da camada de branco gravada no canal ``varnish_plane``.
 PRINT_MODES = ("dtf", "dtf_uv")
+# Cor do índice (nome, medidas e conta) -> canais que recebem a gota cheia.
+LABEL_COLORS = {"K": "K", "C": "C", "M": "M", "Y": "Y",
+                "R": "MY", "G": "CY", "B": "CM"}
 
 
 @dataclass
@@ -104,6 +107,7 @@ class Settings:
     watermark_path: str = ""
     watermark_opacity: float = 0.25
     label_enabled: bool = True
+    label_color: str = "K"     # cor do índice nas margens (ver LABEL_COLORS)
     # Integracoes
     webhook_url: str = ""
     trello_key: str = ""
@@ -219,6 +223,8 @@ class Settings:
             raise ValueError("Configuracao invalida: white_planes aceita canais unicos de 4 a 11.")
         if self.white_enabled and not self.white_planes:
             raise ValueError("Configuracao invalida: selecione pelo menos um canal de branco ou desative o branco automatico.")
+        if not isinstance(self.label_color, str) or self.label_color not in LABEL_COLORS:
+            raise ValueError("Configuracao invalida: label_color precisa ser uma das cores do indice.")
         if not isinstance(self.print_mode, str) or self.print_mode not in PRINT_MODES:
             raise ValueError("Configuracao invalida: print_mode precisa ser dtf ou dtf_uv.")
         if type(self.varnish_plane) is not int or not 4 <= self.varnish_plane <= 11:
