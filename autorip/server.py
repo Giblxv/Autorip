@@ -3472,12 +3472,15 @@ class _RequestBody:
     no Windows o cliente perde a resposta (WinError 10053) em 401/429/400.
     Um prazo total proporcional ao tamanho impede que bytes enviados em
     pequenos intervalos renovem para sempre o timeout de inatividade do socket.
+    O buffer pendente também protege o enquadramento caso um leitor subjacente
+    devolva mais bytes que o tamanho solicitado.
     """
 
     def __init__(self, raw, length, connection=None):
         self._raw = raw
         self.remaining = length
         self._connection = connection
+        self._pending = bytearray()
         self._deadline = time.monotonic() + REQUEST_BODY_GRACE_SECONDS + (
             length / REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND)
 
@@ -3491,6 +3494,13 @@ class _RequestBody:
         chunks = []
         received = 0
         while received < wanted:
+            if self._pending:
+                take = min(wanted - received, len(self._pending))
+                chunks.append(bytes(self._pending[:take]))
+                del self._pending[:take]
+                received += take
+                self.remaining -= take
+                continue
             remaining_time = self._deadline - time.monotonic()
             if remaining_time <= 0:
                 raise socket.timeout("Prazo total para leitura do corpo HTTP excedido.")
@@ -3506,9 +3516,13 @@ class _RequestBody:
                     self._connection.settimeout(previous_timeout)
             if not chunk:
                 break
-            chunks.append(chunk)
-            received += len(chunk)
-            self.remaining -= len(chunk)
+            chunk = bytes(chunk)
+            take = min(wanted - received, len(chunk))
+            chunks.append(chunk[:take])
+            if take < len(chunk):
+                self._pending.extend(chunk[take:])
+            received += take
+            self.remaining -= take
         data = b"".join(chunks)
         if received == 0:
             self.remaining = 0

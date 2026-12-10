@@ -300,6 +300,24 @@ def test_corpo_http_expira_mesmo_com_bytes_lentos_e_restaura_timeout(monkeypatch
     assert connection.gettimeout() == 180.0
 
 
+def test_corpo_http_nao_consume_bytes_alem_do_limite_solicitado():
+    class OverreadingReader:
+        def __init__(self):
+            self.calls = 0
+
+        def read(self, _size):
+            self.calls += 1
+            return b"abcde" if self.calls == 1 else b""
+
+    body = server_module._RequestBody(OverreadingReader(), 5)
+
+    assert body.read(3) == b"abc"
+    assert body.remaining == 2
+    assert body.read(2) == b"de"
+    assert body.remaining == 0
+    assert body.read(1) == b""
+
+
 def test_cabecalhos_http_expiram_por_prazo_total_mesmo_com_bytes_lentos(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(server_module.time, "monotonic", lambda: clock[0])
