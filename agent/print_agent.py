@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import hashlib
 import json
 import logging
@@ -11,6 +12,7 @@ import shutil
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 import threading
 from contextlib import nullcontext
@@ -20,6 +22,7 @@ from typing import Any
 
 if not __package__ and not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from autorip import paths as _path_helpers
 from autorip.printexp_network import advertise_receiver, local_ipv4s
 
 try:
@@ -446,14 +449,53 @@ def stable(path: Path, seconds: float,stop_event=None) -> bool:
 
 
 def move_unique(source: Path, destination_dir: Path) -> Path:
+    """Move sem substituir um PRT que apareça durante a escolha do nome.
+
+    O teste ``exists()`` seguido de ``shutil.move()`` tinha uma janela de
+    corrida em que uma publicação concorrente podia ser sobrescrita em
+    sistemas POSIX. O helper do núcleo reserva o nome atomicamente e também
+    trata movimentos entre volumes.
+    """
     destination_dir.mkdir(parents=True, exist_ok=True)
-    candidate = destination_dir / source.name
-    index = 1
-    while candidate.exists():
-        candidate = destination_dir / f"{source.stem}_{index}{source.suffix}"
-        index += 1
-    shutil.move(str(source), str(candidate))
-    return candidate
+    for index in range(1_000_000):
+        suffix = "" if index == 0 else f"_{index}"
+        candidate = destination_dir / f"{source.stem}{suffix}{source.suffix}"
+        try:
+            os.link(source, candidate)
+        except FileExistsError:
+            continue
+        except OSError as link_error:
+            if link_error.errno != errno.EXDEV:
+                # Hard links podem estar proibidos mesmo no mesmo volume;
+                # neste caso a cópia privada abaixo ainda pode ser segura.
+                pass
+            fd, temporary_name = tempfile.mkstemp(
+                prefix=".print-agent-", suffix=".part", dir=destination_dir
+            )
+            temporary = Path(temporary_name)
+            try:
+                with source.open("rb") as origin, os.fdopen(fd, "wb") as target:
+                    shutil.copyfileobj(origin, target, 1024 * 1024)
+                    target.flush()
+                    os.fsync(target.fileno())
+                try:
+                    _path_helpers._rename_noreplace(str(temporary), str(candidate))
+                except FileExistsError:
+                    continue
+            finally:
+                temporary.unlink(missing_ok=True)
+        try:
+            source.unlink()
+        except OSError:
+            # A hard-link publication must not leave two copies when the
+            # original cannot be removed; roll back only our own destination.
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+            raise
+        return candidate
+    raise FileExistsError("Não foi possível encontrar nome único para mover o arquivo.")
 
 
 def move_sidecar(source: Path, destination: Path, log: logging.Logger) -> bool:

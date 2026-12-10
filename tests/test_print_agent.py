@@ -1,10 +1,12 @@
 import json
+import errno
 
 import logging
 from types import SimpleNamespace
 
 import pytest
 
+from autorip import paths
 import agent.print_agent as print_agent
 from agent.print_agent import Config, PrintExpDriver, State, UIPICompatibilityError, ensure_uipi_compatible, move_unique, sha256
 
@@ -21,6 +23,32 @@ def test_sha256_and_move_unique(tmp_path):
 
     assert moved.name == "pedido_1.PRT"
     assert moved.read_bytes() == b"prt-test"
+
+
+def test_move_unique_nao_substitui_arquivo_criado_durante_publicacao(tmp_path, monkeypatch):
+    source = tmp_path / "pedido.PRT"
+    destination = tmp_path / "impressos"
+    source.write_bytes(b"novo")
+    competitor = destination / source.name
+    original_rename = paths._rename_noreplace
+    created = False
+
+    def competing_rename(source_path, destination_path):
+        nonlocal created
+        if destination_path == str(competitor) and not created:
+            destination.mkdir(exist_ok=True)
+            competitor.write_bytes(b"concorrente")
+            created = True
+        return original_rename(source_path, destination_path)
+
+    monkeypatch.setattr(print_agent.os, "link", lambda *_args: (_ for _ in ()).throw(OSError(errno.EXDEV, "cross-device")))
+    monkeypatch.setattr(paths, "_rename_noreplace", competing_rename)
+    moved = print_agent.move_unique(source, destination)
+
+    assert competitor.read_bytes() == b"concorrente"
+    assert moved == destination / "pedido_1.PRT"
+    assert moved.read_bytes() == b"novo"
+    assert not source.exists()
 
 
 def test_state_is_persistent(tmp_path):
