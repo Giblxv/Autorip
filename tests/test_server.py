@@ -318,6 +318,35 @@ def test_corpo_http_nao_consume_bytes_alem_do_limite_solicitado():
     assert body.read(1) == b""
 
 
+def test_corpo_http_marca_eof_antes_do_content_length():
+    body = server_module._RequestBody(io.BytesIO(b"abc"), 5)
+
+    assert body.read() == b"abc"
+    assert body.incomplete is True
+
+
+def test_post_conta_corpo_incompleto_uma_vez():
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": "5"}
+    handler.rfile = io.BytesIO(b"abc")
+    handler.close_connection = False
+    handler._do_post = lambda: handler.rfile.read()
+    original = handler.rfile
+
+    try:
+        assert handler.do_POST() == b"abc"
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["incomplete_bodies"] == 1
+    assert snapshot["started"] == snapshot["completed"] == 1
+
+
 def test_cabecalhos_http_expiram_por_prazo_total_mesmo_com_bytes_lentos(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(server_module.time, "monotonic", lambda: clock[0])
@@ -348,6 +377,7 @@ def test_metricas_contam_timeouts_de_cabecalho_sem_payload():
     metrics.header_timeout()
     snapshot = metrics.snapshot()
     assert snapshot["header_timeouts"] == 1
+    assert snapshot["incomplete_bodies"] == 0
     assert "paths" not in snapshot and "payloads" not in snapshot
 
 

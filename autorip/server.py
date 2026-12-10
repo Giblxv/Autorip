@@ -2489,6 +2489,7 @@ class ServerMetrics:
         self._in_flight = 0
         self._client_disconnects = 0
         self._header_timeouts = 0
+        self._incomplete_bodies = 0
         self._internal_errors = 0
         self._responses = {}
         self._asset_requests = 0
@@ -2519,6 +2520,11 @@ class ServerMetrics:
     def header_timeout(self):
         with self._lock:
             self._header_timeouts += 1
+
+    def incomplete_body(self):
+        """Registra EOF antes do Content-Length declarado, sem dados do cliente."""
+        with self._lock:
+            self._incomplete_bodies += 1
 
     def internal_error(self):
         with self._lock:
@@ -2552,6 +2558,7 @@ class ServerMetrics:
                 "in_flight": self._in_flight,
                 "client_disconnects": self._client_disconnects,
                 "header_timeouts": self._header_timeouts,
+                "incomplete_bodies": self._incomplete_bodies,
                 "internal_errors": self._internal_errors,
                 "responses": dict(sorted(self._responses.items())),
                 "assets": {
@@ -3041,6 +3048,8 @@ class H(BaseHTTPRequestHandler):
             # Não deixe um cliente lento reter uma thread ou o lock de upload.
             self.close_connection = True
         finally:
+            if self.rfile.incomplete:
+                SERVER_METRICS.incomplete_body()
             self.rfile = raw
             SERVER_METRICS.end()
 
@@ -3481,6 +3490,7 @@ class _RequestBody:
         self.remaining = length
         self._connection = connection
         self._pending = bytearray()
+        self._incomplete = False
         self._deadline = time.monotonic() + REQUEST_BODY_GRACE_SECONDS + (
             length / REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND)
 
@@ -3515,6 +3525,7 @@ class _RequestBody:
                 if self._connection is not None:
                     self._connection.settimeout(previous_timeout)
             if not chunk:
+                self._incomplete = True
                 break
             chunk = bytes(chunk)
             take = min(wanted - received, len(chunk))
@@ -3527,6 +3538,11 @@ class _RequestBody:
         if received == 0:
             self.remaining = 0
         return data
+
+    @property
+    def incomplete(self):
+        """Indica que o socket terminou antes de entregar o corpo declarado."""
+        return self._incomplete
 
     def drain(self, limit):
         if self.remaining > limit:
