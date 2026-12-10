@@ -33,6 +33,76 @@ def test_registra_e_filtra_por_dia(tmp_path):
         report.day_csv(str(tmp_path), "../../etc")
 
 
+def test_leitura_tolera_linhas_legadas_e_registros_csv_danificados(tmp_path):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    path.write_text(
+        ";".join(report.HEADER) + "\n"
+        "2026-12-08 10:00:00;RIP;legado.png;legado.PRT;30,00;20,00;3,00\n"
+        "2026-12-08 10:01:00;RIP;curto.png\n"
+        "2026-12-08 10:02:00;Impresso;novo.PRT;novo.PRT;30,00;20,00;3,00;ok\n"
+        '2026-12-08 10:03:00;RIP;"registro sem fechamento\n'
+        "2026-12-08 10:04:00;RIP;depois.png;depois.PRT;30,00;20,00;3,00;ok\n",
+        encoding="utf-8",
+    )
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert result[1:] == [
+        ["2026-12-08 10:00:00", "RIP", "legado.png", "legado.PRT", "30,00", "20,00", "3,00", ""],
+        ["2026-12-08 10:02:00", "Impresso", "novo.PRT", "novo.PRT", "30,00", "20,00", "3,00", "ok"],
+    ]
+
+
+def test_leitura_limita_campos_csv_e_restaura_limite_global(tmp_path):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    valid = "2026-12-08 10:00:00;RIP;antes.png;antes.PRT;30,00;20,00;3,00;ok\n"
+    oversized = "2026-12-08 10:01:00;RIP;" + "x" * (report.CSV_MAX_FIELD_SIZE + 1) + ";a.PRT;1;1;1;ok\n"
+    path.write_text(";".join(report.HEADER) + "\n" + valid + oversized, encoding="utf-8")
+    original_limit = csv.field_size_limit()
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert result[1:] == [["2026-12-08 10:00:00", "RIP", "antes.png", "antes.PRT", "30,00", "20,00", "3,00", "ok"]]
+    assert csv.field_size_limit() == original_limit
+
+
+def test_leitura_respeita_orcamento_total_e_preserva_linhas_completas(tmp_path, monkeypatch):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    header = ";".join(report.HEADER) + "\n"
+    valid = "2026-12-08 10:00:00;RIP;antes.png;antes.PRT;30,00;20,00;3,00;ok\n"
+    later = "2026-12-08 10:01:00;RIP;depois.png;depois.PRT;30,00;20,00;3,00;ok\n"
+    budget = len((header + valid).encode("utf-8"))
+    path.write_text(header + valid + later, encoding="utf-8")
+    monkeypatch.setattr(report, "CSV_MAX_READ_BYTES", budget)
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert result[1:] == [["2026-12-08 10:00:00", "RIP", "antes.png", "antes.PRT", "30,00", "20,00", "3,00", "ok"]]
+
+
+def test_limite_total_que_corta_utf8_nao_perde_registro_previo(tmp_path, monkeypatch):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    header = ";".join(report.HEADER) + "\n"
+    valid = "2026-12-08 10:00:00;RIP;antes.png;antes.PRT;30,00;20,00;3,00;ok\n"
+    later = "2026-12-08 10:01:00;RIP;arte-ç.png;depois.PRT;30,00;20,00;3,00;ok\n"
+    budget = len((header + valid).encode("utf-8")) + 1
+    path.write_text(header + valid + later, encoding="utf-8")
+    monkeypatch.setattr(report, "CSV_MAX_READ_BYTES", budget)
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert len(result) == 2
+    assert result[1][2] == "antes.png"
+
+
 def test_producao_gera_linhas(app, sample_png):
     from conftest import wait_for_job
     job = app.enqueue(sample_png, move_to_done=False)
@@ -79,10 +149,13 @@ def test_erro_inesperado_em_get_vira_500_com_log(panel, app, monkeypatch):  # no
 def test_nomes_nao_viram_formula_no_excel(tmp_path):
     report.record(str(tmp_path), "RIP", "=HYPERLINK(\"http://x\")", "+cmd.PRT", now=0)
     report.record(str(tmp_path), "RIP", "@soma\nlinha", "-1.PRT", now=0)
+    report.record(str(tmp_path), "RIP", "  =1+1", "\n@SUM(1)", now=0, note=" \t+cmd")
+    report.record(str(tmp_path), "RIP", "\ttexto", now=0)
     day = time.strftime("%Y-%m-%d", time.localtime(0))
     table = rows(report.day_csv(str(tmp_path), day))[1:]
-    assert [row[2] for row in table] == ["'=HYPERLINK(\"http://x\")", "'@soma linha"]
-    assert [row[3] for row in table] == ["'+cmd.PRT", "'-1.PRT"]
+    assert [row[2] for row in table] == ["'=HYPERLINK(\"http://x\")", "'@soma linha", "'  =1+1", "'\ttexto"]
+    assert [row[3] for row in table] == ["'+cmd.PRT", "'-1.PRT", "' @SUM(1)", ""]
+    assert table[2][7] == "' \t+cmd"
 
 
 def test_impressos_movidos_pelo_agente_entram_no_relatorio(idle_app, sample_png):  # noqa: F811

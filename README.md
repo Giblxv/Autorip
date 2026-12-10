@@ -54,6 +54,8 @@ O painel atende em `127.0.0.1` por padrão; **Conectar celular** permite ativar 
 
 O comando posicional também mantém um journal por entrada em `.autorip_manual` dentro da pasta de saída: uma repetição idêntica é ignorada se já houver sucesso, e um PRT publicado antes de um crash é recuperado por hash sem duplicação. Use `--force` somente quando quiser deliberadamente gerar outra saída; colisões recebem sufixos e não sobrescrevem PRTs existentes. Se o destino estiver indisponível, o programa tenta uma pasta de recuperação e repete a operação de arquivamento com backoff. Ao mudar a hot-folder, trabalhos interrompidos nas pastas anteriores são preservados e recuperados após reinício. Movimentos entre volumes usam cópia temporária e publicação final sem sobrescrita.
 
+O diagnóstico autenticado baixado pela área de suporte inclui contadores locais do servidor — requisições iniciadas/concluídas, respostas por status, falhas internas, desconexões do cliente, timeouts de cabeçalho, corpos encerrados antes do `Content-Length` e requisições em andamento — e do Trello — payloads inválidos, falhas HTTP da API e falhas de download de anexos — sem registrar payloads, caminhos ou credenciais. Isso ajuda a distinguir um navegador que cancelou uma operação de uma falha real do AutoRIP.
+
 O PRT em produção é gravado como arquivo temporário oculto (`.part`) na pasta de saída. Em **Configurações → Pasta temporária do RIP** (ou na instalação) você pode escolher outra pasta, por exemplo um SSD rápido: no fim, o AutoRIP copia o PRT pronto para a saída como temporário oculto, sincroniza com o disco e publica com rename atômico sem sobrescrita, de modo que o PrintExp nunca vê um PRT parcial. O espaço livre é conferido nas duas pastas. A pasta temporária não pode ficar dentro das pastas de entrada, impressos, concluídos ou erros.
 
 Configure `hot_folder`, `output_folder`, `printed_folder`, `done_folder` e `error_folder` em caminhos distintos e não sobrepostos; aliases por symlink também são rejeitados para evitar ciclos de reprocessamento. Arquivos com o mesmo nome recebem sufixos. O motor e o painel nunca substituem arquivos concorrentes ao publicar `.PRT`. O painel mantém locks de instância, hot-folder e saída; `--watch` usa locks de hot-folder e saída; o CLI posicional mantém lock de saída. Ao alterar a pasta de saída no painel, o lock antigo continua retido enquanto um job ativo a utiliza e é liberado quando ele termina. O painel e os modos CLI gravam sidecar `.meta.json` com dimensões da fila; ele não é lido pelo PrintExp.
@@ -70,6 +72,11 @@ A configuração da conta e as credenciais das integrações ficam no diretório
 
 - O modo offline vem **ligado por padrão**. O RIP local, a geração de `.PRT` e a fila de impressão funcionam sem rede.
 - O servidor local aplica senha de 8 a 128 caracteres, limite de tentativas, token de sessão em memória, validação de origem/CSRF e limites de upload/fila.
+- Corpos JSON de comandos do painel aceitam no máximo 64 níveis de objetos/listas aninhados; estruturas mais profundas são rejeitadas antes da decodificação.
+- Cabeçalhos HTTP `Content-Length` são aceitos somente como decimais ASCII; numerais Unicode são rejeitados antes da leitura de corpos JSON ou uploads.
+- O bloco de cabeçalhos HTTP tem orçamento agregado de 64 KiB e 64 campos; excedê-lo recebe `431 Request Header Fields Too Large` e fecha a conexão antes da rota.
+- A leitura dos cabeçalhos HTTP tem prazo total de 15 s, que não é renovado por clientes que enviam bytes lentamente; o prazo de 180 s do socket continua disponível para o corpo.
+- POSTs com `Content-Length` duplicado ou `Transfer-Encoding` são rejeitados antes da leitura do corpo e fecham a conexão, evitando framing HTTP ambíguo.
 - Artes para RIP, enviadas pelo painel ou pela hot folder, aceitam PNG, TIFF, JPEG e WebP (inclusive cinza de 16 bits) sem teto artificial de pixels ou de bytes no upload. O processamento depende da RAM e do disco disponíveis; continuam a validação do formato, a reserva de 128 MiB de disco e os limites representáveis do PRT.
 - Integrações externas só funcionam se configuradas e com o modo offline desligado. Tokens não são incluídos em URLs Trello; redirects de APIs com credenciais são bloqueados. Downloads Trello são limitados, validados como imagem e restritos a hosts permitidos.
 - Notificações são enfileiradas localmente antes do envio e retentadas por serviço. O AutoRIP conserva avisos pendentes caso um canal falhe ou seja desativado.
@@ -83,7 +90,7 @@ Trello pode buscar anexos de imagem de uma lista de entrada e criar cartão de c
 
 ### Hot folder no Google Drive
 
-Com o app oficial **Google Drive para computador** instalado e conectado, o Drive aparece como uma pasta do Windows (normalmente `G:\Meu Drive`). Em **Configurações → Pastas e perfil**, o botão **☁ Usar Google Drive** preenche a hot folder com `Meu Drive\AutoRIP\Entrada`. O instalador oferece o mesmo botão quando detecta o Drive. A pasta é criada ao salvar. Tudo que for enviado a essa pasta (pelo celular, por outro PC ou pelo navegador) entra no RIP assim que termina de sincronizar. Nessa pasta, o AutoRIP espera 2 s de arquivo estável antes de pegá-lo. O AutoRIP não guarda senha nem token do Google. Mantenha a pasta de saída (`.PRT`) num disco local, porque os PRTs são grandes.
+Com o app oficial **Google Drive para computador** instalado e conectado, o Drive aparece como uma pasta do Windows (normalmente `G:\Meu Drive`). Em **Configurações → Pastas e perfil**, o botão **☁ Usar Google Drive** preenche a hot folder com `Meu Drive\AutoRIP\Entrada`. O instalador oferece o mesmo botão quando detecta o Drive. A pasta é criada ao salvar. Tudo que for enviado a essa pasta (pelo celular, por outro PC ou pelo navegador) entra no RIP assim que termina de sincronizar. Nessa pasta, o AutoRIP espera 2 s de arquivo estável antes de pegá-lo. Se o observador por eventos parar ou perder eventos por overflow do buffer do sistema, o polling faz uma varredura completa e o observador é tentado novamente no próximo ciclo. O AutoRIP não guarda senha nem token do Google. Mantenha a pasta de saída (`.PRT`) num disco local, porque os PRTs são grandes.
 
 ## Testes
 
@@ -93,6 +100,8 @@ python -m pytest -q
 ```
 
 Os testes usam imagens sintéticas e servidores HTTP locais simulados; não exigem Drive, credenciais, perfil ICC externo nem impressora. Para o perfil e equipamento reais, faça também a validação física descrita no início deste README.
+
+Na leitura do relatório diário, cada campo CSV tem limite de 64 KiB e cada exportação lê no máximo 64 MiB do arquivo mensal. Um registro acima do limite de campo é ignorado junto com o restante do arquivo, sem descartar linhas completas já lidas; o limite global do leitor CSV é restaurado ao final. Se o orçamento total terminar no meio de um registro, somente os registros completos anteriores são exportados.
 
 O workflow do GitHub Actions executa a mesma suíte em pushes e pull requests para `main`.
 
@@ -126,6 +135,8 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
+- **Ciclo 41:** a importação do Trello valida a estrutura dos cartões e anexos, ignora itens remotos malformados sem interromper os válidos e reconhece JSON com whitespace inicial. [Detalhes](docs/refinements/CYCLE-41-TRELLO-PAYLOAD.md).
+- **0.8.101:** A leitura de linhas PRT rejeita níveis não-zero nos pontos de padding após `n_dots`, incluindo o byte final parcial e os bytes restantes da linha. [Notas](docs/releases/v0.8.101.md).
 - **0.8.100:** **Observação por trabalho** (cliente, pedido): escrita no envio ou no cartão, vai para o relatório CSV e as integrações. **Sair do painel** neste aparelho ou em todos (celular perdido), com a contagem de aparelhos conectados. Motor RIP inalterado. [Notas](docs/releases/v0.8.100.md).
 - **0.8.99:** **Refazer em outro tamanho**: em *Concluídos*, ↻ RIP de novo copia a arte já processada para a fila com outra largura (o original fica arquivado). A pasta de erros também lista as artes salvas na pasta de recuperação e devolve o arquivo certo quando o nome tem caracteres trocados no rótulo. Motor RIP inalterado. [Notas](docs/releases/v0.8.99.md).
 - **0.8.98:** **Pasta de erros no painel**: lista as artes da pasta de erros com ↻ Voltar para a fila (funciona mesmo depois de reiniciar), atalhos de teclado (? ajuda, U enviar, / buscar no histórico) e o agente PrintExp leva o `.meta.json` junto com o PRT impresso. Corrige o ↻ Tentar de novo quando o arquivamento foi adiado ou caiu na pasta de recuperação e a miniatura de cinza de 16 bits. Motor RIP inalterado. [Notas](docs/releases/v0.8.98.md).

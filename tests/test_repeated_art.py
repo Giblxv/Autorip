@@ -102,7 +102,8 @@ def test_arquivo_de_historico_estranho_e_ignorado(tmp_path):
         path.write_text(content)
         assert server._load_recent_art(str(path), now) == {}
     import json
-    path.write_text(json.dumps({"version": 1, "items": [good, ["b" * 64, 20.0, "velho", now - 90_000, None],
+    path.write_text(json.dumps({"version": 1, "items": [good, ["g" * 64, 20.0, "invalido.png", now - 30, None],
+                                                         ["b" * 64, 20.0, "velho", now - 90_000, None],
                                                          ["curto", 1, "x", now, None], [1, 2, 3]]}))
     assert server._load_recent_art(str(path), now) == {("a" * 64, 20.0): ("a.png", now - 60, "k")}
 

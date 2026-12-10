@@ -87,6 +87,18 @@ def unpack2(b: np.ndarray, n_dots: int) -> np.ndarray:
     return d.reshape(b.shape[0], -1)[:, :n_dots]
 
 
+def _validate_plane_padding(block: np.ndarray, n_dots: int) -> None:
+    """Rejeita níveis não-zero fora dos pontos declarados no bloco lido."""
+    used_bytes, remainder = divmod(n_dots, 4)
+    if remainder:
+        unused_mask = (1 << (2 * (4 - remainder))) - 1
+        if np.any(block[..., used_bytes] & unused_mask):
+            raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
+        used_bytes += 1
+    if used_bytes < block.shape[-1] and np.any(block[..., used_bytes:]):
+        raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
+
+
 def make_header(dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels=12, bits=2):
     values = (dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels, bits)
     if any(type(value) is not int or value <= 0 or value >= 2**32 for value in values):
@@ -97,10 +109,10 @@ def make_header(dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels=12, bits=2
                        n_channels, bits, 0, 1, 0)
 
 
-def read_header(path):
-    with open(path, "rb") as f:
-        raw = f.read(HEADER_SIZE)
-        file_size = os.fstat(f.fileno()).st_size
+def _read_header_file(f):
+    f.seek(0)
+    raw = f.read(HEADER_SIZE)
+    file_size = os.fstat(f.fileno()).st_size
     if len(raw) != HEADER_SIZE:
         raise ValueError("cabecalho PRT truncado.")
     h = struct.unpack("<12I", raw)
@@ -108,16 +120,25 @@ def read_header(path):
                   n_dots=h[5], n_channels=h[7], bits=h[8])
     if result["magic"] != MAGIC:
         raise ValueError("assinatura PRT invalida.")
+    if (h[6], h[9], h[10], h[11]) != (0, 0, 1, 0):
+        raise ValueError("campos de controle do cabecalho PRT invalidos.")
     if any(result[k] <= 0 for k in ("dpi_x", "dpi_y", "plane_bytes", "n_rows", "n_dots", "n_channels")):
         raise ValueError("dimensoes PRT precisam ser positivas.")
     if result["n_channels"] > MAX_CHANNELS or result["bits"] != 2:
         raise ValueError("quantidade de canais ou profundidade PRT nao suportada.")
     if result["n_dots"] > result["plane_bytes"] * 4:
         raise ValueError("plane_bytes nao comporta n_dots no cabecalho PRT.")
-    minimum_size = HEADER_SIZE + result["n_rows"] * result["n_channels"] * result["plane_bytes"]
-    if file_size < minimum_size:
+    expected_size = HEADER_SIZE + result["n_rows"] * result["n_channels"] * result["plane_bytes"]
+    if file_size < expected_size:
         raise ValueError("corpo PRT truncado.")
+    if file_size > expected_size:
+        raise ValueError("corpo PRT contem bytes excedentes.")
     return result
+
+
+def read_header(path):
+    with open(path, "rb") as f:
+        return _read_header_file(f)
 
 
 class PrtWriter:
@@ -141,12 +162,22 @@ class PrtWriter:
         self.output_sha256 = None
         self.f = open(path, "wb")
         try:
-            self.f.write(header)
+            self._write_all(header)
             if self._digest is not None:
                 self._digest.update(header)
         except BaseException:
             self.f.close()
             raise
+
+    def _write_all(self, data):
+        """Escreve o buffer completo, mesmo que o stream aceite só uma parte."""
+        view = memoryview(data).cast("B")
+        offset = 0
+        while offset < len(view):
+            written = self.f.write(view[offset:])
+            if written is None or written <= 0 or written > len(view) - offset:
+                raise OSError("gravacao PRT interrompida antes do fim do buffer.")
+            offset += written
 
     def write_block(self, planes):
         if self.f.closed:
@@ -173,7 +204,7 @@ class PrtWriter:
                 out[:, index, :] = out[:, previous, :]
         # BufferedWriter aceita o buffer contíguo diretamente; não duplique o bloco.
         buffer = memoryview(out)
-        self.f.write(buffer)
+        self._write_all(buffer)
         if self._digest is not None:
             self._digest.update(buffer)
         self.written += rows
@@ -235,13 +266,26 @@ class PrtWriter:
 
 
 def read_rows(path, y0, y1):
-    h = read_header(path)
-    if type(y0) is not int or type(y1) is not int or y0 < 0 or y1 < y0 or y1 > h["n_rows"]:
-        raise ValueError("intervalo de linhas fora dos limites do PRT.")
-    if y0 == y1:
-        return [np.empty((0, h["n_dots"]), dtype=np.uint8) for _ in range(h["n_channels"])]
-    mapped = np.memmap(path, dtype=np.uint8, mode="r", offset=HEADER_SIZE,
-                       shape=(h["n_rows"], h["n_channels"], h["plane_bytes"]))
-    block = np.array(mapped[y0:y1])
-    del mapped
+    with open(path, "rb") as f:
+        h = _read_header_file(f)
+        if type(y0) is not int or type(y1) is not int or y0 < 0 or y1 < y0 or y1 > h["n_rows"]:
+            raise ValueError("intervalo de linhas fora dos limites do PRT.")
+        if y0 == y1:
+            return [np.empty((0, h["n_dots"]), dtype=np.uint8) for _ in range(h["n_channels"])]
+        # Map only requested rows. Keep the validated descriptor open so a path
+        # replacement cannot make the mapped bytes come from another PRT.
+        row_bytes = h["n_channels"] * h["plane_bytes"]
+        mapped = np.memmap(f, dtype=np.uint8, mode="r",
+                           offset=HEADER_SIZE + y0 * row_bytes,
+                           shape=(y1 - y0, h["n_channels"], h["plane_bytes"]))
+        try:
+            block = np.array(mapped)
+        finally:
+            # NumPy não expõe close() em memmap. Fechar o mmap subjacente depois
+            # da cópia evita handles pendurados entre consultas, sobretudo no Windows.
+            mmap_obj = getattr(mapped, "_mmap", None)
+            if mmap_obj is not None:
+                mmap_obj.close()
+            del mapped
+    _validate_plane_padding(block, h["n_dots"])
     return [unpack2(block[:, channel, :], h["n_dots"]) for channel in range(h["n_channels"])]

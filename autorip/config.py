@@ -13,6 +13,7 @@ from dataclasses import dataclass, asdict, field
 from urllib.parse import urlsplit
 
 from . import ink_curves
+from .paths import sync_directory
 
 # Padrões antigos que mudaram, por versão. Uma configuração gravada antes da
 # mudança e ainda no padrão antigo passa ao novo; valor escolhido pelo usuário
@@ -357,6 +358,7 @@ class Settings:
                 target.flush()
                 os.fsync(target.fileno())
             os.replace(temporary, path)
+            sync_directory(directory)
         except BaseException:
             try:
                 os.close(fd)

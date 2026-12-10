@@ -15,6 +15,10 @@ import time
 
 FIELDS = ("data_hora", "evento", "arquivo", "prt", "largura_cm", "altura_cm", "duracao_s")
 HEADER = ("Data e hora", "Evento", "Arquivo", "PRT", "Largura (cm)", "Altura (cm)", "Duração (s)", "Observação")
+# csv.field_size_limit is process-wide; cap report fields while reading, then restore it.
+CSV_MAX_FIELD_SIZE = 64 * 1024
+# A monthly file can grow indefinitely; bound each daily export's disk and memory work.
+CSV_MAX_READ_BYTES = 64 * 1024 * 1024
 _lock = threading.Lock()
 
 
@@ -29,9 +33,10 @@ def _number(value):
 
 
 def _text(value):
-    """Nome de arquivo como texto puro: o Excel executaria ``=``, ``+``, ``-``, ``@`` como fórmula."""
+    """Texto seguro para planilhas, inclusive quando há espaços antes da fórmula."""
     value = str(value).replace("\r", " ").replace("\n", " ")
-    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t") else value
+    dangerous = value[:1] == "\t" or value.lstrip()[:1] in ("=", "+", "-", "@")
+    return "'" + value if dangerous else value
 
 
 def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=None, now=None, note=""):
@@ -59,12 +64,33 @@ def day_csv(home, day):
     writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
     writer.writerow(HEADER)
     try:
-        with _lock, open(path, encoding="utf-8-sig", newline="") as source:
-            reader = csv.reader(source, delimiter=";")
-            next(reader, None)
-            for row in reader:
-                if row and row[0].startswith(day):
-                    writer.writerow(row)
+        with _lock, open(path, "rb") as source:
+            # Read one bounded prefix. If decoding fails, keep the valid prefix so
+            # complete earlier records remain available to the daily export.
+            raw = source.read(CSV_MAX_READ_BYTES)
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                text = raw[:exc.start].decode("utf-8-sig")
+            previous_limit = csv.field_size_limit(min(csv.field_size_limit(), CSV_MAX_FIELD_SIZE))
+            try:
+                reader = csv.reader(io.StringIO(text, newline=""), delimiter=";", strict=True)
+                next(reader, None)
+                for row in reader:
+                    # Relatórios anteriores à coluna Observação têm sete campos.
+                    # Outras larguras indicam registros truncados ou inesperados.
+                    if len(row) == len(HEADER) - 1:
+                        row.append("")
+                    if len(row) != len(HEADER):
+                        continue
+                    if row[0].startswith(day) and len(row[0]) >= 19:
+                        writer.writerow(row)
+            except (csv.Error, UnicodeDecodeError):
+                # Um registro danificado não deve tornar o relatório do dia
+                # indisponível; as linhas completas anteriores continuam úteis.
+                pass
+            finally:
+                csv.field_size_limit(previous_limit)
     except FileNotFoundError:
         pass
     return "﻿" + out.getvalue()

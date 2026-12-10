@@ -1,8 +1,11 @@
 import json
+import io
 import os
+import socket
 import sys
 import time
 import threading
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from http.server import ThreadingHTTPServer
@@ -71,6 +74,77 @@ def test_main_direct_inicia_worker_nativo(monkeypatch):
     assert called == [True]
 
 
+def test_shutdown_server_acorda_monitor_antes_de_parar_servidor(monkeypatch):
+    stop_event = threading.Event()
+    calls = []
+
+    class Server:
+        def shutdown(self):
+            calls.append("shutdown")
+
+    monkeypatch.setattr(server_module, "SERVER_STOP_EVENT", stop_event)
+    monkeypatch.setattr(server_module, "HTTP_SERVER", Server())
+
+    server_module.shutdown_server()
+
+    assert stop_event.is_set()
+    assert calls == ["shutdown"]
+
+
+def test_shutdown_interrompe_polling_das_integracoes(monkeypatch):
+    worker = object.__new__(server_module.App)
+    worker._integration_stop_event = threading.Event()
+    worker._integration_state_lock = threading.Lock()
+    worker._integration_shutdown_requested_at = None
+    worker._integration_stopped_at = None
+    worker._integration_thread = None
+    worker.settings_lock = threading.RLock()
+    worker.s = SimpleNamespace(offline_mode=False, poll_seconds=60)
+    worker.home = "test-home"
+    worker.log = lambda _message: None
+    started = threading.Event()
+    calls = []
+
+    def flush(*_args, **_kwargs):
+        calls.append("flush")
+        started.set()
+        return 0
+
+    monkeypatch.setattr(server_module.integrations, "outbox_flush", flush)
+    monkeypatch.setattr(server_module.integrations, "pull_trello",
+                        lambda *_args, **_kwargs: calls.append("trello"))
+    thread = threading.Thread(target=worker._trello_loop)
+    worker._integration_thread = thread
+    thread.start()
+    assert started.wait(2)
+    worker._request_integration_shutdown()
+    thread.join(2)
+    assert not thread.is_alive()
+    assert calls == ["flush", "trello"]
+    status = worker._integration_status()
+    assert status["running"] is False
+    assert status["shutdown_requested"] is True
+    assert status["shutdown_complete"] is True
+    assert status["shutdown_latency_ms"] >= 0
+
+
+def test_loop_das_integracoes_parado_nao_faz_novo_polling(monkeypatch):
+    worker = object.__new__(server_module.App)
+    worker._integration_stop_event = threading.Event()
+    worker.settings_lock = threading.RLock()
+    worker.s = SimpleNamespace(offline_mode=False, poll_seconds=60)
+    worker.home = "test-home"
+    worker.log = lambda _message: None
+    calls = []
+    monkeypatch.setattr(server_module.integrations, "outbox_flush",
+                        lambda *_args, **_kwargs: calls.append("flush"))
+    monkeypatch.setattr(server_module.integrations, "pull_trello",
+                        lambda *_args, **_kwargs: calls.append("trello"))
+    worker._integration_stop_event.set()
+    worker._trello_loop()
+    assert calls == []
+
+
 def test_main_exe_por_padrao_abre_janela_nativa(monkeypatch):
     from autorip import native_window
     called = []
@@ -118,6 +192,316 @@ def request(base, path, method="GET", data=None, headers=None):
             return response.status, response.read(), response.headers
     except HTTPError as error:
         return error.code, error.read(), error.headers
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError, ConnectionResetError, ConnectionAbortedError])
+def test_post_desconexao_do_cliente_nao_vaza_excecao(error):
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": "0"}
+    handler.rfile = io.BytesIO()
+    handler.close_connection = False
+    handler._do_post = lambda: (_ for _ in ()).throw(error())
+    original = handler.rfile
+
+    try:
+        handler.do_POST()
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert handler.close_connection is True
+    assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["client_disconnects"] == 1
+    assert snapshot["started"] == snapshot["completed"] == 1
+
+
+@pytest.mark.parametrize("value", ["١", "２", "²", "１２３"])
+def test_content_length_rejeita_digitos_unicode(value):
+    assert not server_module._is_ascii_decimal(value)
+    assert server_module._is_ascii_decimal("123")
+
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": value}
+    handler.rfile = io.BytesIO()
+    with pytest.raises(ValueError, match="Content-Length"):
+        handler._json()
+    handler.close_connection = False
+    handler._do_post = lambda: handler.rfile.remaining
+    original = handler.rfile
+
+    try:
+        remaining = handler.do_POST()
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert remaining == 0
+    assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["started"] == snapshot["completed"] == 1
+
+
+def test_post_content_length_decimal_excessivo_nao_interrompe_handler():
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": "9" * 5000}
+    handler.rfile = io.BytesIO()
+    handler.close_connection = False
+    handler._do_post = lambda: handler.rfile.remaining
+    original = handler.rfile
+
+    try:
+        remaining = handler.do_POST()
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert remaining == server_module.MAX_DRAIN_BYTES + 1
+    assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["started"] == snapshot["completed"] == 1
+
+
+def test_corpo_http_expira_mesmo_com_bytes_lentos_e_restaura_timeout(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(server_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(server_module, "REQUEST_BODY_GRACE_SECONDS", 2.0)
+    monkeypatch.setattr(server_module, "REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND", 1_000_000)
+
+    class Connection:
+        timeout = 180.0
+        def gettimeout(self):
+            return self.timeout
+        def settimeout(self, value):
+            self.timeout = value
+
+    connection = Connection()
+
+    class TrickleReader:
+        def read(self, size):
+            raise AssertionError("o leitor precisa consumir fragmentos sem reiniciar o prazo")
+        def read1(self, size):
+            clock[0] += 0.75
+            if 0.75 > connection.gettimeout():
+                raise socket.timeout("prazo expirado")
+            return b"x"
+
+    body = server_module._RequestBody(TrickleReader(), 3, connection)
+    with pytest.raises(socket.timeout):
+        body.read(3)
+
+    assert body.remaining == 1
+    assert body.incomplete is True
+    assert body.premature_eof is False
+    assert body.timed_out is True
+    assert connection.gettimeout() == 180.0
+
+
+def test_corpo_http_nao_consume_bytes_alem_do_limite_solicitado():
+    class OverreadingReader:
+        def __init__(self):
+            self.calls = 0
+
+        def read(self, _size):
+            self.calls += 1
+            return b"abcde" if self.calls == 1 else b""
+
+    body = server_module._RequestBody(OverreadingReader(), 5)
+
+    assert body.read(3) == b"abc"
+    assert body.remaining == 2
+    assert body.read(2) == b"de"
+    assert body.remaining == 0
+    assert body.read(1) == b""
+
+
+def test_corpo_http_read_zero_nao_consume_nem_conclui_corpo():
+    class UnexpectedReader:
+        def read(self, _size):
+            raise AssertionError("read(0) não deve consultar o stream subjacente")
+
+    body = server_module._RequestBody(UnexpectedReader(), 5)
+
+    assert body.read(0) == b""
+    assert body.remaining == 5
+    assert body.incomplete is False
+    assert body.premature_eof is False
+
+
+def test_corpo_http_read_zero_preserva_bytes_pendentes():
+    class OverreadingReader:
+        def read(self, _size):
+            return b"abcdef"
+
+    body = server_module._RequestBody(OverreadingReader(), 6)
+    assert body.read(4) == b"abcd"
+    assert body.remaining == 2
+
+    assert body.read(0) == b""
+    assert body.remaining == 2
+    assert body.read() == b"ef"
+    assert body.remaining == 0
+
+
+def test_corpo_http_marca_eof_antes_do_content_length():
+    body = server_module._RequestBody(io.BytesIO(b"abc"), 5)
+
+    assert body.read() == b"abc"
+    assert body.incomplete is True
+    assert body.premature_eof is True
+    assert body.timed_out is False
+
+
+def test_post_conta_corpo_incompleto_uma_vez():
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": "5"}
+    handler.rfile = io.BytesIO(b"abc")
+    handler.close_connection = False
+    handler._do_post = lambda: handler.rfile.read()
+    original = handler.rfile
+
+    try:
+        assert handler.do_POST() == b"abc"
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["incomplete_bodies"] == 1
+    assert snapshot["premature_eof_bodies"] == 1
+    assert snapshot["body_timeouts"] == 0
+    assert snapshot["started"] == snapshot["completed"] == 1
+
+
+def test_post_classifica_timeout_de_corpo_sem_confundir_com_eof(monkeypatch):
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    monkeypatch.setattr(server_module, "REQUEST_BODY_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr(server_module, "REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND", 1)
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": "5"}
+    handler.rfile = io.BytesIO(b"")
+    handler.close_connection = False
+
+    class TimeoutReader:
+        def read(self, _size):
+            raise AssertionError("o leitor deveria usar read1")
+
+        def read1(self, _size):
+            raise socket.timeout("prazo expirado")
+
+    handler.rfile = TimeoutReader()
+    handler._do_post = lambda: handler.rfile.read()
+    original = handler.rfile
+
+    try:
+        handler.do_POST()
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert handler.close_connection is True
+    assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["incomplete_bodies"] == 1
+    assert snapshot["premature_eof_bodies"] == 0
+    assert snapshot["body_timeouts"] == 1
+    assert snapshot["started"] == snapshot["completed"] == 1
+
+
+def test_cabecalhos_http_expiram_por_prazo_total_mesmo_com_bytes_lentos(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(server_module.time, "monotonic", lambda: clock[0])
+
+    class Connection:
+        timeout = 180.0
+        def gettimeout(self):
+            return self.timeout
+        def settimeout(self, value):
+            self.timeout = value
+
+    class TrickleReader:
+        def read(self, size):
+            assert size == 1
+            clock[0] += 0.75
+            return b"x"
+
+    connection = Connection()
+    reader = server_module._DeadlineHeaderReader(
+        TrickleReader(), connection, clock[0] + 2.0)
+    with pytest.raises(socket.timeout, match="cabecalhos"):
+        reader.readline()
+    assert connection.gettimeout() == 180.0
+
+
+def test_metricas_contam_timeouts_de_cabecalho_sem_payload():
+    metrics = server_module.ServerMetrics()
+    metrics.header_timeout()
+    snapshot = metrics.snapshot()
+    assert snapshot["header_timeouts"] == 1
+    assert snapshot["incomplete_bodies"] == 0
+    assert snapshot["premature_eof_bodies"] == 0
+    assert snapshot["body_timeouts"] == 0
+    assert "paths" not in snapshot and "payloads" not in snapshot
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        b"Content-Length: 0\r\nContent-Length: 0\r\n",
+        b"Content-Length: 0\r\nTransfer-Encoding: chunked\r\n",
+    ],
+)
+def test_post_rejeita_framing_ambiguo_e_fecha_conexao(panel, headers):
+    porta = int(panel.rsplit(":", 1)[1])
+    request_bytes = b"POST /api/state HTTP/1.1\r\nHost: localhost:%d\r\n%s\r\n" % (porta, headers)
+    with socket.create_connection(("127.0.0.1", porta), timeout=5) as client:
+        client.sendall(request_bytes)
+        response = bytearray()
+        while True:
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            response.extend(chunk)
+    assert response.startswith(b"HTTP/1.0 400")
+    assert b"duplicado" in response.lower() or b"transfer-encoding" in response.lower()
+
+
+def test_limite_agregado_de_cabecalhos_rejeita_bloco_grande():
+    headers = Message()
+    for _ in range(server_module.MAX_REQUEST_HEADER_FIELDS + 1):
+        headers.add_header("X-Test", "x")
+    with pytest.raises(ValueError, match="cabecalhos"):
+        server_module._validate_request_headers(headers)
+    headers = [("X-Test", "x" * (server_module.MAX_REQUEST_HEADER_BYTES + 1))]
+    with pytest.raises(ValueError, match="cabecalhos"):
+        server_module._validate_request_headers(dict(headers))
+
+
+def test_requisicao_real_com_cabecalhos_excessivos_recebe_431_e_fecha(panel):
+    porta = int(panel.rsplit(":", 1)[1])
+    value = b"x" * (server_module.MAX_REQUEST_HEADER_BYTES // 2)
+    request_bytes = (b"GET /api/state HTTP/1.1\r\nHost: localhost:%d\r\n" % porta
+                     + b"X-One: " + value + b"\r\nX-Two: " + value + b"\r\n\r\n")
+    with socket.create_connection(("127.0.0.1", porta), timeout=5) as client:
+        client.sendall(request_bytes)
+        response = bytearray()
+        while True:
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            response.extend(chunk)
+    assert response.startswith(b"HTTP/1.0 431")
+    assert b"cabecalhos" in response.lower()
 
 
 def test_painel_rejeita_host_remoto_e_porta_incorreta(panel):
@@ -416,6 +800,64 @@ def test_endpoint_logo_nao_serve_caminho_arbitrario(panel, app, tmp_path):
     app.s.brand_logo = str(secret)
     status, body, _ = request(panel, "/api/brand-logo")
     assert status == 404 and b"conteudo local" not in body
+
+
+def test_leitura_de_asset_fecha_arquivo_mesmo_com_falha(monkeypatch, tmp_path):
+    opened = []
+
+    class TrackingFile:
+        def __init__(self, payload, fail=False):
+            self.payload = payload
+            self.fail = fail
+            self.closed = False
+
+        def __enter__(self):
+            opened.append(self)
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self.closed = True
+
+        def read(self):
+            if self.fail:
+                raise OSError("falha de leitura")
+            return self.payload
+
+    successful = TrackingFile(b"asset")
+    monkeypatch.setattr(server_module, "open", lambda *_args, **_kwargs: successful,
+                        raising=False)
+    assert server_module._read_binary_file(str(tmp_path / "asset.bin")) == b"asset"
+    assert successful.closed is True
+
+    failed = TrackingFile(b"", fail=True)
+    monkeypatch.setattr(server_module, "open", lambda *_args, **_kwargs: failed,
+                        raising=False)
+    with pytest.raises(OSError, match="falha de leitura"):
+        server_module._read_binary_file(str(tmp_path / "asset.bin"))
+    assert failed.closed is True
+
+
+def test_metricas_de_asset_distinguem_cache_falha_e_tamanho(monkeypatch, tmp_path):
+    metrics = server_module.ServerMetrics()
+    monkeypatch.setattr(server_module, "SERVER_METRICS", metrics)
+    monkeypatch.setattr(server_module, "_ui_asset_cache", {})
+    monkeypatch.setattr(server_module, "res_path", lambda *parts: str(tmp_path.joinpath(*parts)))
+    (tmp_path / "ui").mkdir()
+    (tmp_path / "ui" / "brand-mark.png").write_bytes(b"ok")
+
+    assert server_module._ui_asset("/brand-mark.png")[0] == b"ok"
+    assert server_module._ui_asset("/brand-mark.png")[0] == b"ok"
+    (tmp_path / "ui" / "mobile-android-qr.png").write_bytes(b"x" * (256 * 1024 + 1))
+    assert server_module._ui_asset("/mobile-android-qr.png") is False
+    assert server_module._ui_asset("/mobile-ios-guide-qr.png") is False
+
+    assert metrics.snapshot()["assets"] == {
+        "requests": 4,
+        "cache_hits": 1,
+        "coalesced": 0,
+        "read_failures": 1,
+        "size_rejections": 1,
+    }
 
 
 def test_endpoint_thumb_nao_serve_symlink_externo(panel, app, tmp_path):
@@ -820,6 +1262,47 @@ def test_upload_rejeita_sessao_ausente_ou_invalida(panel, app, sample_png, monke
         assert status == 401
         assert json.loads(body)["error"] == "login"
     assert called == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"new":"senha-invalida","new":"senha-valida-123"}',
+        b'{"new":"senha-valida-123","extra":{"mode":1,"mode":2}}',
+    ],
+)
+def test_json_de_comando_rejeita_chaves_duplicadas_sem_aplicar_mudancas(panel, app, body):
+    status, response, _ = request(
+        panel,
+        "/api/setpass",
+        "POST",
+        body,
+        {"Origin": panel, "Sec-Fetch-Site": "same-origin"},
+    )
+
+    assert status == 400
+    assert "duplicada" in json.loads(response)["error"].lower()
+    assert not app.has_pass()
+
+
+@pytest.mark.parametrize(("array_depth", "expected_status"), [(63, 200), (64, 400)])
+def test_json_de_comando_limita_aninhamento_antes_de_processar(panel, app, array_depth, expected_status):
+    nested = b"[" * array_depth + b"0" + b"]" * array_depth
+    body = b'{"new":"senha-segura-123","extra":' + nested + b',"text":"[[{}]]"}'
+    status, response, _ = request(
+        panel,
+        "/api/setpass",
+        "POST",
+        body,
+        {"Origin": panel, "Sec-Fetch-Site": "same-origin"},
+    )
+
+    assert status == expected_status
+    if expected_status == 400:
+        assert "profundidade maxima" in json.loads(response)["error"]
+        assert not app.has_pass()
+    else:
+        assert app.has_pass()
 
 
 def test_primeiro_acesso_exige_senha_forte_e_upload_validado(panel, app, sample_png, monkeypatch):

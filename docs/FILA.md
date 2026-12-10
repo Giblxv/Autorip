@@ -56,6 +56,8 @@ outro arquivo (se o nome já existe, ganha um sufixo).
 reimpressão e envio ao PrintExp do dia, com medidas e duração. O AutoRIP
 guarda um arquivo por mês na pasta `relatorios` dos dados do programa; ele
 abre direto no Excel em português.
+Campos de texto que começam com um marcador de fórmula, mesmo após espaços,
+são exportados como texto para que a planilha não os execute.
 
 Quando o **agente PrintExp** move um PRT impresso sozinho, o AutoRIP percebe o
 arquivo novo na pasta de impressos (confere a cada 30 s, com o painel aberto)

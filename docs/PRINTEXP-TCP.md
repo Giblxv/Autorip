@@ -98,8 +98,12 @@ O que o envio faz (`autorip/printexp_tcp.py`):
 
 1. conecta em até 5 s;
 2. manda o arquivo `.PRT` inteiro, em blocos de 1 MiB, sem cabeçalho;
-3. fecha o lado de escrita e espera até 3 s por uma resposta (até 4096 bytes);
+3. fecha o lado de escrita e espera até 3 s no total por uma resposta (até 4096 bytes), mesmo se o receptor continuar enviando dados;
 4. registra no log os bytes enviados, o tempo e a resposta (texto e hex).
+
+Antes de transmitir, o AutoRIP compara a identidade e os metadados do arquivo
+com a captura feita antes da conexão. Se o caminho for substituído, mesmo por
+outro PRT do mesmo tamanho, o envio é recusado.
 
 Ele nunca reenvia sozinho: um envio interrompido pode já ter criado um trabalho
 no PrintExp, então o botão pede confirmação antes de mandar de novo. Só um envio

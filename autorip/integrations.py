@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from .imaging import Image
-from .paths import publish_unique_file, safe_filename
+from .paths import publish_unique_file, safe_filename, sync_directory
 
 IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 MAX_API_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -20,6 +20,37 @@ _OUTBOX_LOCK = threading.RLock()
 _OUTBOX_FLUSH_LOCK = threading.Lock()
 _TRELLO_SEEN_LIMIT = 10000  # evita crescimento infinito do registro de anexos
 OUTBOX_COUNT_CACHE_SECONDS = 5.0
+
+
+class TrelloMetrics:
+    """Contadores locais do importador Trello, sem payload ou cardinalidade alta."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._invalid_payloads = 0
+        self._api_failures = 0
+        self._attachment_download_failures = 0
+
+    def invalid_payload(self):
+        with self._lock:
+            self._invalid_payloads += 1
+
+    def api_failure(self):
+        with self._lock:
+            self._api_failures += 1
+
+    def attachment_download_failure(self):
+        with self._lock:
+            self._attachment_download_failures += 1
+
+    def snapshot(self):
+        with self._lock:
+            return {"invalid_payloads": self._invalid_payloads,
+                    "api_failures": self._api_failures,
+                    "attachment_download_failures": self._attachment_download_failures}
+
+
+TRELLO_METRICS = TrelloMetrics()
 
 
 def _trello_seen_path(home):
@@ -64,7 +95,8 @@ def _req(url, data=None, headers=None, method=None, timeout=20):
         raw = response.read(MAX_API_RESPONSE_BYTES + 1)
     if len(raw) > MAX_API_RESPONSE_BYTES:
         raise ValueError("Resposta da integracao excede o limite de 16 MiB.")
-    return json.loads(raw) if raw[:1] in (b"{", b"[") else raw
+    normalized = raw.lstrip()
+    return json.loads(raw) if normalized[:1] in (b"{", b"[") else raw
 
 
 def _trello(s, path, **query):
@@ -231,6 +263,43 @@ def _download_attachment(url, path, headers, timeout=120, allow_loopback=False):
     return total
 
 
+def _trello_attachments(cards, log, metric=None):
+    """Filtra o payload remoto sem deixar um item inválido parar o worker."""
+    invalid = False
+
+    def mark_invalid(message):
+        nonlocal invalid
+        if not invalid and metric is not None:
+            metric.invalid_payload()
+            invalid = True
+        log(message)
+
+    if not isinstance(cards, list):
+        mark_invalid("Trello: resposta de cartões ignorada (formato invalido).")
+        return
+    for card in cards:
+        if not isinstance(card, dict):
+            mark_invalid("Trello: cartão ignorado (formato invalido).")
+            continue
+        attachments = card.get("attachments", [])
+        if not isinstance(attachments, list):
+            mark_invalid("Trello: anexos do cartão ignorados (formato invalido).")
+            continue
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                mark_invalid("Trello: anexo ignorado (formato invalido).")
+                continue
+            identifier = attachment.get("id")
+            name = attachment.get("name")
+            url = attachment.get("url")
+            if (type(identifier) is not str or not 1 <= len(identifier) <= 128
+                    or type(name) is not str or not name
+                    or type(url) is not str or not url):
+                mark_invalid("Trello: anexo ignorado (campos invalidos).")
+                continue
+            yield card, attachment
+
+
 def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
     """Baixa anexos permitidos e, opcionalmente, persiste recibos entre reinicios.
 
@@ -248,58 +317,61 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
     os.makedirs(s.hot_folder, exist_ok=True)
     if _is_offline(s, offline_check):
         return 0
-    cards = _req(_trello(s, f"/lists/{s.trello_in_list}/cards", attachments="true",
-                         attachment_fields="name,url,id"), headers=_trello_headers(s))
+    try:
+        cards = _req(_trello(s, f"/lists/{s.trello_in_list}/cards", attachments="true",
+                             attachment_fields="name,url,id"), headers=_trello_headers(s))
+    except (urllib.error.HTTPError, urllib.error.URLError):
+        TRELLO_METRICS.api_failure()
+        raise
     trello_base = urllib.parse.urlsplit(s.trello_base)
     allow_loopback = trello_base.scheme == "http" and _loopback_host(trello_base.hostname or "")
     count = 0
-    for card in cards:
-        for attachment in card.get("attachments", []):
-            if _is_offline(s, offline_check):
-                return count
-            name = safe_filename(attachment.get("name", ""))
-            identifier = attachment.get("id")
-            url = attachment.get("url", "")
-            if (type(identifier) is not str or not 1 <= len(identifier) <= 128
-                    or identifier in seen or not name.lower().endswith(IMG) or not url):
-                continue
-            if not _allowed_attachment_url(url, allow_loopback=allow_loopback):
-                log("Trello: anexo ignorado (URL nao permitida)")
-                continue
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-            headers = {}
-            if host == "trello.com" or host.endswith(".trello.com"):
-                headers = _trello_headers(s)
-            fd, temporary = tempfile.mkstemp(prefix=".trello.", suffix=".part", dir=s.hot_folder)
-            os.close(fd)
+    for card, attachment in _trello_attachments(cards, log, TRELLO_METRICS):
+        if _is_offline(s, offline_check):
+            return count
+        name = safe_filename(attachment["name"])
+        identifier = attachment["id"]
+        url = attachment["url"]
+        if identifier in seen or not name.lower().endswith(IMG):
+            continue
+        if not _allowed_attachment_url(url, allow_loopback=allow_loopback):
+            log("Trello: anexo ignorado (URL nao permitida)")
+            continue
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+        headers = {}
+        if host == "trello.com" or host.endswith(".trello.com"):
+            headers = _trello_headers(s)
+        fd, temporary = tempfile.mkstemp(prefix=".trello.", suffix=".part", dir=s.hot_folder)
+        os.close(fd)
+        try:
             try:
-                try:
-                    _download_attachment(url, temporary, headers, allow_loopback=allow_loopback)
-                except Exception as exc:
-                    # Um anexo invalido nao bloqueia os proximos; falhas no disco
-                    # ao publicar/registrar recibos permanecem fatais.
-                    log(f"Trello: anexo ignorado por falha no download ({type(exc).__name__}).")
-                    continue
-                if _is_offline(s, offline_check):
-                    continue
-                destination = publish_unique_file(temporary, os.path.join(s.hot_folder, name))
-                if seen_home is not None:
-                    # Somente marcamos como visto apos um recibo duravel; se
-                    # a escrita falhar, alertamos e permitimos reconciliacao.
-                    next_receipts = [existing for existing in receipts if existing != identifier]
-                    next_receipts.append(identifier)
-                    next_receipts = next_receipts[-_TRELLO_SEEN_LIMIT:]
-                    _atomic_json(_trello_seen_path(seen_home), next_receipts)
-                    receipts = next_receipts
-                    seen.clear()
-                    seen.update(receipts)
-                else:
-                    seen.add(identifier)
-                count += 1
-                log(f"Trello: baixado {os.path.basename(destination)} (cartao {safe_filename(card.get('name', ''))})")
-            finally:
-                try: os.remove(temporary)
-                except OSError: pass
+                _download_attachment(url, temporary, headers, allow_loopback=allow_loopback)
+            except Exception as exc:
+                TRELLO_METRICS.attachment_download_failure()
+                # Um anexo invalido nao bloqueia os proximos; falhas no disco
+                # ao publicar/registrar recibos permanecem fatais.
+                log(f"Trello: anexo ignorado por falha no download ({type(exc).__name__}).")
+                continue
+            if _is_offline(s, offline_check):
+                continue
+            destination = publish_unique_file(temporary, os.path.join(s.hot_folder, name))
+            if seen_home is not None:
+                # Somente marcamos como visto apos um recibo duravel; se
+                # a escrita falhar, alertamos e permitimos reconciliacao.
+                next_receipts = [existing for existing in receipts if existing != identifier]
+                next_receipts.append(identifier)
+                next_receipts = next_receipts[-_TRELLO_SEEN_LIMIT:]
+                _atomic_json(_trello_seen_path(seen_home), next_receipts)
+                receipts = next_receipts
+                seen.clear()
+                seen.update(receipts)
+            else:
+                seen.add(identifier)
+            count += 1
+            log(f"Trello: baixado {os.path.basename(destination)} (cartao {safe_filename(card.get('name', ''))})")
+        finally:
+            try: os.remove(temporary)
+            except OSError: pass
     return count
 
 
@@ -320,6 +392,7 @@ def _atomic_json(path, value):
             target.flush()
             os.fsync(target.fileno())
         os.replace(temporary, path)
+        sync_directory(directory)
     except BaseException:
         try: os.close(fd)
         except OSError: pass

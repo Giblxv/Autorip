@@ -18,6 +18,33 @@ def _canonical_folder(folder):
     return os.path.realpath(folder or os.curdir)
 
 
+def sync_directory(directory):
+    """Persiste alterações de nomes no diretório quando o sistema oferece suporte."""
+    if os.name != "posix" or not hasattr(os, "O_DIRECTORY"):
+        return False
+    unsupported = {errno.EBADF, errno.EINVAL}
+    for name in ("ENOTSUP", "EOPNOTSUPP"):
+        value = getattr(errno, name, None)
+        if value is not None:
+            unsupported.add(value)
+    try:
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        if exc.errno in unsupported:
+            return False
+        raise
+    try:
+        try:
+            os.fsync(descriptor)
+        except OSError as exc:
+            if exc.errno in unsupported:
+                return False
+            raise
+    finally:
+        os.close(descriptor)
+    return True
+
+
 def safe_filename(value, default="arte"):
     raw = str(value or "").replace("\\", "/")
     name = raw.rsplit("/", 1)[-1]
@@ -113,13 +140,7 @@ def write_json_atomic(path, value, prefix=".autorip."):
             target.flush()
             os.fsync(target.fileno())
         os.replace(temporary, path)
-        if hasattr(os, "O_DIRECTORY"):
-            try:
-                directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-                try: os.fsync(directory_fd)
-                finally: os.close(directory_fd)
-            except OSError:
-                pass
+        sync_directory(directory)
     except BaseException:
         try: os.close(fd)
         except OSError: pass

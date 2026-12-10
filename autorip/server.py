@@ -1,5 +1,6 @@
 """Painel local do AutoRIP: servidor HTTP (127.0.0.1) + fila de jobs + modo automatico + senha."""
 import ipaddress
+import socket
 import platform
 from collections import deque
 import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
@@ -16,7 +17,7 @@ from .engine import Rip, _HIGH_BIT_GRAY, _high_bit_gray_to_8bit
 from .prt import read_header
 from .prints import PrintCatalog
 from . import cloud_drive
-from .watcher import EXTS, FolderWake, _signature, _stable_files
+from .watcher import EXTS, FolderWake, HOT_FOLDER_METRICS, _signature, _stable_files
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
@@ -33,6 +34,7 @@ MAX_MANUAL_PENDING_BYTES = None
 MIN_FREE_DISK_BYTES = 128 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_JSON_BYTES = 2 * 1024 * 1024
+MAX_JSON_DEPTH = 64
 MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
 DUPLICATE_WINDOW_SECONDS = 24 * 3600
@@ -60,6 +62,86 @@ MAX_SESSIONS = 256
 SESSION_IDLE_SECONDS = 30 * 24 * 3600
 MAX_LOGIN_TRACKED_IPS = 1024
 MAX_NOTE_LENGTH = 120
+# O parser da biblioteca limita cada linha, mas não o bloco inteiro. Um teto
+# agregado evita que muitas linhas válidas consumam memória antes da rota.
+MAX_REQUEST_HEADER_FIELDS = 64
+MAX_REQUEST_HEADER_BYTES = 64 * 1024
+# Timeout por inatividade não basta: bytes espaçados podem manter uma conexão
+# e o lock global de upload ocupados sem limite. O prazo total escala com o corpo.
+REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND = 64 * 1024
+REQUEST_BODY_GRACE_SECONDS = 60.0
+# Um cliente lento não deve conseguir manter o worker ocupado durante os 180 s
+# do timeout do socket apenas enviando um byte de cabeçalho por vez.
+REQUEST_HEADER_TIMEOUT_SECONDS = 15.0
+
+
+def _is_ascii_decimal(value):
+    """Content-Length aceita somente dígitos ASCII segundo a sintaxe HTTP."""
+    return isinstance(value, str) and bool(value) and value.isascii() and value.isdigit()
+
+
+def _validate_request_framing(headers):
+    """Rejeita framing ambíguo antes de ler um corpo de POST."""
+    get_all = getattr(headers, "get_all", None)
+    content_lengths = list(get_all("Content-Length") or []) if get_all else []
+    if not content_lengths:
+        value = headers.get("Content-Length")
+        if value is not None:
+            content_lengths = [value]
+    if len(content_lengths) > 1:
+        raise ValueError("Content-Length duplicado nao e aceito.")
+    transfer_encodings = list(get_all("Transfer-Encoding") or []) if get_all else []
+    if not transfer_encodings and headers.get("Transfer-Encoding") is not None:
+        transfer_encodings = [headers.get("Transfer-Encoding")]
+    if transfer_encodings:
+        raise ValueError("Transfer-Encoding nao e suportado em requisicoes.")
+
+
+def _validate_request_headers(headers):
+    """Impõe orçamento explícito ao bloco de campos já parseado pelo stdlib."""
+    items = list(headers.raw_items()) if hasattr(headers, "raw_items") else list(headers.items())
+    if len(items) > MAX_REQUEST_HEADER_FIELDS:
+        raise ValueError(f"A requisicao tem mais de {MAX_REQUEST_HEADER_FIELDS} cabecalhos.")
+    total = 0
+    for name, value in items:
+        # O parser já validou a sintaxe de linha; contar UTF-8 aproxima o
+        # tamanho recebido e impede que valores Unicode escapem do orçamento.
+        total += len(name.encode("utf-8")) + 2 + len(value.encode("utf-8")) + 2
+        if total > MAX_REQUEST_HEADER_BYTES:
+            raise ValueError(f"Os cabecalhos excedem {MAX_REQUEST_HEADER_BYTES} bytes.")
+
+
+def _json_object_without_duplicate_keys(pairs):
+    """Constrói objetos JSON sem aceitar chaves repetidas ou semântica last-wins."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Chave JSON duplicada: {key[:80]}")
+        result[key] = value
+    return result
+
+
+def _validate_json_depth(data):
+    """Rejeita JSON HTTP excessivamente aninhado antes da recursão do decoder."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for byte in data:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:  # barra invertida
+                escaped = True
+            elif byte == 0x22:  # aspas
+                in_string = False
+        elif byte == 0x22:
+            in_string = True
+        elif byte in (0x7B, 0x5B):  # { ou [
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError(f"JSON excede a profundidade maxima de {MAX_JSON_DEPTH}.")
+        elif byte in (0x7D, 0x5D) and depth:
+            depth -= 1
 
 
 def _clean_note(value):
@@ -79,49 +161,59 @@ class SessionTokens:
 
     Cada login cria um token; sem limite, logins repetidos acumulariam tokens
     para sempre, e um token vazado valeria até a próxima troca de senha. O uso
-    renova o token; ao passar do limite, cai o usado há mais tempo.
+    renova o token; ao passar do limite, cai o usado há mais tempo. O painel
+    usa esta coleção em handlers HTTP concorrentes, por isso cada operação é
+    atômica em relação às demais.
     """
 
     def __init__(self, limit=MAX_SESSIONS, idle_seconds=SESSION_IDLE_SECONDS, clock=time.monotonic):
         self.limit, self.idle_seconds, self.clock = limit, idle_seconds, clock
         self._last_used = {}
+        self._lock = threading.RLock()
 
     def add(self, token):
-        self._last_used.pop(token, None)
-        self._last_used[token] = self.clock()
-        while len(self._last_used) > self.limit:
-            del self._last_used[next(iter(self._last_used))]
+        with self._lock:
+            self._last_used.pop(token, None)
+            self._last_used[token] = self.clock()
+            while len(self._last_used) > self.limit:
+                del self._last_used[next(iter(self._last_used))]
 
     def __contains__(self, token):
-        last = self._last_used.get(token)
-        if last is None:
-            return False
-        now = self.clock()
-        if now - last > self.idle_seconds:
-            del self._last_used[token]
-            return False
-        del self._last_used[token]          # reinsere no fim: ordem de uso
-        self._last_used[token] = now
-        return True
+        with self._lock:
+            last = self._last_used.get(token)
+            if last is None:
+                return False
+            now = self.clock()
+            if now - last > self.idle_seconds:
+                del self._last_used[token]
+                return False
+            del self._last_used[token]          # reinsere no fim: ordem de uso
+            self._last_used[token] = now
+            return True
 
     def discard(self, token):
-        self._last_used.pop(token, None)
+        with self._lock:
+            self._last_used.pop(token, None)
 
     def active_count(self):
         """Sessões ainda válidas (as expiradas saem da contagem e da memória)."""
-        now = self.clock()
-        for token in [t for t, last in self._last_used.items() if now - last > self.idle_seconds]:
-            del self._last_used[token]
-        return len(self._last_used)
+        with self._lock:
+            now = self.clock()
+            for token in [t for t, last in self._last_used.items() if now - last > self.idle_seconds]:
+                del self._last_used[token]
+            return len(self._last_used)
 
     def clear(self):
-        self._last_used.clear()
+        with self._lock:
+            self._last_used.clear()
 
     def __len__(self):
-        return len(self._last_used)
+        with self._lock:
+            return len(self._last_used)
 
     def __bool__(self):
-        return bool(self._last_used)
+        with self._lock:
+            return bool(self._last_used)
 
 
 class InsufficientStorageError(Exception):
@@ -164,7 +256,8 @@ def _load_recent_art(path, now):
         if not (isinstance(item, list) and len(item) == 5):
             continue
         digest, width, name, seen, source = item
-        if (isinstance(digest, str) and len(digest) == 64 and isinstance(name, str)
+        if (isinstance(digest, str) and len(digest) == 64
+                and all(char in "0123456789abcdef" for char in digest) and isinstance(name, str)
                 and (width is None or (isinstance(width, (int, float)) and not isinstance(width, bool)))
                 and isinstance(seen, (int, float)) and not isinstance(seen, bool)
                 and 0 <= now - seen <= DUPLICATE_WINDOW_SECONDS and (source is None or isinstance(source, str))):
@@ -247,8 +340,33 @@ UI_ASSETS = {
         "brand-mark.png", "mobile-android-qr.png", "mobile-ios-guide-qr.png")},
     "/backdrop.webp": ("backdrop.webp", "image/webp", 512 * 1024),
 }
+# O painel pode carregar vários scripts, folhas de estilo e imagens. O limite é
+# agregado para que uma instalação futura com muitos assets não retenha tudo
+# indefinidamente; uma entrada individual maior que ele é servida, mas não é
+# armazenada.
+MAX_UI_ASSET_CACHE_BYTES = 8 * 1024 * 1024
 _ui_asset_cache = {}
 _ui_asset_lock = threading.Lock()
+_ui_asset_inflight = {}
+
+
+class _UiAssetLoad:
+    """Resultado compartilhado enquanto uma thread carrega um asset do disco."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.result = None
+        self.error = None
+
+
+def _finish_ui_asset_load(name, load, result=None, error=None):
+    """Publica o resultado e acorda waiters, inclusive quando o resultado falha."""
+    with _ui_asset_lock:
+        load.result = result
+        load.error = error
+        if _ui_asset_inflight.get(name) is load:
+            del _ui_asset_inflight[name]
+        load.done.set()
 
 
 def _ui_asset(path):
@@ -259,18 +377,66 @@ def _ui_asset(path):
     name, ctype, limit = spec
     with _ui_asset_lock:
         cached = _ui_asset_cache.get(name)
-    if cached is not None:
-        return cached
+        if cached is not None:
+            # Reinsere no fim para que o primeiro item seja o menos usado.
+            _ui_asset_cache[name] = _ui_asset_cache.pop(name)
+            SERVER_METRICS.asset(cache_hit=True)
+            return cached
+        load = _ui_asset_inflight.get(name)
+        if load is None:
+            load = _ui_asset_inflight[name] = _UiAssetLoad()
+            loader = True
+        else:
+            loader = False
+    if not loader:
+        SERVER_METRICS.asset_coalesced()
+        load.done.wait()
+        if load.error is not None:
+            raise load.error
+        return load.result
+    SERVER_METRICS.asset()
     try:
         with open(res_path("ui", name), "rb") as source:
             data = source.read() if limit is None else source.read(limit + 1)
     except OSError:
+        SERVER_METRICS.asset_failure()
+        _finish_ui_asset_load(name, load, False)
         return False
+    except Exception as exc:
+        SERVER_METRICS.asset_failure()
+        _finish_ui_asset_load(name, load, error=exc)
+        raise
+    except BaseException as exc:
+        _finish_ui_asset_load(name, load, error=exc)
+        raise
     if limit is not None and len(data) > limit:
+        SERVER_METRICS.asset_rejection()
+        _finish_ui_asset_load(name, load, False)
         return False
     entry = (data, ctype, '"' + hashlib.sha256(data).hexdigest()[:32] + '"')
     with _ui_asset_lock:
-        return _ui_asset_cache.setdefault(name, entry)
+        cached = _ui_asset_cache.get(name)
+        if cached is not None:
+            _ui_asset_cache[name] = _ui_asset_cache.pop(name)
+            result = cached
+        elif len(data) <= MAX_UI_ASSET_CACHE_BYTES:
+            cached_bytes = sum(len(item[0]) for item in _ui_asset_cache.values())
+            while _ui_asset_cache and cached_bytes + len(data) > MAX_UI_ASSET_CACHE_BYTES:
+                first = next(iter(_ui_asset_cache))
+                removed = _ui_asset_cache.pop(first)
+                cached_bytes -= len(removed[0])
+            _ui_asset_cache[name] = entry
+            result = entry
+        else:
+            result = entry
+    _finish_ui_asset_load(name, load, result)
+    return result
+
+
+def _read_binary_file(path):
+    """Lê um asset e libera o descritor antes de enviar o corpo HTTP."""
+    with open(path, "rb") as source:
+        return source.read()
 
 
 def home_dir():
@@ -413,6 +579,13 @@ class App:
         self._layout_lock = threading.Lock()
         self.mobile_access = None
         self.mobile_access_lock = threading.RLock()
+        # O worker de integrações pode estar aguardando o próximo polling;
+        # um evento próprio permite acordá-lo durante o encerramento do painel.
+        self._integration_stop_event = threading.Event()
+        self._integration_thread = None
+        self._integration_state_lock = threading.Lock()
+        self._integration_shutdown_requested_at = None
+        self._integration_stopped_at = None
         self.auto = self.s.auto_mode
         self.jobs, self.log_lines, self.tokens = [], [], SessionTokens()
         self.q = queue.Queue()
@@ -464,7 +637,7 @@ class App:
             self.log("AVISO: sem perfil ICC; a conversao CMYK generica do Pillow nao substitui o perfil da impressora.")
         # Observador e aviso no log antes de servir pedidos: o estado do painel
         # não muda depois por causa disso.
-        self._wake = FolderWake()
+        self._wake = FolderWake(metrics=HOT_FOLDER_METRICS)
         try:
             self._wake.watch(self.s.hot_folder)
         except OSError:
@@ -742,7 +915,7 @@ class App:
         width = _parse_width_cm(width_value)
         note = _clean_note(note_value)
         raw_length = handler.headers.get("Content-Length", "0")
-        if not raw_length.isdigit():
+        if not _is_ascii_decimal(raw_length):
             raise ValueError("Content-Length invalido.")
         length = int(raw_length)
         if length <= 0:
@@ -1709,30 +1882,72 @@ class App:
             self._release_source(path)
             self._finish_output_use()
 
+    def _request_integration_shutdown(self):
+        state_lock = getattr(self, "_integration_state_lock", None)
+        if state_lock is None:
+            self._integration_stop_event.set()
+            return
+        with state_lock:
+            if self._integration_shutdown_requested_at is None:
+                self._integration_shutdown_requested_at = time.monotonic()
+        self._integration_stop_event.set()
+
+    def _integration_status(self):
+        state_lock = getattr(self, "_integration_state_lock", None)
+        if state_lock is None:
+            requested_at = stopped_at = None
+        else:
+            with state_lock:
+                requested_at = self._integration_shutdown_requested_at
+                stopped_at = self._integration_stopped_at
+        thread = getattr(self, "_integration_thread", None)
+        running = bool(thread and thread.is_alive())
+        latency_ms = None
+        if requested_at is not None and stopped_at is not None:
+            latency_ms = round(max(0.0, stopped_at - requested_at) * 1000, 3)
+        return {
+            "running": running,
+            "shutdown_requested": requested_at is not None,
+            "shutdown_complete": requested_at is not None and stopped_at is not None,
+            "shutdown_latency_ms": latency_ms,
+        }
+
     def _trello_loop(self):
         seen = set()
-        while True:
-            try:
+        stop_event = self._integration_stop_event
+        try:
+            while not stop_event.is_set():
+                try:
+                    with self.settings_lock:
+                        settings = self.s
+                    if not settings.offline_mode:
+                        offline_check = lambda: self.s.offline_mode
+                        integrations.outbox_flush(settings, self.home, self.log, offline_check=offline_check)
+                        integrations.pull_trello(settings, seen, self.log,
+                                                offline_check=offline_check, seen_home=self.home)
+                except Exception as e: self.log(f"Integracao/entrada: falhou ({type(e).__name__})")
                 with self.settings_lock:
-                    settings = self.s
-                if not settings.offline_mode:
-                    offline_check = lambda: self.s.offline_mode
-                    integrations.outbox_flush(settings, self.home, self.log, offline_check=offline_check)
-                    integrations.pull_trello(settings, seen, self.log,
-                                            offline_check=offline_check, seen_home=self.home)
-            except Exception as e: self.log(f"Integracao/entrada: falhou ({type(e).__name__})")
-            with self.settings_lock:
-                poll_seconds = self.s.poll_seconds
-            time.sleep(max(10, poll_seconds * 5))
+                    poll_seconds = self.s.poll_seconds
+                stop_event.wait(max(10, poll_seconds * 5))
+        finally:
+            state_lock = getattr(self, "_integration_state_lock", None)
+            if state_lock is not None and stop_event.is_set():
+                with state_lock:
+                    if self._integration_stopped_at is None:
+                        self._integration_stopped_at = time.monotonic()
 
     def _wake_message(self, active, poll_seconds):
         return "Hot folder: " + ("eventos do sistema ativos (reação imediata)" if active
                                  else f"verificação a cada {max(0.5, poll_seconds):g} s")
 
     def _watch(self):
-        threading.Thread(target=self._trello_loop, daemon=True).start()
+        self._integration_thread = threading.Thread(target=self._trello_loop,
+                                                     name="autorip-integrations", daemon=True)
+        self._integration_thread.start()
         wake = self._wake
         while True:
+            if wake.consume_reconciliation():
+                self.log("[RECUPERACAO] Varredura completa após eventos perdidos na hot-folder.")
             try:
                 self._scan_inputs()
             except Exception as e:
@@ -1951,7 +2166,11 @@ class App:
                     system=platform.platform(), python=sys.version.split()[0],
                     frozen=bool(getattr(sys, "frozen", False)), libraries=versions,
                     queue=dict(used=queue_used, limit=MAX_PENDING_JOBS, jobs=jobs),
-                    prints_waiting=waiting, disk=disk, settings=settings, log=log)
+                    prints_waiting=waiting, disk=disk, settings=settings, log=log,
+                    integrations=self._integration_status(),
+                    hot_folder=HOT_FOLDER_METRICS.snapshot(),
+                    trello=integrations.TRELLO_METRICS.snapshot(),
+                    server=SERVER_METRICS.snapshot())
 
     def list_prints(self):
         with self.settings_lock:
@@ -2258,8 +2477,118 @@ class App:
 
 APP = None
 HTTP_SERVER = None
+SERVER_STOP_EVENT = None
 LAST_CLIENT_SEEN = 0.0
 DIRECT_CLOSING = False
+
+
+class ServerMetrics:
+    """Contadores locais do servidor, sem payloads, caminhos ou cardinalidade alta."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._started = 0
+        self._completed = 0
+        self._in_flight = 0
+        self._client_disconnects = 0
+        self._header_timeouts = 0
+        self._incomplete_bodies = 0
+        self._premature_eof_bodies = 0
+        self._body_timeouts = 0
+        self._internal_errors = 0
+        self._responses = {}
+        self._asset_requests = 0
+        self._asset_cache_hits = 0
+        self._asset_coalesced = 0
+        self._asset_read_failures = 0
+        self._asset_size_rejections = 0
+
+    def begin(self):
+        with self._lock:
+            self._started += 1
+            self._in_flight += 1
+
+    def end(self):
+        with self._lock:
+            self._completed += 1
+            self._in_flight = max(0, self._in_flight - 1)
+
+    def response(self, code):
+        with self._lock:
+            key = str(int(code))
+            self._responses[key] = self._responses.get(key, 0) + 1
+
+    def client_disconnect(self):
+        with self._lock:
+            self._client_disconnects += 1
+
+    def header_timeout(self):
+        with self._lock:
+            self._header_timeouts += 1
+
+    def incomplete_body(self):
+        """Registra qualquer corpo que não terminou no Content-Length declarado."""
+        with self._lock:
+            self._incomplete_bodies += 1
+
+    def premature_eof_body(self):
+        """Registra EOF antes do Content-Length declarado."""
+        with self._lock:
+            self._premature_eof_bodies += 1
+
+    def body_timeout(self):
+        """Registra corpo interrompido pelo prazo total de leitura."""
+        with self._lock:
+            self._body_timeouts += 1
+
+    def internal_error(self):
+        with self._lock:
+            self._internal_errors += 1
+
+    def asset(self, *, cache_hit=False):
+        """Registra acesso a asset sem guardar nome, caminho ou tamanho."""
+        with self._lock:
+            self._asset_requests += 1
+            if cache_hit:
+                self._asset_cache_hits += 1
+
+    def asset_failure(self):
+        with self._lock:
+            self._asset_read_failures += 1
+
+    def asset_coalesced(self):
+        """Registra um waiter atendido pela leitura concorrente já em curso."""
+        with self._lock:
+            self._asset_coalesced += 1
+
+    def asset_rejection(self):
+        with self._lock:
+            self._asset_size_rejections += 1
+
+    def snapshot(self):
+        with self._lock:
+            return {
+                "started": self._started,
+                "completed": self._completed,
+                "in_flight": self._in_flight,
+                "client_disconnects": self._client_disconnects,
+                "header_timeouts": self._header_timeouts,
+                "incomplete_bodies": self._incomplete_bodies,
+                "premature_eof_bodies": self._premature_eof_bodies,
+                "body_timeouts": self._body_timeouts,
+                "internal_errors": self._internal_errors,
+                "responses": dict(sorted(self._responses.items())),
+                "assets": {
+                    "requests": self._asset_requests,
+                    "cache_hits": self._asset_cache_hits,
+                    "coalesced": self._asset_coalesced,
+                    "read_failures": self._asset_read_failures,
+                    "size_rejections": self._asset_size_rejections,
+                },
+            }
+
+
+SERVER_METRICS = ServerMetrics()
 
 
 def _bind_host():
@@ -2302,8 +2631,63 @@ def _mobile_connection_url():
     return f"http://{address.compressed}:{port}/"
 
 
+class _DeadlineHeaderReader:
+    """Leitor mínimo de linhas que não renova o prazo a cada byte recebido."""
+
+    def __init__(self, raw, connection, deadline):
+        self.raw = raw
+        self._connection = connection
+        self._deadline = deadline
+
+    def readline(self, limit=-1):
+        if limit == 0:
+            return b""
+        data = bytearray()
+        while limit < 0 or len(data) < limit:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("Prazo total para leitura dos cabecalhos HTTP excedido.")
+            previous_timeout = self._connection.gettimeout()
+            self._connection.settimeout(
+                remaining if previous_timeout is None else min(previous_timeout, remaining))
+            try:
+                chunk = self.raw.read(1)
+            finally:
+                self._connection.settimeout(previous_timeout)
+            if not chunk:
+                break
+            data.extend(chunk)
+            if chunk == b"\n":
+                break
+        return bytes(data)
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+
+    def parse_request(self):
+        # parse_request() já consumiu a linha inicial em handle_one_request.
+        # Para os cabeçalhos, ler um byte por vez permite reaplicar o restante
+        # do deadline a cada chamada ao BufferedReader; um timeout fixo no
+        # socket seria renovado indefinidamente por um cliente trickle.
+        reader = _DeadlineHeaderReader(self.rfile, self.connection,
+                                       time.monotonic() + REQUEST_HEADER_TIMEOUT_SECONDS)
+        self.rfile = reader
+        try:
+            if not super().parse_request():
+                return False
+            _validate_request_headers(self.headers)
+        except socket.timeout:
+            self.close_connection = True
+            SERVER_METRICS.header_timeout()
+            return False
+        except ValueError as exc:
+            self.close_connection = True
+            self.send_error(431, "Request Header Fields Too Large", str(exc))
+            return False
+        finally:
+            self.rfile = reader.raw
+        return True
 
     def setup(self):
         super().setup()
@@ -2338,6 +2722,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
+        SERVER_METRICS.response(code)
         if code != 304:
             self.wfile.write(body)
 
@@ -2376,7 +2761,7 @@ class H(BaseHTTPRequestHandler):
 
     def _json(self, max_bytes=MAX_JSON_BYTES):
         raw_length = self.headers.get("Content-Length", "0")
-        if not raw_length.isdigit():
+        if not _is_ascii_decimal(raw_length):
             raise ValueError("Content-Length invalido.")
         length = int(raw_length)
         if length > max_bytes:
@@ -2384,7 +2769,8 @@ class H(BaseHTTPRequestHandler):
         data = self.rfile.read(length)
         if len(data) != length:
             raise ValueError("Corpo da requisicao incompleto.")
-        result = json.loads(data or b"{}")
+        _validate_json_depth(data)
+        result = json.loads(data or b"{}", object_pairs_hook=_json_object_without_duplicate_keys)
         if not isinstance(result, dict):
             raise ValueError("O corpo JSON precisa ser um objeto.")
         return result
@@ -2458,7 +2844,7 @@ class H(BaseHTTPRequestHandler):
 
     def _save_request_body(self, path, maximum=None):
         raw_length = self.headers.get("Content-Length", "0")
-        if not raw_length.isdigit():
+        if not _is_ascii_decimal(raw_length):
             raise ValueError("Content-Length invalido.")
         length = int(raw_length)
         if length <= 0:
@@ -2479,19 +2865,24 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         """Erro inesperado vira resposta JSON, nunca conexão derrubada sem resposta."""
+        SERVER_METRICS.begin()
         try:
             return self._do_get()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            SERVER_METRICS.client_disconnect()
             self.close_connection = True
         except FileNotFoundError:
             return self._send(404, {"error": "nao encontrado"})
         except (ValueError, OverflowError) as exc:
             return self._send(400, {"error": str(exc)[:300]})
         except Exception as exc:
+            SERVER_METRICS.internal_error()
             if APP is not None:
                 APP.log(f"Painel: falha em GET {urlparse(self.path).path} ({type(exc).__name__})")
             traceback.print_exc()
             return self._send(500, {"error": "Falha interna; veja o log do AutoRIP."})
+        finally:
+            SERVER_METRICS.end()
 
     def _do_get(self):
         if not self._host_allowed():
@@ -2605,7 +2996,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 inside = os.path.commonpath((thumbs_root, os.path.realpath(f))) == thumbs_root
                 valid = inside and not os.path.islink(f) and os.path.isfile(f) and os.path.getsize(f) <= 10 * 1024 * 1024
-                return self._send(200, open(f, "rb").read(), "image/jpeg") if valid else self._send(404, {})
+                return self._send(200, _read_binary_file(f), "image/jpeg") if valid else self._send(404, {})
             except (OSError, ValueError):
                 return self._send(404, {})
         if u.path == "/api/brand-logo":
@@ -2616,7 +3007,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(404, {})
             f = os.path.join(brand_dir, "logo.png")
             if not os.path.islink(f) and os.path.isfile(f) and os.path.realpath(f) == os.path.join(brand_dir, "logo.png"):
-                return self._send(200, open(f, "rb").read(), "image/png")
+                return self._send(200, _read_binary_file(f), "image/png")
             return self._send(404, {})
         if u.path == "/api/settings":
             return self._send(200, self._settings_public()) if self._auth() else self._send(401, {"error": "login"})
@@ -2647,13 +3038,41 @@ class H(BaseHTTPRequestHandler):
         self._send(404, {"error": "nao encontrado"})
 
     def do_POST(self):
-        raw_length = self.headers.get("Content-Length", "0")
+        SERVER_METRICS.begin()
         raw = self.rfile
-        self.rfile = _RequestBody(raw, int(raw_length) if raw_length.isdigit() else 0)
+        try:
+            _validate_request_framing(self.headers)
+        except ValueError as exc:
+            self.close_connection = True
+            return self._send(400, {"error": str(exc)})
+        raw_length = self.headers.get("Content-Length", "0")
+        try:
+            body_length = int(raw_length) if _is_ascii_decimal(raw_length) else 0
+        except ValueError:  # Python limita conversões de decimais extremamente longos.
+            body_length = MAX_DRAIN_BYTES + 1
+        except OverflowError:  # Python limita conversões de decimais extremamente longos.
+            body_length = MAX_DRAIN_BYTES + 1
+        self.rfile = _RequestBody(raw, body_length, getattr(self, "connection", None))
         try:
             return self._do_post()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # O cliente pode fechar a conexão enquanto uma resposta de upload
+            # ou comando ainda está sendo publicada. Isso é esperado em
+            # navegadores que cancelam a navegação; não deve gerar traceback.
+            SERVER_METRICS.client_disconnect()
+            self.close_connection = True
+        except socket.timeout:
+            # Não deixe um cliente lento reter uma thread ou o lock de upload.
+            self.close_connection = True
         finally:
+            if self.rfile.incomplete:
+                SERVER_METRICS.incomplete_body()
+                if self.rfile.premature_eof:
+                    SERVER_METRICS.premature_eof_body()
+                if self.rfile.timed_out:
+                    SERVER_METRICS.body_timeout()
             self.rfile = raw
+            SERVER_METRICS.end()
 
     def _do_post(self):
         if not self._host_allowed():
@@ -2890,7 +3309,8 @@ class H(BaseHTTPRequestHandler):
             if u.path in ("/api/logo", "/api/watermark"):
                 if not self._auth(): return self._send(401, {"error": "login"})
                 length = self.headers.get("Content-Length", "0")
-                if not length.isdigit() or int(length) <= 0: raise ValueError("arquivo de imagem vazio ou invalido")
+                if not _is_ascii_decimal(length) or int(length) <= 0:
+                    raise ValueError("arquivo de imagem vazio ou invalido")
                 if int(length) > MAX_IMAGE_UPLOAD_BYTES: raise OverflowError("imagem de marca excede 10 MiB")
                 data = self.rfile.read(int(length))
                 if len(data) != int(length): raise ValueError("upload da imagem incompleto")
@@ -2922,7 +3342,10 @@ class H(BaseHTTPRequestHandler):
             return self._send(413, {"error": str(e)})
         except ValueError as e:
             return self._send(400, {"error": str(e)})
+        except socket.timeout:
+            raise
         except Exception as e:
+            SERVER_METRICS.internal_error()
             traceback.print_exc(); return self._send(500, {"error": str(e)})
         self._send(404, {"error": "nao encontrado"})
 
@@ -2945,7 +3368,7 @@ def _can_close_idle_browser(app):
 
 
 def serve(port=8765, open_browser=True, status_callback=None):
-    global APP, HTTP_SERVER, LAST_CLIENT_SEEN
+    global APP, HTTP_SERVER, SERVER_STOP_EVENT, LAST_CLIENT_SEEN
     def report(message):
         if status_callback:
             try:
@@ -3014,6 +3437,8 @@ def serve(port=8765, open_browser=True, status_callback=None):
     except OSError:
         panel_file = None
     HTTP_SERVER = srv
+    server_stop_event = threading.Event()
+    SERVER_STOP_EVENT = server_stop_event
     APP.mobile_access = MobileAccess(srv, H)
     if APP.s.mobile_enabled and APP.s.mobile_host:
         try:
@@ -3029,16 +3454,23 @@ def serve(port=8765, open_browser=True, status_callback=None):
     if open_browser:
         def browser_monitor():
             while HTTP_SERVER is srv:
+                # O encerramento explícito deve acordar o monitor sem esperar
+                # o intervalo completo de verificação de inatividade.
+                if server_stop_event.wait(2):
+                    return
                 if (time.monotonic() - LAST_CLIENT_SEEN > 15
                         and _can_close_idle_browser(APP)):
                     srv.shutdown()
                     return
-                time.sleep(2)
         threading.Thread(target=browser_monitor, daemon=True).start()
     try:
         if not DIRECT_CLOSING:
             srv.serve_forever()
     finally:
+        APP._request_integration_shutdown()
+        server_stop_event.set()
+        if SERVER_STOP_EVENT is server_stop_event:
+            SERVER_STOP_EVENT = None
         HTTP_SERVER = None
         if panel_file:
             try:
@@ -3068,21 +3500,93 @@ class _RequestBody:
 
     Fechar um socket com dados recebidos e não lidos faz o sistema enviar RST:
     no Windows o cliente perde a resposta (WinError 10053) em 401/429/400.
+    Um prazo total proporcional ao tamanho impede que bytes enviados em
+    pequenos intervalos renovem para sempre o timeout de inatividade do socket.
+    O buffer pendente também protege o enquadramento caso um leitor subjacente
+    devolva mais bytes que o tamanho solicitado.
     """
 
-    def __init__(self, raw, length):
+    def __init__(self, raw, length, connection=None):
         self._raw = raw
         self.remaining = length
+        self._connection = connection
+        self._pending = bytearray()
+        self._incomplete = False
+        self._premature_eof = False
+        self._timed_out = False
+        self._deadline = time.monotonic() + REQUEST_BODY_GRACE_SECONDS + (
+            length / REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND)
 
     def read(self, size=-1):
         if self.remaining <= 0:
             return b""
         wanted = self.remaining if size is None or size < 0 else min(size, self.remaining)
-        data = self._raw.read(wanted)
-        self.remaining -= len(data)
-        if not data:
+        # read(0) é uma consulta sem consumo; um retorno vazio só significa
+        # EOF quando o chamador pediu bytes. Não altere remaining nem marque
+        # o corpo como concluído, pois isso quebraria o enquadramento HTTP.
+        if wanted == 0:
+            return b""
+        # read1 retorna o que já chegou em uma operação; read() poderia esperar
+        # até preencher wanted, reiniciando o timeout a cada pequeno fragmento.
+        read_once = getattr(self._raw, "read1", self._raw.read)
+        chunks = []
+        received = 0
+        while received < wanted:
+            if self._pending:
+                take = min(wanted - received, len(self._pending))
+                chunks.append(bytes(self._pending[:take]))
+                del self._pending[:take]
+                received += take
+                self.remaining -= take
+                continue
+            remaining_time = self._deadline - time.monotonic()
+            if remaining_time <= 0:
+                self._timed_out = True
+                raise socket.timeout("Prazo total para leitura do corpo HTTP excedido.")
+            previous_timeout = None
+            if self._connection is not None:
+                previous_timeout = self._connection.gettimeout()
+                self._connection.settimeout(
+                    remaining_time if previous_timeout is None else min(previous_timeout, remaining_time))
+            try:
+                try:
+                    chunk = read_once(wanted - received)
+                except socket.timeout:
+                    self._timed_out = True
+                    raise
+            finally:
+                if self._connection is not None:
+                    self._connection.settimeout(previous_timeout)
+            if not chunk:
+                self._incomplete = True
+                self._premature_eof = True
+                break
+            chunk = bytes(chunk)
+            take = min(wanted - received, len(chunk))
+            chunks.append(chunk[:take])
+            if take < len(chunk):
+                self._pending.extend(chunk[take:])
+            received += take
+            self.remaining -= take
+        data = b"".join(chunks)
+        if received == 0:
             self.remaining = 0
         return data
+
+    @property
+    def incomplete(self):
+        """Indica que o corpo não terminou por EOF ou pelo prazo total."""
+        return self._incomplete or self._timed_out
+
+    @property
+    def premature_eof(self):
+        """Indica EOF antes de entregar o corpo declarado."""
+        return self._premature_eof
+
+    @property
+    def timed_out(self):
+        """Indica que o prazo total expirou durante a leitura do corpo."""
+        return self._timed_out
 
     def drain(self, limit):
         if self.remaining > limit:
@@ -3132,6 +3636,16 @@ def running_panel_url(timeout=2.0):
 
 def shutdown_server():
     """Solicita o encerramento fora da thread HTTP, como exige BaseServer.shutdown."""
+    request_integration_shutdown = getattr(APP, "_request_integration_shutdown", None)
+    if request_integration_shutdown is not None:
+        request_integration_shutdown()
+    else:
+        integration_stop = getattr(APP, "_integration_stop_event", None)
+        if integration_stop is not None:
+            integration_stop.set()
+    stop_event = SERVER_STOP_EVENT
+    if stop_event is not None:
+        stop_event.set()
     srv = HTTP_SERVER
     if srv is not None:
         srv.shutdown()

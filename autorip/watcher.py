@@ -15,6 +15,35 @@ from .prt import read_header
 EXTS = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 
 
+class HotFolderMetrics:
+    """Contadores locais e agregados da recuperação do observador."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._events_lost = 0
+        self._reconciliation_scans = 0
+        self._last_reconciliation_at = None
+
+    def event_lost(self):
+        with self._lock:
+            self._events_lost += 1
+
+    def reconciliation_scan(self):
+        with self._lock:
+            self._reconciliation_scans += 1
+            self._last_reconciliation_at = time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    def snapshot(self):
+        with self._lock:
+            return {"events_lost": self._events_lost,
+                    "reconciliation_scans": self._reconciliation_scans,
+                    "last_reconciliation_at": self._last_reconciliation_at}
+
+
+HOT_FOLDER_METRICS = HotFolderMetrics()
+
+
 def _signature(path):
     info = os.stat(path, follow_symlinks=False)
     if not stat.S_ISREG(info.st_mode):
@@ -62,8 +91,11 @@ class FolderWake:
     MIN_INTERVAL = 0.25
     RETRY_SECONDS = 30.0
 
-    def __init__(self):
+    def __init__(self, metrics=None):
         self._event = threading.Event()
+        self._metrics = metrics or HOT_FOLDER_METRICS
+        self._reconciliation_pending = False
+        self._reconciliation_lock = threading.Lock()
         self._observer = None
         self._path = None
         self._last = 0.0
@@ -73,7 +105,8 @@ class FolderWake:
 
     @property
     def active(self):
-        return self._observer is not None
+        observer = self._observer
+        return observer is not None and observer.is_alive()
 
     def watch(self, path):
         if self._shut:
@@ -83,6 +116,11 @@ class FolderWake:
                                    or time.monotonic() < self._retry_at):
             return self.active
         self.close()
+        # Eventos pertencem à pasta observada. Não deixe uma alteração da
+        # pasta anterior acordar a primeira varredura da nova pasta.
+        self._event.clear()
+        with self._reconciliation_lock:
+            self._reconciliation_pending = False
         self._path = path
         try:
             from watchdog.events import FileSystemEventHandler
@@ -91,9 +129,23 @@ class FolderWake:
             self._unavailable = True   # sem a biblioteca, polling definitivo
             return False
         event = self._event
+        metrics = self._metrics
+        reconciliation_lock = self._reconciliation_lock
+        wake = self
 
         class _Handler(FileSystemEventHandler):
             def on_any_event(self, _event):
+                event.set()
+
+            def on_events_lost(self, _event):
+                # Um overflow do buffer nativo (inotify ou
+                # ReadDirectoryChangesW) invalida a sequência de eventos já
+                # recebida. A varredura completa é a forma segura de
+                # reconciliar a hot-folder; não dependemos de um nome
+                # específico que pode ter sido perdido.
+                metrics.event_lost()
+                with reconciliation_lock:
+                    wake._reconciliation_pending = True
                 event.set()
 
         observer = Observer()
@@ -104,6 +156,12 @@ class FolderWake:
         except Exception:
             try:
                 observer.stop()
+            except Exception:
+                pass
+            # start() pode criar a thread antes de falhar. Aguarde-a como em
+            # close(), evitando deixar um observer parcial vivo durante o retry.
+            try:
+                observer.join(timeout=2)
             except Exception:
                 pass
             # Pasta de rede ainda não montada etc.: tenta de novo mais tarde.
@@ -122,6 +180,15 @@ class FolderWake:
         self._event.clear()
         self._last = time.monotonic()
         return fired
+
+    def consume_reconciliation(self):
+        """Consome o pedido de varredura completa gerado por overflow."""
+        with self._reconciliation_lock:
+            if not self._reconciliation_pending:
+                return False
+            self._reconciliation_pending = False
+        self._metrics.reconciliation_scan()
+        return True
 
     def shutdown(self):
         """Encerra de vez: watch() deixa de recriar o observador."""
@@ -319,6 +386,8 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
             write_archive_marker(src, marker)
             log(f"[RIP] {os.path.basename(src)} ...")
             def before_publish(temporary_path, preview, marker=marker, src=src):
+                if _signature(src) != signature:
+                    raise RuntimeError("A arte mudou durante o RIP; o PRT não foi publicado.")
                 marker["output_sha256"] = preview.get("output_sha256") or file_sha256(temporary_path)
                 marker["info"] = {key: preview[key] for key in
                                    ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")}
@@ -383,8 +452,10 @@ def watch(s: Settings, log=print, stop=lambda: False):
         seen = {}
         archive_pending = {}
         log(f"Observando: {s.hot_folder}")
-        wake.watch(s.hot_folder)
         while not stop():
+            # O observer pode terminar depois de iniciado. Revalidá-lo a cada
+            # ciclo permite recriá-lo; enquanto isso, wait() mantém o polling.
+            wake.watch(s.hot_folder)
             try:
                 run_once(s, rip, log, seen, archive_pending)
             except Exception:
