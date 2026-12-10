@@ -537,6 +537,9 @@ class App:
         self._layout_lock = threading.Lock()
         self.mobile_access = None
         self.mobile_access_lock = threading.RLock()
+        # O worker de integrações pode estar aguardando o próximo polling;
+        # um evento próprio permite acordá-lo durante o encerramento do painel.
+        self._integration_stop_event = threading.Event()
         self.auto = self.s.auto_mode
         self.jobs, self.log_lines, self.tokens = [], [], SessionTokens()
         self.q = queue.Queue()
@@ -1835,7 +1838,8 @@ class App:
 
     def _trello_loop(self):
         seen = set()
-        while True:
+        stop_event = self._integration_stop_event
+        while not stop_event.is_set():
             try:
                 with self.settings_lock:
                     settings = self.s
@@ -1847,7 +1851,7 @@ class App:
             except Exception as e: self.log(f"Integracao/entrada: falhou ({type(e).__name__})")
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
-            time.sleep(max(10, poll_seconds * 5))
+            stop_event.wait(max(10, poll_seconds * 5))
 
     def _wake_message(self, active, poll_seconds):
         return "Hot folder: " + ("eventos do sistema ativos (reação imediata)" if active
@@ -3290,6 +3294,7 @@ def serve(port=8765, open_browser=True, status_callback=None):
         if not DIRECT_CLOSING:
             srv.serve_forever()
     finally:
+        APP._integration_stop_event.set()
         server_stop_event.set()
         if SERVER_STOP_EVENT is server_stop_event:
             SERVER_STOP_EVENT = None
@@ -3386,6 +3391,9 @@ def running_panel_url(timeout=2.0):
 
 def shutdown_server():
     """Solicita o encerramento fora da thread HTTP, como exige BaseServer.shutdown."""
+    integration_stop = getattr(APP, "_integration_stop_event", None)
+    if integration_stop is not None:
+        integration_stop.set()
     stop_event = SERVER_STOP_EVENT
     if stop_event is not None:
         stop_event.set()

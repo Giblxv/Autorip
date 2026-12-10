@@ -91,6 +91,50 @@ def test_shutdown_server_acorda_monitor_antes_de_parar_servidor(monkeypatch):
     assert calls == ["shutdown"]
 
 
+def test_shutdown_interrompe_polling_das_integracoes(monkeypatch):
+    worker = object.__new__(server_module.App)
+    worker._integration_stop_event = threading.Event()
+    worker.settings_lock = threading.RLock()
+    worker.s = SimpleNamespace(offline_mode=False, poll_seconds=60)
+    worker.home = "test-home"
+    worker.log = lambda _message: None
+    started = threading.Event()
+    calls = []
+
+    def flush(*_args, **_kwargs):
+        calls.append("flush")
+        started.set()
+        return 0
+
+    monkeypatch.setattr(server_module.integrations, "outbox_flush", flush)
+    monkeypatch.setattr(server_module.integrations, "pull_trello",
+                        lambda *_args, **_kwargs: calls.append("trello"))
+    thread = threading.Thread(target=worker._trello_loop)
+    thread.start()
+    assert started.wait(2)
+    worker._integration_stop_event.set()
+    thread.join(2)
+    assert not thread.is_alive()
+    assert calls == ["flush", "trello"]
+
+
+def test_loop_das_integracoes_parado_nao_faz_novo_polling(monkeypatch):
+    worker = object.__new__(server_module.App)
+    worker._integration_stop_event = threading.Event()
+    worker.settings_lock = threading.RLock()
+    worker.s = SimpleNamespace(offline_mode=False, poll_seconds=60)
+    worker.home = "test-home"
+    worker.log = lambda _message: None
+    calls = []
+    monkeypatch.setattr(server_module.integrations, "outbox_flush",
+                        lambda *_args, **_kwargs: calls.append("flush"))
+    monkeypatch.setattr(server_module.integrations, "pull_trello",
+                        lambda *_args, **_kwargs: calls.append("trello"))
+    worker._integration_stop_event.set()
+    worker._trello_loop()
+    assert calls == []
+
+
 def test_main_exe_por_padrao_abre_janela_nativa(monkeypatch):
     from autorip import native_window
     called = []
