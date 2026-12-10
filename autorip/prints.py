@@ -20,6 +20,8 @@ def _signature(info):
 def _optional_signature(path):
     try:
         info = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            return None
         return (info.st_mode, *_signature(info))
     except OSError:
         return None

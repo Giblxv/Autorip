@@ -77,6 +77,23 @@ def test_miniatura_nova_no_mesmo_nome_altera_url_do_cache(app):
     assert parse_qs(urlsplit(third).query)['name']==['art']
 
 
+def test_miniatura_nao_regular_nao_vira_versao_de_cache(app):
+    output(app)
+    first = app.list_prints()[0]['thumb']
+    folder = Path(app.home) / 'thumbs' / 'by_name'
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / 'art.jpg'
+    target.mkdir()
+    assert app.list_prints()[0]['thumb'] == first
+
+    target.rmdir()
+    try:
+        target.symlink_to(Path(app.home) / 'nao-existe.jpg')
+    except (OSError, NotImplementedError):
+        pytest.skip('Symlink indisponível neste ambiente')
+    assert app.list_prints()[0]['thumb'] == first
+
+
 def test_fifo_preserva_ordem_dentro_do_mesmo_segundo(app):
     # Cria primeiro o mais novo para que ordem de listagem não decida a fila.
     newer=output(app,'newer.PRT');older=output(app,'older.PRT')
