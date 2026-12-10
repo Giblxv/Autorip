@@ -90,6 +90,14 @@ def _release_asset_url(url, tag, filename):
         return False
 
 
+def _asset_digest(asset):
+    """Retorna o SHA-256 imutável informado pelo GitHub, ou ``None``."""
+    if not isinstance(asset, dict) or type(asset.get("digest")) is not str:
+        return None
+    match = re.fullmatch(r"sha256:([0-9a-fA-F]{64})", asset["digest"].strip())
+    return match.group(1).lower() if match else None
+
+
 def _read_limited(response, limit):
     length = response.headers.get("Content-Length")
     if length and length.isdigit() and int(length) > limit:
@@ -133,11 +141,14 @@ def _release_candidate(data):
         return None
     installer_url = installer.get("browser_download_url")
     manifest_url = manifest.get("browser_download_url")
-    if not (_release_asset_url(installer_url, tag, "AutoRIP_Setup.exe")
+    installer_digest = _asset_digest(installer)
+    if not (installer_digest
+            and _release_asset_url(installer_url, tag, "AutoRIP_Setup.exe")
             and _release_asset_url(manifest_url, tag, "SHA256SUMS.txt")):
         return None
     return {"tag": tag, "version": _version(tag), "installer_url": installer_url,
-            "manifest_url": manifest_url, "published_at": data.get("published_at", "")}
+            "manifest_url": manifest_url, "github_sha256": installer_digest,
+            "published_at": data.get("published_at", "")}
 
 
 def _download(url, path, limit, timeout=120):
@@ -234,13 +245,14 @@ def stage_latest(home, current_version, *, offline=False, force=False, log=lambd
         with open(installer_path, "rb") as source:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(chunk)
-        if digest.hexdigest() != expected:
-            raise ValueError("SHA-256 do instalador não confere com o manifesto.")
+        actual = digest.hexdigest()
+        if actual != expected or actual != release.get("github_sha256"):
+            raise ValueError("SHA-256 do instalador não confere com o manifesto ou o digest do GitHub.")
         final_path = os.path.join(update_dir, f"AutoRIP_Setup-{release['tag']}.exe")
         os.replace(installer_path, final_path)
         try: os.remove(manifest_path)
         except OSError: pass
-        checked.update({"pending": final_path, "version": release["tag"], "sha256": expected})
+        checked.update({"pending": final_path, "version": release["tag"], "sha256": actual})
         _write_state(home, checked)
         log(f"Atualização AutoRIP {release['tag']} preparada; reinicie para instalar.")
         return checked

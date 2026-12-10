@@ -37,6 +37,16 @@ def test_manifest_hash_exige_sha256_valido():
     assert updater._manifest_hash(b"not-a-hash  AutoRIP_Setup.exe\n", "AutoRIP_Setup.exe") is None
 
 
+@pytest.mark.parametrize("value, expected", [
+    ("sha256:" + "A" * 64, "a" * 64),
+    ("sha256:" + "a" * 63, None),
+    ("md5:" + "a" * 32, None),
+    (None, None),
+])
+def test_digest_do_github_exige_sha256_hexadecimal(value, expected):
+    assert updater._asset_digest({"digest": value}) == expected
+
+
 def test_stage_nao_faz_rede_em_offline_ou_codigo_fonte(tmp_path, monkeypatch):
     monkeypatch.delattr(sys, "frozen", raising=False)
     assert updater.stage_latest(str(tmp_path), "0.8.4", offline=True) is None
@@ -160,7 +170,8 @@ def test_api_de_release_nao_aceita_instalador_de_outro_repositorio(monkeypatch):
         "prerelease": False,
         "assets": [
             {"name": "AutoRIP_Setup.exe", "browser_download_url":
-             "https://github.com/atacante/repo/releases/download/v0.8.7/AutoRIP_Setup.exe"},
+             "https://github.com/atacante/repo/releases/download/v0.8.7/AutoRIP_Setup.exe",
+             "digest": "sha256:" + "a" * 64},
             {"name": "SHA256SUMS.txt", "browser_download_url":
              "https://github.com/Giblxv/Autorip/releases/download/v0.8.7/SHA256SUMS.txt"},
         ],
@@ -175,6 +186,7 @@ def test_api_de_release_nao_aceita_instalador_de_outro_repositorio(monkeypatch):
 
     monkeypatch.setattr(updater.urllib.request, "build_opener", lambda *_args: FakeOpener())
     assert updater._latest_release() is None
+
 
 def test_stage_falha_de_rede_preserva_aplicacao_e_registra_erro(tmp_path, monkeypatch):
     import json
@@ -218,7 +230,8 @@ def _fake_release(tag, *, assets=True, **extra):
     data = {"tag_name": tag, "draft": False, "prerelease": False, "assets": []}
     if assets:
         data["assets"] = [
-            {"name": "AutoRIP_Setup.exe", "browser_download_url": base + "AutoRIP_Setup.exe"},
+            {"name": "AutoRIP_Setup.exe", "browser_download_url": base + "AutoRIP_Setup.exe",
+             "digest": "sha256:" + "a" * 64},
             {"name": "SHA256SUMS.txt", "browser_download_url": base + "SHA256SUMS.txt"},
         ]
     data.update(extra)
@@ -258,6 +271,19 @@ def test_lista_ignora_rascunho_e_prerelease_e_escolhe_maior_versao(monkeypatch):
 def test_lista_sem_release_valida_retorna_none(monkeypatch):
     _serve_releases(monkeypatch, [_fake_release("v0.8.46", assets=False), {"tag_name": "../x"}])
     assert updater._latest_release() is None
+
+
+def test_api_de_release_exige_digest_nativo_do_instalador(monkeypatch):
+    release = _fake_release("v0.8.7")
+    del release["assets"][0]["digest"]
+    _serve_releases(monkeypatch, [release])
+    assert updater._latest_release() is None
+
+
+def test_api_de_release_expoe_digest_nativo_no_candidato(monkeypatch):
+    _serve_releases(monkeypatch, [_fake_release("v0.8.7")])
+    release = updater._latest_release()
+    assert release["github_sha256"] == "a" * 64
 
 
 def test_limite_aceita_o_instalador_publicado_atualmente():
