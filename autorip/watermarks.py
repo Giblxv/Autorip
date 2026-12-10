@@ -12,6 +12,14 @@ MAX_WATERMARK_CACHE_BYTES = 1024 * 1024
 WATERMARK_CACHE_SECONDS = 60
 
 
+class _PendingDecode:
+    """Estado de uma decodificação que deve ser compartilhada entre threads."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.error = None
+
+
 def _signature(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
             info.st_mtime_ns, info.st_ctime_ns)
@@ -31,6 +39,7 @@ class WatermarkCache:
         self._images = OrderedDict()
         self._bytes = 0
         self._lock = threading.Lock()
+        self._pending = {}
 
     def get(self, path, bounds, loader):
         identity = _identity(path)
@@ -45,30 +54,53 @@ class WatermarkCache:
                 self._images.pop(key)
                 self._bytes -= previous.width * previous.height * 4
                 previous.close()
+            pending = self._pending.get(key)
+            if pending is None:
+                pending = _PendingDecode()
+                self._pending[key] = pending
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            pending.done.wait()
+            if pending.error is not None:
+                raise pending.error
+            # O proprietário pode ter recusado o cache porque o arquivo mudou
+            # durante a leitura ou porque a miniatura excede o orçamento. Nesse
+            # caso, faça a consulta normal novamente em vez de compartilhar um
+            # Image que o consumidor concorrente poderia fechar.
+            return self.get(path, bounds, loader)
         # Preserve a abertura por caminho: TIFF RGBA pode usar um caminho de
         # decode diferente quando recebe um objeto de arquivo em vez do nome.
-        loaded = loader(path, bounds, orient=False)
         try:
-            # Image.copy mantém ICC/EXIF em info. Retenha só os pixels pequenos.
-            image = Image.frombytes('RGBA', loaded.size, loaded.tobytes())
-        finally:
-            loaded.close()
-        try:
-            stable = _identity(path) == identity
-        except (OSError, ValueError):
-            stable = False
-        size = image.width * image.height * 4
-        if not stable or size > MAX_WATERMARK_CACHE_BYTES or MAX_WATERMARK_CACHE_ENTRIES <= 0:
+            loaded = loader(path, bounds, orient=False)
+            try:
+                # Image.copy mantém ICC/EXIF em info. Retenha só os pixels pequenos.
+                image = Image.frombytes('RGBA', loaded.size, loaded.tobytes())
+            finally:
+                loaded.close()
+            try:
+                stable = _identity(path) == identity
+            except (OSError, ValueError):
+                stable = False
+            size = image.width * image.height * 4
+            if stable and size <= MAX_WATERMARK_CACHE_BYTES and MAX_WATERMARK_CACHE_ENTRIES > 0:
+                with self._lock:
+                    # A identidade foi validada antes de publicar; o evento
+                    # pending impede outra decodificação para a mesma chave.
+                    self._images[key] = (image.copy(), time.monotonic())
+                    self._bytes += size
+                    self._images.move_to_end(key)
+                    while (len(self._images) > MAX_WATERMARK_CACHE_ENTRIES
+                           or self._bytes > MAX_WATERMARK_CACHE_BYTES):
+                        _, (previous, _) = self._images.popitem(last=False)
+                        self._bytes -= previous.width * previous.height * 4
+                        previous.close()
             return image
-        with self._lock:
-            # Outra thread pode ter preparado esta identidade durante o decode.
-            if key not in self._images:
-                self._images[key] = (image.copy(), time.monotonic())
-                self._bytes += size
-            self._images.move_to_end(key)
-            while (len(self._images) > MAX_WATERMARK_CACHE_ENTRIES
-                   or self._bytes > MAX_WATERMARK_CACHE_BYTES):
-                _, (previous, _) = self._images.popitem(last=False)
-                self._bytes -= previous.width * previous.height * 4
-                previous.close()
-        return image
+        except BaseException as error:
+            pending.error = error
+            raise
+        finally:
+            with self._lock:
+                self._pending.pop(key, None)
+                pending.done.set()

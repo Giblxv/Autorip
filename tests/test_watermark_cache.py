@@ -184,15 +184,41 @@ def test_falha_do_loader_nao_deixa_entrada_invalida(tmp_path):
 
 def test_decodes_simultaneos_retornam_copias_e_contam_uma_entrada(tmp_path):
     path=tmp_path/'mark.png';write_mark(path)
-    cache=watermarks.WatermarkCache();barrier=threading.Barrier(2)
+    cache=watermarks.WatermarkCache();started=threading.Event();release=threading.Event()
+    calls=[]
     def load(*args,**kwargs):
-        barrier.wait(timeout=10);return server._load_thumbnail(*args,**kwargs)
+        calls.append(True);started.set();assert release.wait(timeout=10)
+        return server._load_thumbnail(*args,**kwargs)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        images=list(pool.map(lambda _:cache.get(path,(16,16),load),range(2)))
+        futures=[pool.submit(cache.get,path,(16,16),load) for _ in range(2)]
+        assert started.wait(timeout=10)
+        release.set()
+        images=[future.result(timeout=10) for future in futures]
     original=images[0].tobytes();images[0].putpixel((0,0),(0,0,0,0))
-    assert images[1].tobytes()==original and len(cache._images)==1 and cache._bytes==16*12*4
+    assert (images[1].tobytes()==original and len(calls)==1
+            and len(cache._images)==1 and cache._bytes==16*12*4)
     cache.get(path,(16,16),server._load_thumbnail).close()
     for image in images:image.close()
+
+
+def test_falha_na_decodificacao_concorrente_libera_todos_os_waiters(tmp_path):
+    path=tmp_path/'mark.png';write_mark(path)
+    cache=watermarks.WatermarkCache();started=threading.Event();release=threading.Event()
+
+    def fail(*args,**kwargs):
+        started.set();assert release.wait(timeout=10)
+        raise ValueError('decode concorrente falhou')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(cache.get,path,(16,16),fail) for _ in range(2)]
+        assert started.wait(timeout=10)
+        release.set()
+        errors=[]
+        for future in futures:
+            with pytest.raises(ValueError,match='decode concorrente falhou') as caught:
+                future.result(timeout=10)
+            errors.append(caught.value)
+    assert len(errors)==2 and not cache._images and cache._bytes==0
 
 
 def test_bounds_distintos_nao_reutilizam_geometria_errada(tmp_path):
