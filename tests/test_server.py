@@ -74,6 +74,23 @@ def test_main_direct_inicia_worker_nativo(monkeypatch):
     assert called == [True]
 
 
+def test_shutdown_server_acorda_monitor_antes_de_parar_servidor(monkeypatch):
+    stop_event = threading.Event()
+    calls = []
+
+    class Server:
+        def shutdown(self):
+            calls.append("shutdown")
+
+    monkeypatch.setattr(server_module, "SERVER_STOP_EVENT", stop_event)
+    monkeypatch.setattr(server_module, "HTTP_SERVER", Server())
+
+    server_module.shutdown_server()
+
+    assert stop_event.is_set()
+    assert calls == ["shutdown"]
+
+
 def test_main_exe_por_padrao_abre_janela_nativa(monkeypatch):
     from autorip import native_window
     called = []

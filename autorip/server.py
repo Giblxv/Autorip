@@ -2383,6 +2383,7 @@ class App:
 
 APP = None
 HTTP_SERVER = None
+SERVER_STOP_EVENT = None
 LAST_CLIENT_SEEN = 0.0
 DIRECT_CLOSING = False
 
@@ -3190,7 +3191,7 @@ def _can_close_idle_browser(app):
 
 
 def serve(port=8765, open_browser=True, status_callback=None):
-    global APP, HTTP_SERVER, LAST_CLIENT_SEEN
+    global APP, HTTP_SERVER, SERVER_STOP_EVENT, LAST_CLIENT_SEEN
     def report(message):
         if status_callback:
             try:
@@ -3259,6 +3260,8 @@ def serve(port=8765, open_browser=True, status_callback=None):
     except OSError:
         panel_file = None
     HTTP_SERVER = srv
+    server_stop_event = threading.Event()
+    SERVER_STOP_EVENT = server_stop_event
     APP.mobile_access = MobileAccess(srv, H)
     if APP.s.mobile_enabled and APP.s.mobile_host:
         try:
@@ -3274,16 +3277,22 @@ def serve(port=8765, open_browser=True, status_callback=None):
     if open_browser:
         def browser_monitor():
             while HTTP_SERVER is srv:
+                # O encerramento explícito deve acordar o monitor sem esperar
+                # o intervalo completo de verificação de inatividade.
+                if server_stop_event.wait(2):
+                    return
                 if (time.monotonic() - LAST_CLIENT_SEEN > 15
                         and _can_close_idle_browser(APP)):
                     srv.shutdown()
                     return
-                time.sleep(2)
         threading.Thread(target=browser_monitor, daemon=True).start()
     try:
         if not DIRECT_CLOSING:
             srv.serve_forever()
     finally:
+        server_stop_event.set()
+        if SERVER_STOP_EVENT is server_stop_event:
+            SERVER_STOP_EVENT = None
         HTTP_SERVER = None
         if panel_file:
             try:
@@ -3377,6 +3386,9 @@ def running_panel_url(timeout=2.0):
 
 def shutdown_server():
     """Solicita o encerramento fora da thread HTTP, como exige BaseServer.shutdown."""
+    stop_event = SERVER_STOP_EVENT
+    if stop_event is not None:
+        stop_event.set()
     srv = HTTP_SERVER
     if srv is not None:
         srv.shutdown()
