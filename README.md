@@ -133,6 +133,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
+- **Ciclo 41:** a importação do Trello valida a estrutura dos cartões e anexos, ignora itens remotos malformados sem interromper os válidos e reconhece JSON com whitespace inicial. [Detalhes](docs/refinements/CYCLE-41-TRELLO-PAYLOAD.md).
 - **0.8.101:** A leitura de linhas PRT rejeita níveis não-zero nos pontos de padding após `n_dots`, incluindo o byte final parcial e os bytes restantes da linha. [Notas](docs/releases/v0.8.101.md).
 - **0.8.100:** **Observação por trabalho** (cliente, pedido): escrita no envio ou no cartão, vai para o relatório CSV e as integrações. **Sair do painel** neste aparelho ou em todos (celular perdido), com a contagem de aparelhos conectados. Motor RIP inalterado. [Notas](docs/releases/v0.8.100.md).
 - **0.8.99:** **Refazer em outro tamanho**: em *Concluídos*, ↻ RIP de novo copia a arte já processada para a fila com outra largura (o original fica arquivado). A pasta de erros também lista as artes salvas na pasta de recuperação e devolve o arquivo certo quando o nome tem caracteres trocados no rótulo. Motor RIP inalterado. [Notas](docs/releases/v0.8.99.md).

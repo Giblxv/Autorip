@@ -269,6 +269,50 @@ def test_trello_anexo_invalido_nao_bloqueia_proximo_do_mesmo_lote(
     assert all("private=nao-expor" not in log for log in logs)
 
 
+def test_trello_payload_malformado_nao_interrompe_anexo_valido(
+        tmp_path, sample_png, monkeypatch):
+    import shutil
+
+    hot = tmp_path / "hot"
+    hot.mkdir()
+    settings = Settings(offline_mode=False, hot_folder=str(hot), trello_key="K",
+                        trello_token="T", trello_in_list="L")
+    cards = [
+        "erro de proxy",
+        {"attachments": {"id": "nao-lista"}},
+        {"attachments": [None, {"id": 7, "name": "invalida.png", "url": "https://trello.com/x"},
+                           {"id": "bom", "name": "valida.png",
+                            "url": "https://trello.com/1/good.png"}]},
+    ]
+    monkeypatch.setattr(integrations, "_req", lambda *_args, **_kwargs: cards)
+    monkeypatch.setattr(integrations, "_download_attachment",
+                        lambda url, path, headers, **kwargs: shutil.copyfile(sample_png, path))
+    logs = []
+
+    assert integrations.pull_trello(settings, set(), logs.append) == 1
+    assert (hot / "valida.png").is_file()
+    assert not list(hot.glob(".trello.*.part"))
+    assert any("formato invalido" in line for line in logs)
+    assert any("campos invalidos" in line for line in logs)
+
+
+def test_req_reconhece_json_com_whitespace(monkeypatch):
+    import io
+
+    class Response(io.BytesIO):
+        headers = {}
+
+        def geturl(self):
+            return "https://example.invalid/"
+
+    class Opener:
+        def open(self, request, timeout):
+            return Response(b" \n [{\"id\": \"card\"}]")
+
+    monkeypatch.setattr(integrations.urllib.request, "build_opener", lambda *_args: Opener())
+    assert integrations._req("https://example.invalid/") == [{"id": "card"}]
+
+
 def test_trello_falha_de_publicacao_nao_registra_anexo_como_baixado(
         tmp_path, sample_png, monkeypatch):
     import shutil
