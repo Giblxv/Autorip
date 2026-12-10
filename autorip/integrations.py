@@ -22,6 +22,25 @@ _TRELLO_SEEN_LIMIT = 10000  # evita crescimento infinito do registro de anexos
 OUTBOX_COUNT_CACHE_SECONDS = 5.0
 
 
+class TrelloMetrics:
+    """Contadores locais do importador Trello, sem payload ou cardinalidade alta."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._invalid_payloads = 0
+
+    def invalid_payload(self):
+        with self._lock:
+            self._invalid_payloads += 1
+
+    def snapshot(self):
+        with self._lock:
+            return {"invalid_payloads": self._invalid_payloads}
+
+
+TRELLO_METRICS = TrelloMetrics()
+
+
 def _trello_seen_path(home):
     return os.path.join(home, "trello_seen.json")
 
@@ -232,22 +251,31 @@ def _download_attachment(url, path, headers, timeout=120, allow_loopback=False):
     return total
 
 
-def _trello_attachments(cards, log):
+def _trello_attachments(cards, log, metric=None):
     """Filtra o payload remoto sem deixar um item inválido parar o worker."""
+    invalid = False
+
+    def mark_invalid(message):
+        nonlocal invalid
+        if not invalid and metric is not None:
+            metric.invalid_payload()
+            invalid = True
+        log(message)
+
     if not isinstance(cards, list):
-        log("Trello: resposta de cartões ignorada (formato invalido).")
+        mark_invalid("Trello: resposta de cartões ignorada (formato invalido).")
         return
     for card in cards:
         if not isinstance(card, dict):
-            log("Trello: cartão ignorado (formato invalido).")
+            mark_invalid("Trello: cartão ignorado (formato invalido).")
             continue
         attachments = card.get("attachments", [])
         if not isinstance(attachments, list):
-            log("Trello: anexos do cartão ignorados (formato invalido).")
+            mark_invalid("Trello: anexos do cartão ignorados (formato invalido).")
             continue
         for attachment in attachments:
             if not isinstance(attachment, dict):
-                log("Trello: anexo ignorado (formato invalido).")
+                mark_invalid("Trello: anexo ignorado (formato invalido).")
                 continue
             identifier = attachment.get("id")
             name = attachment.get("name")
@@ -255,7 +283,7 @@ def _trello_attachments(cards, log):
             if (type(identifier) is not str or not 1 <= len(identifier) <= 128
                     or type(name) is not str or not name
                     or type(url) is not str or not url):
-                log("Trello: anexo ignorado (campos invalidos).")
+                mark_invalid("Trello: anexo ignorado (campos invalidos).")
                 continue
             yield card, attachment
 
@@ -282,7 +310,7 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
     trello_base = urllib.parse.urlsplit(s.trello_base)
     allow_loopback = trello_base.scheme == "http" and _loopback_host(trello_base.hostname or "")
     count = 0
-    for card, attachment in _trello_attachments(cards, log):
+    for card, attachment in _trello_attachments(cards, log, TRELLO_METRICS):
         if _is_offline(s, offline_check):
             return count
         name = safe_filename(attachment["name"])

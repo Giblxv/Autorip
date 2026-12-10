@@ -296,6 +296,43 @@ def test_trello_payload_malformado_nao_interrompe_anexo_valido(
     assert any("campos invalidos" in line for line in logs)
 
 
+def test_trello_metrica_conta_uma_resposta_malformada_por_lote(
+        tmp_path, sample_png, monkeypatch):
+    import shutil
+
+    hot = tmp_path / "hot"
+    hot.mkdir()
+    settings = Settings(offline_mode=False, hot_folder=str(hot), trello_key="K",
+                        trello_token="T", trello_in_list="L")
+    cards = ["erro", {"attachments": {"id": "nao-lista"}},
+             {"attachments": [None, {"id": "bom", "name": "valida.png",
+                                      "url": "https://trello.com/1/good.png"}]}]
+    monkeypatch.setattr(integrations, "_req", lambda *_args, **_kwargs: cards)
+    monkeypatch.setattr(integrations, "_download_attachment",
+                        lambda url, path, headers, **kwargs: shutil.copyfile(sample_png, path))
+    metric = integrations.TrelloMetrics()
+    monkeypatch.setattr(integrations, "TRELLO_METRICS", metric)
+
+    assert integrations.pull_trello(settings, set(), lambda _message: None) == 1
+    assert metric.snapshot() == {"invalid_payloads": 1}
+
+
+def test_trello_metrica_recupera_entre_resposta_invalida_e_valida(
+        tmp_path, monkeypatch):
+    hot = tmp_path / "hot"
+    hot.mkdir()
+    settings = Settings(offline_mode=False, hot_folder=str(hot), trello_key="K",
+                        trello_token="T", trello_in_list="L")
+    responses = iter([{"unexpected": True}, []])
+    monkeypatch.setattr(integrations, "_req", lambda *_args, **_kwargs: next(responses))
+    metric = integrations.TrelloMetrics()
+    monkeypatch.setattr(integrations, "TRELLO_METRICS", metric)
+
+    assert integrations.pull_trello(settings, set(), lambda _message: None) == 0
+    assert integrations.pull_trello(settings, set(), lambda _message: None) == 0
+    assert metric.snapshot() == {"invalid_payloads": 1}
+
+
 def test_req_reconhece_json_com_whitespace(monkeypatch):
     import io
 

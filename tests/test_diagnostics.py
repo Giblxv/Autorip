@@ -1,11 +1,13 @@
 """Pacote de diagnóstico para o suporte, sem segredos."""
 import json
 
+from autorip import integrations
 from autorip import server
 from tests.test_server import panel, request  # noqa: F401  (fixture)
 
 
-def test_diagnostico_sem_segredos(app):
+def test_diagnostico_sem_segredos(app, monkeypatch):
+    monkeypatch.setattr(integrations, "TRELLO_METRICS", integrations.TrelloMetrics())
     app.s.trello_token = "SEGREDO-TRELLO"
     app.s.anthropic_key = "sk-ant-SEGREDO"
     app.s.jira_email = "pessoa@exemplo.com"
@@ -19,6 +21,7 @@ def test_diagnostico_sem_segredos(app):
     assert data["settings"]["trello_token"] == "(definido)" and data["settings"]["notion_token"] == ""
     assert data["settings"]["webhook_url"].startswith("https://hooks.exemplo.com/")
     assert data["settings"]["ai_accounts"] == "1 conta(s)"
+    assert data["trello"] == {"invalid_payloads": 0}
     assert data["version"] == server.__version__ and data["python"]
     assert "output_folder" in data["disk"] and any("linha de teste" in line for line in data["log"])
     assert data["queue"]["limit"] == server.MAX_PENDING_JOBS

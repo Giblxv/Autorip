@@ -2124,6 +2124,7 @@ class App:
                     queue=dict(used=queue_used, limit=MAX_PENDING_JOBS, jobs=jobs),
                     prints_waiting=waiting, disk=disk, settings=settings, log=log,
                     integrations=self._integration_status(),
+                    trello=integrations.TRELLO_METRICS.snapshot(),
                     server=SERVER_METRICS.snapshot())
 
     def list_prints(self):
