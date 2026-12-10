@@ -72,7 +72,8 @@ def day_csv(home, day):
                 text = raw.decode("utf-8-sig")
             except UnicodeDecodeError as exc:
                 text = raw[:exc.start].decode("utf-8-sig")
-            previous_limit = csv.field_size_limit(min(csv.field_size_limit(), CSV_MAX_FIELD_SIZE))
+            previous_limit = csv.field_size_limit()
+            csv.field_size_limit(CSV_MAX_FIELD_SIZE)
             try:
                 reader = csv.reader(io.StringIO(text, newline=""), delimiter=";", strict=True)
                 next(reader, None)

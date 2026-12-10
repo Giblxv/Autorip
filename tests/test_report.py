@@ -70,6 +70,37 @@ def test_leitura_limita_campos_csv_e_restaura_limite_global(tmp_path):
     assert csv.field_size_limit() == original_limit
 
 
+def test_leitura_usa_teto_proprio_mesmo_com_limite_global_menor(tmp_path, monkeypatch):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    value = "x" * (report.CSV_MAX_FIELD_SIZE // 2)
+    path.write_text(
+        ";".join(report.HEADER) + "\n"
+        + "2026-12-08 10:00:00;RIP;" + value + ";arte.PRT;1;1;1;ok\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(csv, "field_size_limit", _limited_csv_field_size(1024))
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert len(result) == 2
+    assert result[1][2] == value
+    assert csv.field_size_limit() == 1024
+
+
+def _limited_csv_field_size(current_limit):
+    def field_size_limit(new_limit=None):
+        nonlocal current_limit
+        if new_limit is None:
+            return current_limit
+        previous = current_limit
+        current_limit = new_limit
+        return previous
+
+    return field_size_limit
+
+
 def test_leitura_respeita_orcamento_total_e_preserva_linhas_completas(tmp_path, monkeypatch):
     folder = tmp_path / "relatorios"
     folder.mkdir()
