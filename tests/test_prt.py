@@ -1,3 +1,5 @@
+import errno
+import hashlib
 import os
 import struct
 import tempfile
@@ -239,5 +241,50 @@ def test_rip_nao_publica_arquivo_se_fsync_falhar(tmp_path, sample_png, monkeypat
     with pytest.raises(OSError, match="sincronizacao"):
         Rip(Settings(dpi_x=300, dpi_y=300, label_enabled=False)).process(
             str(sample_png), str(result), width_cm=2.54)
+    assert not result.exists()
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_writer_completa_gravacoes_parciais_sem_alterar_digest(tmp_path):
+    path = tmp_path / "curtas.PRT"
+    writer = PrtWriter(path, 300, 300, 2, 37, hash_output=True)
+    real_file = writer.f
+
+    class PartialWriter:
+        def __getattr__(self, name):
+            return getattr(real_file, name)
+
+        def write(self, data):
+            return real_file.write(data[:max(1, len(data) // 3)])
+
+    writer.f = PartialWriter()
+    writer.write_block([np.full((2, 37), index % 4, dtype=np.uint8) for index in range(12)])
+    writer.close()
+
+    assert read_header(path)["n_dots"] == 37
+    assert writer.output_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_rip_descarta_saida_quando_escrita_falha_com_disco_cheio(tmp_path, sample_png, monkeypatch):
+    from autorip.config import Settings
+    from autorip.engine import Rip
+
+    write_all = PrtWriter._write_all
+    calls = 0
+
+    def disk_full(writer, data):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError(errno.ENOSPC, "disco cheio")
+        return write_all(writer, data)
+
+    monkeypatch.setattr(PrtWriter, "_write_all", disk_full)
+    result = tmp_path / "sem-disco.PRT"
+    with pytest.raises(OSError) as failure:
+        Rip(Settings(dpi_x=300, dpi_y=300, label_enabled=False)).process(
+            str(sample_png), str(result), width_cm=2.54)
+
+    assert failure.value.errno == errno.ENOSPC
     assert not result.exists()
     assert not list(tmp_path.glob("*.part"))

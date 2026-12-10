@@ -162,12 +162,22 @@ class PrtWriter:
         self.output_sha256 = None
         self.f = open(path, "wb")
         try:
-            self.f.write(header)
+            self._write_all(header)
             if self._digest is not None:
                 self._digest.update(header)
         except BaseException:
             self.f.close()
             raise
+
+    def _write_all(self, data):
+        """Escreve o buffer completo, mesmo que o stream aceite só uma parte."""
+        view = memoryview(data).cast("B")
+        offset = 0
+        while offset < len(view):
+            written = self.f.write(view[offset:])
+            if written is None or written <= 0 or written > len(view) - offset:
+                raise OSError("gravacao PRT interrompida antes do fim do buffer.")
+            offset += written
 
     def write_block(self, planes):
         if self.f.closed:
@@ -194,7 +204,7 @@ class PrtWriter:
                 out[:, index, :] = out[:, previous, :]
         # BufferedWriter aceita o buffer contíguo diretamente; não duplique o bloco.
         buffer = memoryview(out)
-        self.f.write(buffer)
+        self._write_all(buffer)
         if self._digest is not None:
             self._digest.update(buffer)
         self.written += rows
