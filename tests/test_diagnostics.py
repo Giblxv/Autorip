@@ -21,7 +21,8 @@ def test_diagnostico_sem_segredos(app, monkeypatch):
     assert data["settings"]["trello_token"] == "(definido)" and data["settings"]["notion_token"] == ""
     assert data["settings"]["webhook_url"].startswith("https://hooks.exemplo.com/")
     assert data["settings"]["ai_accounts"] == "1 conta(s)"
-    assert data["trello"] == {"invalid_payloads": 0}
+    assert data["trello"] == {"invalid_payloads": 0, "api_failures": 0,
+                               "attachment_download_failures": 0}
     assert data["version"] == server.__version__ and data["python"]
     assert "output_folder" in data["disk"] and any("linha de teste" in line for line in data["log"])
     assert data["queue"]["limit"] == server.MAX_PENDING_JOBS

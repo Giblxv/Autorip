@@ -314,7 +314,8 @@ def test_trello_metrica_conta_uma_resposta_malformada_por_lote(
     monkeypatch.setattr(integrations, "TRELLO_METRICS", metric)
 
     assert integrations.pull_trello(settings, set(), lambda _message: None) == 1
-    assert metric.snapshot() == {"invalid_payloads": 1}
+    assert metric.snapshot() == {"invalid_payloads": 1, "api_failures": 0,
+                                 "attachment_download_failures": 0}
 
 
 def test_trello_metrica_recupera_entre_resposta_invalida_e_valida(
@@ -330,7 +331,42 @@ def test_trello_metrica_recupera_entre_resposta_invalida_e_valida(
 
     assert integrations.pull_trello(settings, set(), lambda _message: None) == 0
     assert integrations.pull_trello(settings, set(), lambda _message: None) == 0
-    assert metric.snapshot() == {"invalid_payloads": 1}
+    assert metric.snapshot() == {"invalid_payloads": 1, "api_failures": 0,
+                                 "attachment_download_failures": 0}
+
+
+def test_trello_metrica_separa_falha_http_da_api(tmp_path, monkeypatch):
+    settings = Settings(offline_mode=False, hot_folder=str(tmp_path),
+                        trello_key="K", trello_token="T", trello_in_list="L")
+    metric = integrations.TrelloMetrics()
+    monkeypatch.setattr(integrations, "TRELLO_METRICS", metric)
+
+    def fail(*_args, **_kwargs):
+        raise integrations.urllib.error.HTTPError(
+            "https://trello.com/1/lists/L/cards", 429, "rate limit", {}, None)
+
+    monkeypatch.setattr(integrations, "_req", fail)
+    with pytest.raises(integrations.urllib.error.HTTPError):
+        integrations.pull_trello(settings, set(), lambda _message: None)
+    assert metric.snapshot() == {"invalid_payloads": 0, "api_failures": 1,
+                                 "attachment_download_failures": 0}
+
+
+def test_trello_metrica_separa_falha_de_download(tmp_path, monkeypatch):
+    settings = Settings(offline_mode=False, hot_folder=str(tmp_path),
+                        trello_key="K", trello_token="T", trello_in_list="L")
+    metric = integrations.TrelloMetrics()
+    monkeypatch.setattr(integrations, "TRELLO_METRICS", metric)
+    cards = [{"name": "Pedido", "attachments": [{
+        "id": "bad", "name": "pedido.png", "url": "https://trello.com/1/file.png"}]}]
+    monkeypatch.setattr(integrations, "_req", lambda *_args, **_kwargs: cards)
+    monkeypatch.setattr(integrations, "_download_attachment",
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                            ValueError("arquivo invalido")))
+
+    assert integrations.pull_trello(settings, set(), lambda _message: None) == 0
+    assert metric.snapshot() == {"invalid_payloads": 0, "api_failures": 0,
+                                 "attachment_download_failures": 1}
 
 
 def test_req_reconhece_json_com_whitespace(monkeypatch):

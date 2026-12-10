@@ -28,14 +28,26 @@ class TrelloMetrics:
     def __init__(self):
         self._lock = threading.Lock()
         self._invalid_payloads = 0
+        self._api_failures = 0
+        self._attachment_download_failures = 0
 
     def invalid_payload(self):
         with self._lock:
             self._invalid_payloads += 1
 
+    def api_failure(self):
+        with self._lock:
+            self._api_failures += 1
+
+    def attachment_download_failure(self):
+        with self._lock:
+            self._attachment_download_failures += 1
+
     def snapshot(self):
         with self._lock:
-            return {"invalid_payloads": self._invalid_payloads}
+            return {"invalid_payloads": self._invalid_payloads,
+                    "api_failures": self._api_failures,
+                    "attachment_download_failures": self._attachment_download_failures}
 
 
 TRELLO_METRICS = TrelloMetrics()
@@ -305,8 +317,12 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
     os.makedirs(s.hot_folder, exist_ok=True)
     if _is_offline(s, offline_check):
         return 0
-    cards = _req(_trello(s, f"/lists/{s.trello_in_list}/cards", attachments="true",
-                         attachment_fields="name,url,id"), headers=_trello_headers(s))
+    try:
+        cards = _req(_trello(s, f"/lists/{s.trello_in_list}/cards", attachments="true",
+                             attachment_fields="name,url,id"), headers=_trello_headers(s))
+    except (urllib.error.HTTPError, urllib.error.URLError):
+        TRELLO_METRICS.api_failure()
+        raise
     trello_base = urllib.parse.urlsplit(s.trello_base)
     allow_loopback = trello_base.scheme == "http" and _loopback_host(trello_base.hostname or "")
     count = 0
@@ -331,6 +347,7 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
             try:
                 _download_attachment(url, temporary, headers, allow_loopback=allow_loopback)
             except Exception as exc:
+                TRELLO_METRICS.attachment_download_failure()
                 # Um anexo invalido nao bloqueia os proximos; falhas no disco
                 # ao publicar/registrar recibos permanecem fatais.
                 log(f"Trello: anexo ignorado por falha no download ({type(exc).__name__}).")
