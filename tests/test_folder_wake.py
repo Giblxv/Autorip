@@ -154,6 +154,49 @@ def test_observer_encerrado_e_recriado_no_proximo_ciclo(tmp_path, monkeypatch):
         wake.close()
 
 
+def test_eventos_perdidos_acordam_varredura_de_reconciliacao(tmp_path, monkeypatch):
+    events = types.ModuleType("watchdog.events")
+    observers = types.ModuleType("watchdog.observers")
+    watchdog_package = types.ModuleType("watchdog")
+    watchdog_package.__path__ = []
+    events.FileSystemEventHandler = type("FileSystemEventHandler", (), {})
+
+    class FakeObserver:
+        def __init__(self):
+            self.alive = False
+            self.handler = None
+
+        def is_alive(self):
+            return self.alive
+
+        def schedule(self, handler, _path, recursive=False):
+            assert recursive is False
+            self.handler = handler
+
+        def start(self):
+            self.alive = True
+
+        def stop(self):
+            self.alive = False
+
+        def join(self, timeout=None):
+            pass
+
+    observers.Observer = FakeObserver
+    monkeypatch.setitem(sys.modules, "watchdog", watchdog_package)
+    monkeypatch.setitem(sys.modules, "watchdog.events", events)
+    monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
+
+    wake = watcher.FolderWake()
+    try:
+        assert wake.watch(tmp_path) is True
+        assert wake.wait(0) is False
+        wake._observer.handler.on_events_lost(object())
+        assert wake.wait(0.01) is True
+    finally:
+        wake.close()
+
+
 def test_falha_ao_iniciar_observer_faz_join_antes_do_retry(tmp_path, monkeypatch):
     events = types.ModuleType("watchdog.events")
     observers = types.ModuleType("watchdog.observers")

@@ -100,6 +100,14 @@ class FolderWake:
             def on_any_event(self, _event):
                 event.set()
 
+            def on_events_lost(self, _event):
+                # Um overflow do buffer nativo (inotify ou
+                # ReadDirectoryChangesW) invalida a sequência de eventos já
+                # recebida. A varredura completa é a forma segura de
+                # reconciliar a hot-folder; não dependemos de um nome
+                # específico que pode ter sido perdido.
+                event.set()
+
         observer = Observer()
         try:
             observer.schedule(_Handler(), path, recursive=False)
