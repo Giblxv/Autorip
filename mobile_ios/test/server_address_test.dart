@@ -45,6 +45,41 @@ void main() {
         expect(ServerAddress.tryParse(value), isNull, reason: value);
       }
     });
+
+    test('allows only same-origin panel navigation', () {
+      final address = ServerAddress.tryParse('http://autorip.local:8765')!;
+
+      expect(
+        address.allowsNavigation(
+          Uri.parse('http://AUTORIP.local:8765/fila?x=1#job'),
+        ),
+        isTrue,
+      );
+      expect(
+        address.allowsNavigation(Uri.parse('http://autorip.local.evil:8765/')),
+        isFalse,
+      );
+      expect(
+        address.allowsNavigation(Uri.parse('http://autorip.local:8766/')),
+        isFalse,
+      );
+      expect(
+        ServerAddress.tryParse('http://autorip.local')!.allowsNavigation(
+          Uri.parse('http://autorip.local:80/fila'),
+        ),
+        isTrue,
+      );
+      expect(
+        address.allowsNavigation(Uri.parse('https://autorip.local:8765/')),
+        isFalse,
+      );
+      expect(
+        address.allowsNavigation(
+          Uri.parse('http://user:pass@autorip.local:8765/'),
+        ),
+        isFalse,
+      );
+    });
   });
 
   test('promotes a server, removes duplicates and keeps only five entries', () {

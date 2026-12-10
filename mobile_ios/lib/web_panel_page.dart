@@ -54,7 +54,7 @@ class _WebPanelPageState extends State<WebPanelPage> {
           },
           onNavigationRequest: (request) {
             final uri = Uri.tryParse(request.url);
-            if (uri == null || !{'http', 'https'}.contains(uri.scheme)) {
+            if (uri == null || !widget.address.allowsNavigation(uri)) {
               return NavigationDecision.prevent;
             }
             return NavigationDecision.navigate;

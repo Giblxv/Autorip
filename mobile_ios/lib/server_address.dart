@@ -10,6 +10,23 @@ class ServerAddress {
   /// Root URI loaded by the embedded AutoRIP panel.
   Uri get panelUri => Uri.parse('$value/');
 
+  /// Whether a WebView navigation stays on this server's origin.
+  ///
+  /// Panel links may change paths, queries or fragments, but must not move
+  /// credentials or the session to another scheme, host or port.
+  bool allowsNavigation(Uri target) {
+    final base = panelUri;
+    return target.scheme.toLowerCase() == base.scheme.toLowerCase() &&
+        target.host.toLowerCase() == base.host.toLowerCase() &&
+        _effectivePort(target) == _effectivePort(base) &&
+        target.userInfo.isEmpty;
+  }
+
+  static int _effectivePort(Uri uri) {
+    if (uri.port != 0) return uri.port;
+    return uri.scheme.toLowerCase() == 'https' ? 443 : 80;
+  }
+
   static const _invalidMessage =
       'Informe um endereço HTTP(S) válido, sem usuário, senha, query ou fragmento.';
   static const _insecureRemoteMessage =
