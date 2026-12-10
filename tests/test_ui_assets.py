@@ -207,3 +207,13 @@ def test_atalhos_de_teclado_ignoram_campos_e_dialogos(panel):  # noqa: F811
     assert 'e.key==="?"' in html and 'e.key==="/"' in html and '$("file").click()' in html
     assert '/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)' in html and 'document.querySelector("dialog[open]")' in html
     assert "<kbd>?</kbd> ajuda" in html
+
+
+def test_painel_indica_corpos_http_incompletos_por_causa(panel):
+    html = request(panel, "/")[1].decode("utf-8")
+    assert 'id="httpIncomplete"' in html
+    assert 'renderHTTPIncomplete(d.server)' in html
+    assert 'incomplete_bodies' in html
+    assert 'premature_eof_bodies' in html
+    assert 'body_timeouts' in html
+    assert 'role="status" aria-live="polite"' in html
