@@ -59,6 +59,11 @@ def cached_count(path):
         if key in _cache:
             return _cache[key]
     with _count_lock:                      # um arquivo grande por vez
+        # Outra thread pode ter contado o mesmo arquivo enquanto esperávamos
+        # pelo lock; não repita uma leitura grande já publicada no cache.
+        with _cache_lock:
+            if key in _cache:
+                return _cache[key]
         result = count_drops(path)
     with _cache_lock:
         if len(_cache) >= 64:

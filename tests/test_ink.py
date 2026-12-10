@@ -70,6 +70,27 @@ def test_cache_e_endpoint(panel, app, sample_png, monkeypatch):  # noqa: F811
     assert request(panel, "/api/prints/ink?name=nada.PRT", headers=headers)[0] == 404
 
 
+def test_cache_coalesce_contagens_concorrentes(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+
+    path = tmp_path / "concorrente.PRT"
+    path.write_bytes(b"placeholder")
+    calls = []
+
+    def count(_path):
+        calls.append(_path)
+        time.sleep(0.05)  # mantém as demais threads esperando pelo lock
+        return {"n_rows": 1, "n_dots": 1, "levels": [[0, 0, 0]]}
+
+    monkeypatch.setattr(ink, "count_drops", count)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: ink.cached_count(str(path)), range(8)))
+
+    assert len(calls) == 1
+    assert all(result == results[0] for result in results)
+
+
 def test_volumes_validados():
     with pytest.raises(ValueError):
         Settings(ink_drop_small_pl=-1.0).validate()
