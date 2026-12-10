@@ -540,6 +540,10 @@ class App:
         # O worker de integrações pode estar aguardando o próximo polling;
         # um evento próprio permite acordá-lo durante o encerramento do painel.
         self._integration_stop_event = threading.Event()
+        self._integration_thread = None
+        self._integration_state_lock = threading.Lock()
+        self._integration_shutdown_requested_at = None
+        self._integration_stopped_at = None
         self.auto = self.s.auto_mode
         self.jobs, self.log_lines, self.tokens = [], [], SessionTokens()
         self.q = queue.Queue()
@@ -1836,29 +1840,68 @@ class App:
             self._release_source(path)
             self._finish_output_use()
 
+    def _request_integration_shutdown(self):
+        state_lock = getattr(self, "_integration_state_lock", None)
+        if state_lock is None:
+            self._integration_stop_event.set()
+            return
+        with state_lock:
+            if self._integration_shutdown_requested_at is None:
+                self._integration_shutdown_requested_at = time.monotonic()
+        self._integration_stop_event.set()
+
+    def _integration_status(self):
+        state_lock = getattr(self, "_integration_state_lock", None)
+        if state_lock is None:
+            requested_at = stopped_at = None
+        else:
+            with state_lock:
+                requested_at = self._integration_shutdown_requested_at
+                stopped_at = self._integration_stopped_at
+        thread = getattr(self, "_integration_thread", None)
+        running = bool(thread and thread.is_alive())
+        latency_ms = None
+        if requested_at is not None and stopped_at is not None:
+            latency_ms = round(max(0.0, stopped_at - requested_at) * 1000, 3)
+        return {
+            "running": running,
+            "shutdown_requested": requested_at is not None,
+            "shutdown_complete": requested_at is not None and stopped_at is not None,
+            "shutdown_latency_ms": latency_ms,
+        }
+
     def _trello_loop(self):
         seen = set()
         stop_event = self._integration_stop_event
-        while not stop_event.is_set():
-            try:
+        try:
+            while not stop_event.is_set():
+                try:
+                    with self.settings_lock:
+                        settings = self.s
+                    if not settings.offline_mode:
+                        offline_check = lambda: self.s.offline_mode
+                        integrations.outbox_flush(settings, self.home, self.log, offline_check=offline_check)
+                        integrations.pull_trello(settings, seen, self.log,
+                                                offline_check=offline_check, seen_home=self.home)
+                except Exception as e: self.log(f"Integracao/entrada: falhou ({type(e).__name__})")
                 with self.settings_lock:
-                    settings = self.s
-                if not settings.offline_mode:
-                    offline_check = lambda: self.s.offline_mode
-                    integrations.outbox_flush(settings, self.home, self.log, offline_check=offline_check)
-                    integrations.pull_trello(settings, seen, self.log,
-                                            offline_check=offline_check, seen_home=self.home)
-            except Exception as e: self.log(f"Integracao/entrada: falhou ({type(e).__name__})")
-            with self.settings_lock:
-                poll_seconds = self.s.poll_seconds
-            stop_event.wait(max(10, poll_seconds * 5))
+                    poll_seconds = self.s.poll_seconds
+                stop_event.wait(max(10, poll_seconds * 5))
+        finally:
+            state_lock = getattr(self, "_integration_state_lock", None)
+            if state_lock is not None and stop_event.is_set():
+                with state_lock:
+                    if self._integration_stopped_at is None:
+                        self._integration_stopped_at = time.monotonic()
 
     def _wake_message(self, active, poll_seconds):
         return "Hot folder: " + ("eventos do sistema ativos (reação imediata)" if active
                                  else f"verificação a cada {max(0.5, poll_seconds):g} s")
 
     def _watch(self):
-        threading.Thread(target=self._trello_loop, daemon=True).start()
+        self._integration_thread = threading.Thread(target=self._trello_loop,
+                                                     name="autorip-integrations", daemon=True)
+        self._integration_thread.start()
         wake = self._wake
         while True:
             try:
@@ -2080,6 +2123,7 @@ class App:
                     frozen=bool(getattr(sys, "frozen", False)), libraries=versions,
                     queue=dict(used=queue_used, limit=MAX_PENDING_JOBS, jobs=jobs),
                     prints_waiting=waiting, disk=disk, settings=settings, log=log,
+                    integrations=self._integration_status(),
                     server=SERVER_METRICS.snapshot())
 
     def list_prints(self):
@@ -3294,7 +3338,7 @@ def serve(port=8765, open_browser=True, status_callback=None):
         if not DIRECT_CLOSING:
             srv.serve_forever()
     finally:
-        APP._integration_stop_event.set()
+        APP._request_integration_shutdown()
         server_stop_event.set()
         if SERVER_STOP_EVENT is server_stop_event:
             SERVER_STOP_EVENT = None
@@ -3391,9 +3435,13 @@ def running_panel_url(timeout=2.0):
 
 def shutdown_server():
     """Solicita o encerramento fora da thread HTTP, como exige BaseServer.shutdown."""
-    integration_stop = getattr(APP, "_integration_stop_event", None)
-    if integration_stop is not None:
-        integration_stop.set()
+    request_integration_shutdown = getattr(APP, "_request_integration_shutdown", None)
+    if request_integration_shutdown is not None:
+        request_integration_shutdown()
+    else:
+        integration_stop = getattr(APP, "_integration_stop_event", None)
+        if integration_stop is not None:
+            integration_stop.set()
     stop_event = SERVER_STOP_EVENT
     if stop_event is not None:
         stop_event.set()
