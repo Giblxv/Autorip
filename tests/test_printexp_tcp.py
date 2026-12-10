@@ -1,6 +1,7 @@
 """Envio experimental do PRT ao receptor TCP do PrintExp (receptor simulado em 127.0.0.1)."""
 import json
 import socket
+import struct
 import threading
 
 import pytest
@@ -99,6 +100,38 @@ def test_envio_interrompido_avisa_para_nao_reenviar(prt):
         def sendall(self, _): raise ConnectionResetError()
     with pytest.raises(tcp.SendError, match="Não reenvie"):
         tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: Broken())
+
+
+def test_receptor_tcp_reinicia_apos_receber_parte_do_prt(tmp_path):
+    path = tmp_path / "grande.PRT"
+    path.write_bytes(b"P" * (32 * 1024 * 1024))
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    received = threading.Event()
+    received_bytes = []
+
+    def reset_after_partial_receive():
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(5)
+            chunk = connection.recv(65536)
+            received_bytes.append(len(chunk))
+            received.set()
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+    receiver = threading.Thread(target=reset_after_partial_receive, daemon=True)
+    receiver.start()
+    try:
+        with pytest.raises(tcp.SendError, match="O envio parou em .*Não reenvie"):
+            tcp.send_file(str(path), "127.0.0.1", port)
+    finally:
+        listener.close()
+        receiver.join(5)
+
+    assert received.wait(1)
+    assert 0 < received_bytes[0] < path.stat().st_size
 
 
 def test_detecta_prt_truncado_durante_o_envio(prt):
