@@ -2490,6 +2490,8 @@ class ServerMetrics:
         self._client_disconnects = 0
         self._header_timeouts = 0
         self._incomplete_bodies = 0
+        self._premature_eof_bodies = 0
+        self._body_timeouts = 0
         self._internal_errors = 0
         self._responses = {}
         self._asset_requests = 0
@@ -2522,9 +2524,19 @@ class ServerMetrics:
             self._header_timeouts += 1
 
     def incomplete_body(self):
-        """Registra EOF antes do Content-Length declarado, sem dados do cliente."""
+        """Registra qualquer corpo que não terminou no Content-Length declarado."""
         with self._lock:
             self._incomplete_bodies += 1
+
+    def premature_eof_body(self):
+        """Registra EOF antes do Content-Length declarado."""
+        with self._lock:
+            self._premature_eof_bodies += 1
+
+    def body_timeout(self):
+        """Registra corpo interrompido pelo prazo total de leitura."""
+        with self._lock:
+            self._body_timeouts += 1
 
     def internal_error(self):
         with self._lock:
@@ -2559,6 +2571,8 @@ class ServerMetrics:
                 "client_disconnects": self._client_disconnects,
                 "header_timeouts": self._header_timeouts,
                 "incomplete_bodies": self._incomplete_bodies,
+                "premature_eof_bodies": self._premature_eof_bodies,
+                "body_timeouts": self._body_timeouts,
                 "internal_errors": self._internal_errors,
                 "responses": dict(sorted(self._responses.items())),
                 "assets": {
@@ -3050,6 +3064,10 @@ class H(BaseHTTPRequestHandler):
         finally:
             if self.rfile.incomplete:
                 SERVER_METRICS.incomplete_body()
+                if self.rfile.premature_eof:
+                    SERVER_METRICS.premature_eof_body()
+                if self.rfile.timed_out:
+                    SERVER_METRICS.body_timeout()
             self.rfile = raw
             SERVER_METRICS.end()
 
@@ -3491,6 +3509,8 @@ class _RequestBody:
         self._connection = connection
         self._pending = bytearray()
         self._incomplete = False
+        self._premature_eof = False
+        self._timed_out = False
         self._deadline = time.monotonic() + REQUEST_BODY_GRACE_SECONDS + (
             length / REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND)
 
@@ -3513,6 +3533,7 @@ class _RequestBody:
                 continue
             remaining_time = self._deadline - time.monotonic()
             if remaining_time <= 0:
+                self._timed_out = True
                 raise socket.timeout("Prazo total para leitura do corpo HTTP excedido.")
             previous_timeout = None
             if self._connection is not None:
@@ -3520,12 +3541,17 @@ class _RequestBody:
                 self._connection.settimeout(
                     remaining_time if previous_timeout is None else min(previous_timeout, remaining_time))
             try:
-                chunk = read_once(wanted - received)
+                try:
+                    chunk = read_once(wanted - received)
+                except socket.timeout:
+                    self._timed_out = True
+                    raise
             finally:
                 if self._connection is not None:
                     self._connection.settimeout(previous_timeout)
             if not chunk:
                 self._incomplete = True
+                self._premature_eof = True
                 break
             chunk = bytes(chunk)
             take = min(wanted - received, len(chunk))
@@ -3541,8 +3567,18 @@ class _RequestBody:
 
     @property
     def incomplete(self):
-        """Indica que o socket terminou antes de entregar o corpo declarado."""
-        return self._incomplete
+        """Indica que o corpo não terminou por EOF ou pelo prazo total."""
+        return self._incomplete or self._timed_out
+
+    @property
+    def premature_eof(self):
+        """Indica EOF antes de entregar o corpo declarado."""
+        return self._premature_eof
+
+    @property
+    def timed_out(self):
+        """Indica que o prazo total expirou durante a leitura do corpo."""
+        return self._timed_out
 
     def drain(self, limit):
         if self.remaining > limit:

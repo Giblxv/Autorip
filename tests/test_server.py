@@ -297,6 +297,9 @@ def test_corpo_http_expira_mesmo_com_bytes_lentos_e_restaura_timeout(monkeypatch
         body.read(3)
 
     assert body.remaining == 1
+    assert body.incomplete is True
+    assert body.premature_eof is False
+    assert body.timed_out is True
     assert connection.gettimeout() == 180.0
 
 
@@ -323,6 +326,8 @@ def test_corpo_http_marca_eof_antes_do_content_length():
 
     assert body.read() == b"abc"
     assert body.incomplete is True
+    assert body.premature_eof is True
+    assert body.timed_out is False
 
 
 def test_post_conta_corpo_incompleto_uma_vez():
@@ -344,6 +349,44 @@ def test_post_conta_corpo_incompleto_uma_vez():
     assert handler.rfile is original
     snapshot = metrics.snapshot()
     assert snapshot["incomplete_bodies"] == 1
+    assert snapshot["premature_eof_bodies"] == 1
+    assert snapshot["body_timeouts"] == 0
+    assert snapshot["started"] == snapshot["completed"] == 1
+
+
+def test_post_classifica_timeout_de_corpo_sem_confundir_com_eof(monkeypatch):
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    monkeypatch.setattr(server_module, "REQUEST_BODY_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr(server_module, "REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND", 1)
+    handler = object.__new__(server_module.H)
+    handler.headers = {"Content-Length": "5"}
+    handler.rfile = io.BytesIO(b"")
+    handler.close_connection = False
+
+    class TimeoutReader:
+        def read(self, _size):
+            raise AssertionError("o leitor deveria usar read1")
+
+        def read1(self, _size):
+            raise socket.timeout("prazo expirado")
+
+    handler.rfile = TimeoutReader()
+    handler._do_post = lambda: handler.rfile.read()
+    original = handler.rfile
+
+    try:
+        handler.do_POST()
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert handler.close_connection is True
+    assert handler.rfile is original
+    snapshot = metrics.snapshot()
+    assert snapshot["incomplete_bodies"] == 1
+    assert snapshot["premature_eof_bodies"] == 0
+    assert snapshot["body_timeouts"] == 1
     assert snapshot["started"] == snapshot["completed"] == 1
 
 
@@ -378,6 +421,8 @@ def test_metricas_contam_timeouts_de_cabecalho_sem_payload():
     snapshot = metrics.snapshot()
     assert snapshot["header_timeouts"] == 1
     assert snapshot["incomplete_bodies"] == 0
+    assert snapshot["premature_eof_bodies"] == 0
+    assert snapshot["body_timeouts"] == 0
     assert "paths" not in snapshot and "payloads" not in snapshot
 
 

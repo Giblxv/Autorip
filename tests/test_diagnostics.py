@@ -56,6 +56,8 @@ def test_diagnostico_expoe_metricas_de_servidor_sem_segredos(app, monkeypatch):
         "client_disconnects": 1,
         "header_timeouts": 0,
         "incomplete_bodies": 0,
+        "premature_eof_bodies": 0,
+        "body_timeouts": 0,
         "internal_errors": 1,
         "responses": {"200": 1},
         "assets": {
