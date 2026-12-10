@@ -66,6 +66,12 @@ def test_parametros_invalidos_rejeitados(kwargs):
         nest_layout([piece('a', 2, 3)], **kwargs)
 
 
+@pytest.mark.parametrize('rotation', [0.5, 90.5, '90.5'])
+def test_auto_pack_rejeita_rotacao_fracionaria_sem_truncar(rotation):
+    with pytest.raises(ValueError, match='rotação'):
+        auto_pack([piece('a', 2, 3, rotation=rotation)], 10, 0, 0)
+
+
 @pytest.mark.parametrize('field', ['width_cm', 'height_cm', 'x_cm', 'y_cm'])
 @pytest.mark.parametrize('value', [float('nan'), float('inf')])
 def test_verificador_rejeita_valores_nao_finitos(field, value):

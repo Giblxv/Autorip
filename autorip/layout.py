@@ -52,9 +52,14 @@ class LayoutItem:
     selected: bool = False
 
     def normalized(self) -> "LayoutItem":
-        rotation = int(self.rotation) % 360
-        if rotation not in (0, 90, 180, 270):
+        try:
+            raw_rotation = float(self.rotation)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("A rotação precisa ser 0, 90, 180 ou 270 graus.") from exc
+        if (not math.isfinite(raw_rotation) or not raw_rotation.is_integer()
+                or raw_rotation % 90):
             raise ValueError("A rotação precisa ser 0, 90, 180 ou 270 graus.")
+        rotation = int(raw_rotation) % 360
         if not all(math.isfinite(float(v)) for v in (self.width_cm, self.height_cm, self.x_cm, self.y_cm)):
             raise ValueError("As dimensões e posições precisam ser números finitos.")
         if self.width_cm <= 0 or self.height_cm <= 0:
