@@ -247,7 +247,61 @@ def test_falha_no_sidecar_nao_derruba_impressao(tmp_path, monkeypatch, caplog):
     out = tmp_path / "saida"
     out.mkdir()
     (out / "a.PRT.meta.json").write_text("{}")
-    monkeypatch.setattr(print_agent.shutil, "move", lambda *a: (_ for _ in ()).throw(PermissionError("preso")))
+    monkeypatch.setattr(print_agent.os, "link", lambda *a: (_ for _ in ()).throw(PermissionError("preso")))
     with caplog.at_level(logging.WARNING):
         assert print_agent.move_sidecar(out / "a.PRT", tmp_path / "a.PRT", logging.getLogger("t")) is False
     assert "não acompanharam" in caplog.text
+
+
+def test_sidecar_nao_substitui_destino_criado_concorrentemente(tmp_path, monkeypatch):
+    out, printed = tmp_path / "saida", tmp_path / "impressos"
+    out.mkdir(); printed.mkdir()
+    source = out / "arte.PRT"
+    sidecar = out / "arte.PRT.meta.json"
+    destination = printed / "arte.PRT"
+    target = printed / "arte.PRT.meta.json"
+    source.write_bytes(b"prt")
+    sidecar.write_text("novo", encoding="utf-8")
+    original_link = print_agent.os.link
+    created = False
+
+    def competing_link(source_path, destination_path):
+        nonlocal created
+        if not created:
+            target.write_text("concorrente", encoding="utf-8")
+            created = True
+        return original_link(source_path, destination_path)
+
+    monkeypatch.setattr(print_agent.os, "link", competing_link)
+    assert print_agent.move_sidecar(source, destination, logging.getLogger("t")) is False
+    assert target.read_text(encoding="utf-8") == "concorrente"
+    assert sidecar.read_text(encoding="utf-8") == "novo"
+
+
+def test_sidecar_cross_volume_publica_temporario_sem_sobrescrever(tmp_path, monkeypatch):
+    out, printed = tmp_path / "saida", tmp_path / "impressos"
+    out.mkdir(); printed.mkdir()
+    source = out / "arte.PRT"
+    sidecar = out / "arte.PRT.meta.json"
+    destination = printed / "arte.PRT"
+    source.write_bytes(b"prt")
+    sidecar.write_bytes(b"metadata")
+    original_rename = paths._rename_noreplace
+    seen = []
+
+    def cross_device(*_args):
+        raise OSError(errno.EXDEV, "cross-device")
+
+    def observed_rename(part, final):
+        seen.append((part, final))
+        assert open(part, "rb").read() == b"metadata"
+        return original_rename(part, final)
+
+    monkeypatch.setattr(print_agent.os, "link", cross_device)
+    monkeypatch.setattr(paths, "_rename_noreplace", observed_rename)
+    assert print_agent.move_sidecar(source, destination, logging.getLogger("t")) is True
+    target = destination.with_name(destination.name + ".meta.json")
+    assert target.read_bytes() == b"metadata"
+    assert not sidecar.exists()
+    assert len(seen) == 1
+    assert not list(printed.glob(".print-agent-meta-*.part"))

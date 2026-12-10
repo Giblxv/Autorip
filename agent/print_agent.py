@@ -499,13 +499,37 @@ def move_unique(source: Path, destination_dir: Path) -> Path:
 
 
 def move_sidecar(source: Path, destination: Path, log: logging.Logger) -> bool:
-    """Leva o .meta.json do AutoRIP junto com o PRT impresso. Nunca falha a impressão já confirmada."""
+    """Leva o .meta.json junto do PRT sem substituir metadados concorrentes."""
     sidecar = source.with_name(source.name + ".meta.json")
     target = destination.with_name(destination.name + ".meta.json")
     try:
         if sidecar.is_symlink() or not sidecar.is_file() or target.exists():
             return False
-        shutil.move(str(sidecar), str(target))
+        try:
+            # No mesmo volume, o hard-link reserva o destino atomicamente antes
+            # de remover a origem; o teste target.exists() sozinho tinha corrida.
+            os.link(sidecar, target)
+        except FileExistsError:
+            return False
+        except OSError as link_error:
+            if link_error.errno != errno.EXDEV:
+                raise
+            fd, temporary_name = tempfile.mkstemp(
+                prefix=".print-agent-meta-", suffix=".part", dir=target.parent
+            )
+            temporary = Path(temporary_name)
+            try:
+                with sidecar.open("rb") as origin, os.fdopen(fd, "wb") as output:
+                    shutil.copyfileobj(origin, output, 1024 * 1024)
+                    output.flush()
+                    os.fsync(output.fileno())
+                try:
+                    _path_helpers._rename_noreplace(str(temporary), str(target))
+                except FileExistsError:
+                    return False
+            finally:
+                temporary.unlink(missing_ok=True)
+        sidecar.unlink()
         return True
     except OSError as exc:
         log.warning("Metadados de %s não acompanharam o PRT (%s).", source.name, type(exc).__name__)
