@@ -288,3 +288,61 @@ def test_rip_descarta_saida_quando_escrita_falha_com_disco_cheio(tmp_path, sampl
     assert failure.value.errno == errno.ENOSPC
     assert not result.exists()
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_rip_descarta_temporario_quando_cabecalho_encontra_disco_cheio(
+        tmp_path, sample_png, monkeypatch):
+    write_all = PrtWriter._write_all
+
+    def disk_full_on_header(writer, data):
+        if writer.f.tell() == 0:
+            raise OSError(errno.ENOSPC, "disco cheio no cabecalho")
+        return write_all(writer, data)
+
+    monkeypatch.setattr(PrtWriter, "_write_all", disk_full_on_header)
+    from autorip.config import Settings
+    from autorip.engine import Rip
+
+    result = tmp_path / "sem-cabecalho.PRT"
+    with pytest.raises(OSError) as failure:
+        Rip(Settings(dpi_x=300, dpi_y=300, label_enabled=False)).process(
+            str(sample_png), str(result), width_cm=2.54)
+
+    assert failure.value.errno == errno.ENOSPC
+    assert not result.exists()
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_rip_descarta_temporario_quando_flush_final_encontra_disco_cheio(
+        tmp_path, sample_png, monkeypatch):
+    from autorip import prt
+    from autorip.config import Settings
+    from autorip.engine import Rip
+
+    real_open = open
+
+    class FlushFails:
+        def __init__(self, stream):
+            self._stream = stream
+
+        def __getattr__(self, name):
+            return getattr(self._stream, name)
+
+        def flush(self):
+            raise OSError(errno.ENOSPC, "disco cheio no flush final")
+
+    def open_with_failing_flush(path, mode="r", *args, **kwargs):
+        stream = real_open(path, mode, *args, **kwargs)
+        if mode == "wb" and str(path).endswith(".part"):
+            return FlushFails(stream)
+        return stream
+
+    monkeypatch.setattr(prt, "open", open_with_failing_flush, raising=False)
+    result = tmp_path / "sem-flush-final.PRT"
+    with pytest.raises(OSError) as failure:
+        Rip(Settings(dpi_x=300, dpi_y=300, label_enabled=False)).process(
+            str(sample_png), str(result), width_cm=2.54)
+
+    assert failure.value.errno == errno.ENOSPC
+    assert not result.exists()
+    assert not list(tmp_path.glob("*.part"))
