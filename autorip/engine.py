@@ -12,7 +12,7 @@ from PIL import ImageCms, ImageDraw, ImageFont, ImageOps
 from . import ink_curves
 from .imaging import Image
 from scipy import ndimage as ndi
-from .config import Settings, WHITE_DROP_LEVELS
+from .config import Settings, WHITE_DROP_LEVELS, LABEL_COLORS
 from .prt import PrtWriter, plane_bytes_for, HEADER_SIZE
 from .paths import move_unique, publish_unique_file
 from . import morph
@@ -1518,6 +1518,9 @@ class Rip:
     def _make_labels(self, name, w_cm, h_cm, n_dots, top, art_rows, bot):
         s = self.s
         text = f"{name} {w_cm:.3f} x {h_cm:.3f} cm".replace(f"{w_cm:.3f}", f"{w_cm:.3f}".replace(".", ",")).replace(f"{h_cm:.3f}", f"{h_cm:.3f}".replace(".", ","))
+        operator = getattr(self, "label_operator", "")
+        if operator:
+            text = f"{text} - {operator}"      # conta logada no AutoRIP
         try: font = ImageFont.load_default(size=28)
         except TypeError: font = ImageFont.load_default()
         probe = ImageDraw.Draw(Image.new("L", (1, 1)))
@@ -1888,13 +1891,15 @@ class Rip:
                         lvl = np.where(lvl > 0, np.uint8(drop), np.uint8(0))
                     for pidx in self._white_layer_planes():
                         planes[pidx] = lvl
-        for (ly, lx, lab) in labels:                 # etiqueta em K (plano 0)
+        label_channels = LABEL_COLORS.get(getattr(s, "label_color", "K"), "K")
+        for (ly, lx, lab) in labels:                 # índice na cor escolhida (padrão: K)
             ys, ye = max(ly, a0), min(ly + lab.shape[0], a1)
             if ye > ys:
                 seg = lab[ys - ly:ye - ly]
-                k_plane = s.channel_order.index("K")
-                if planes[k_plane] is zero:
-                    planes[k_plane] = zero.copy()
-                dst = planes[k_plane][ys - a0:ye - a0, lx:lx + lab.shape[1]]
-                dst[seg] = 3
+                for channel in label_channels:
+                    plane = s.channel_order.index(channel)
+                    if planes[plane] is zero:
+                        planes[plane] = zero.copy()
+                    dst = planes[plane][ys - a0:ye - a0, lx:lx + lab.shape[1]]
+                    dst[seg] = 3
         return planes

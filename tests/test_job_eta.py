@@ -10,7 +10,12 @@ def test_eta_calculada_durante_o_rip_e_removida_ao_concluir(idle_app, sample_png
     path = source(idle_app, sample_png)
     job = idle_app.enqueue(path, move_to_done=False)
     clock = iter([100.0, 101.0, 110.0, 130.0])   # início, 1 s, 10 s, 30 s
-    monkeypatch.setattr(server.time, "monotonic", lambda: next(clock, 200.0))
+    real_monotonic = server.time.monotonic
+    worker = threading.get_ident()                # drain() roda o worker nesta thread
+    # O patch vale para o módulo time inteiro: threads de fundo (integrações,
+    # hot folder) não podem consumir os instantes simulados do RIP.
+    monkeypatch.setattr(server.time, "monotonic",
+                        lambda: next(clock, 200.0) if threading.get_ident() == worker else real_monotonic())
     original = idle_app.rip.process
     seen = []
 

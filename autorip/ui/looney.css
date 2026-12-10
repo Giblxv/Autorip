@@ -117,3 +117,6 @@ body.ripping #head{opacity:1;animation:headPass 1.6s cubic-bezier(.45,0,.55,1) i
 kbd{display:inline-block;min-width:1.4em;padding:0 5px;border:1px solid var(--muted);border-bottom-width:2px;border-radius:5px;font:600 12px/1.5 ui-monospace,monospace;text-align:center}
 .session-row{justify-content:flex-start;gap:8px;margin-top:12px;flex-wrap:wrap}.session-row small{flex-basis:100%}
 .job-note{display:block;margin-top:4px;font-weight:700;color:var(--k);overflow-wrap:anywhere}.job-note-btn{margin-top:6px}
+
+/* Contas de operador (Configurações) */
+.accounts-box{margin-top:12px;text-align:left}.accounts-box h3{margin:8px 0}.account-item{display:flex;align-items:center;gap:8px;margin:4px 0}.account-add{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.account-add input{flex:1 1 180px;width:auto;margin:0}
