@@ -22,6 +22,7 @@ class HotFolderMetrics:
         self._lock = threading.Lock()
         self._events_lost = 0
         self._reconciliation_scans = 0
+        self._last_reconciliation_at = None
 
     def event_lost(self):
         with self._lock:
@@ -30,11 +31,14 @@ class HotFolderMetrics:
     def reconciliation_scan(self):
         with self._lock:
             self._reconciliation_scans += 1
+            self._last_reconciliation_at = time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     def snapshot(self):
         with self._lock:
             return {"events_lost": self._events_lost,
-                    "reconciliation_scans": self._reconciliation_scans}
+                    "reconciliation_scans": self._reconciliation_scans,
+                    "last_reconciliation_at": self._last_reconciliation_at}
 
 
 HOT_FOLDER_METRICS = HotFolderMetrics()

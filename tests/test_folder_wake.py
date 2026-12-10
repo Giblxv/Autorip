@@ -197,7 +197,10 @@ def test_eventos_perdidos_acordam_varredura_de_reconciliacao(tmp_path, monkeypat
         assert wake.wait(0.01) is True
         assert wake.consume_reconciliation() is True
         assert wake.consume_reconciliation() is False
-        assert metrics.snapshot() == {"events_lost": 2, "reconciliation_scans": 1}
+        snapshot = metrics.snapshot()
+        assert snapshot["events_lost"] == 2
+        assert snapshot["reconciliation_scans"] == 1
+        assert snapshot["last_reconciliation_at"] is not None
     finally:
         wake.close()
 

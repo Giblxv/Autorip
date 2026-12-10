@@ -48,7 +48,11 @@ def test_diagnostico_expoe_metricas_de_servidor_sem_segredos(app, monkeypatch):
     metrics.internal_error()
 
     diagnostic = app.diagnostics()
-    assert diagnostic["hot_folder"] == {"events_lost": 0, "reconciliation_scans": 0}
+    assert diagnostic["hot_folder"] == {
+        "events_lost": 0,
+        "reconciliation_scans": 0,
+        "last_reconciliation_at": None,
+    }
     data = diagnostic["server"]
 
     assert data == {
@@ -70,6 +74,25 @@ def test_diagnostico_expoe_metricas_de_servidor_sem_segredos(app, monkeypatch):
             "size_rejections": 0,
         },
     }
+
+
+def test_diagnostico_registra_apenas_instante_da_ultima_reconciliacao(app, monkeypatch):
+    metrics = server.HOT_FOLDER_METRICS.__class__()
+    monkeypatch.setattr(server, "HOT_FOLDER_METRICS", metrics)
+    monkeypatch.setattr(server.time, "gmtime",
+                        lambda: (2026, 12, 10, 6, 17, 0, 3, 344, 0))
+
+    metrics.event_lost()
+    metrics.reconciliation_scan()
+    metrics.reconciliation_scan()
+
+    hot_folder = app.diagnostics()["hot_folder"]
+    assert hot_folder == {
+        "events_lost": 1,
+        "reconciliation_scans": 2,
+        "last_reconciliation_at": "2026-12-10T06:17:00Z",
+    }
+    assert not any(key in hot_folder for key in ("path", "filename", "payload", "ip"))
 
 
 def test_pasta_inacessivel_nao_quebra(app, monkeypatch):
