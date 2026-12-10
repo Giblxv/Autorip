@@ -112,6 +112,28 @@ def test_detecta_prt_truncado_durante_o_envio(prt):
         tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: TruncatingSocket())
 
 
+def test_detecta_mutacao_in_place_do_prt_com_tamanho_preservado(prt):
+    original_size = prt.stat().st_size
+
+    class MutatingSocket:
+        mutated = False
+
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def sendall(self, _):
+            if self.mutated:
+                return
+            self.mutated = True
+            with prt.open("r+b") as handle:
+                handle.seek(0)
+                handle.write(b"\xff")
+
+    with pytest.raises(tcp.SendError, match="mudou durante o envio.*Não reenvie"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: MutatingSocket())
+    assert prt.stat().st_size == original_size
+
+
 def test_detecta_substituicao_do_prt_por_arquivo_do_mesmo_tamanho(prt):
     original = prt.read_bytes()
     replacement = bytes(value ^ 0xFF for value in original)
