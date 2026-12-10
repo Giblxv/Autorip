@@ -109,6 +109,31 @@ def test_read_rows_mapeia_somente_o_intervalo_solicitado(tmp_path, monkeypatch):
     assert np.all(rows[0] == 2)
 
 
+def test_read_rows_nao_mistura_cabecalho_e_corpo_de_arquivos_trocados(tmp_path, monkeypatch):
+    path = tmp_path / "substituivel.PRT"
+    replacement = tmp_path / "novo.PRT"
+    for destination, level in ((path, 1), (replacement, 3)):
+        writer = PrtWriter(destination, 300, 300, 1, 8)
+        writer.write_block([np.full((1, 8), level, dtype=np.uint8)] * 12)
+        writer.close()
+
+    original_memmap = np.memmap
+    swapped = False
+
+    def replace_path_before_mapping(fileobj, *args, **kwargs):
+        nonlocal swapped
+        if not swapped:
+            os.replace(replacement, path)
+            swapped = True
+        return original_memmap(fileobj, *args, **kwargs)
+
+    monkeypatch.setattr(np, "memmap", replace_path_before_mapping)
+    rows = read_rows(path, 0, 1)
+
+    assert swapped
+    assert np.all(rows[0] == 1)
+
+
 def test_read_rows_fecha_o_mmap_apos_copiar_a_fatia(tmp_path, monkeypatch):
     path = tmp_path / "fecha-mmap.PRT"
     writer = PrtWriter(path, 300, 300, 2, 8)

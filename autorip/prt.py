@@ -109,10 +109,10 @@ def make_header(dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels=12, bits=2
                        n_channels, bits, 0, 1, 0)
 
 
-def read_header(path):
-    with open(path, "rb") as f:
-        raw = f.read(HEADER_SIZE)
-        file_size = os.fstat(f.fileno()).st_size
+def _read_header_file(f):
+    f.seek(0)
+    raw = f.read(HEADER_SIZE)
+    file_size = os.fstat(f.fileno()).st_size
     if len(raw) != HEADER_SIZE:
         raise ValueError("cabecalho PRT truncado.")
     h = struct.unpack("<12I", raw)
@@ -134,6 +134,11 @@ def read_header(path):
     if file_size > expected_size:
         raise ValueError("corpo PRT contem bytes excedentes.")
     return result
+
+
+def read_header(path):
+    with open(path, "rb") as f:
+        return _read_header_file(f)
 
 
 class PrtWriter:
@@ -251,26 +256,26 @@ class PrtWriter:
 
 
 def read_rows(path, y0, y1):
-    h = read_header(path)
-    if type(y0) is not int or type(y1) is not int or y0 < 0 or y1 < y0 or y1 > h["n_rows"]:
-        raise ValueError("intervalo de linhas fora dos limites do PRT.")
-    if y0 == y1:
-        return [np.empty((0, h["n_dots"]), dtype=np.uint8) for _ in range(h["n_channels"])]
-    # Map only the requested rows. A complete PRT can be much larger than one
-    # slice, and mapping it all makes a small read depend on the whole file's
-    # address-space size (especially painful on 32-bit Windows).
-    row_bytes = h["n_channels"] * h["plane_bytes"]
-    mapped = np.memmap(path, dtype=np.uint8, mode="r",
-                       offset=HEADER_SIZE + y0 * row_bytes,
-                       shape=(y1 - y0, h["n_channels"], h["plane_bytes"]))
-    try:
-        block = np.array(mapped)
-    finally:
-        # NumPy não expõe close() em memmap. Fechar o mmap subjacente depois
-        # da cópia evita handles pendurados entre consultas, sobretudo no Windows.
-        mmap_obj = getattr(mapped, "_mmap", None)
-        if mmap_obj is not None:
-            mmap_obj.close()
-        del mapped
+    with open(path, "rb") as f:
+        h = _read_header_file(f)
+        if type(y0) is not int or type(y1) is not int or y0 < 0 or y1 < y0 or y1 > h["n_rows"]:
+            raise ValueError("intervalo de linhas fora dos limites do PRT.")
+        if y0 == y1:
+            return [np.empty((0, h["n_dots"]), dtype=np.uint8) for _ in range(h["n_channels"])]
+        # Map only requested rows. Keep the validated descriptor open so a path
+        # replacement cannot make the mapped bytes come from another PRT.
+        row_bytes = h["n_channels"] * h["plane_bytes"]
+        mapped = np.memmap(f, dtype=np.uint8, mode="r",
+                           offset=HEADER_SIZE + y0 * row_bytes,
+                           shape=(y1 - y0, h["n_channels"], h["plane_bytes"]))
+        try:
+            block = np.array(mapped)
+        finally:
+            # NumPy não expõe close() em memmap. Fechar o mmap subjacente depois
+            # da cópia evita handles pendurados entre consultas, sobretudo no Windows.
+            mmap_obj = getattr(mapped, "_mmap", None)
+            if mmap_obj is not None:
+                mmap_obj.close()
+            del mapped
     _validate_plane_padding(block, h["n_dots"])
     return [unpack2(block[:, channel, :], h["n_dots"]) for channel in range(h["n_channels"])]
