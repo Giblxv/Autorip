@@ -152,3 +152,50 @@ def test_observer_encerrado_e_recriado_no_proximo_ciclo(tmp_path, monkeypatch):
         assert wake.active
     finally:
         wake.close()
+
+
+def test_falha_ao_iniciar_observer_faz_join_antes_do_retry(tmp_path, monkeypatch):
+    events = types.ModuleType("watchdog.events")
+    observers = types.ModuleType("watchdog.observers")
+    watchdog_package = types.ModuleType("watchdog")
+    watchdog_package.__path__ = []
+    events.FileSystemEventHandler = type("FileSystemEventHandler", (), {})
+
+    class FailingObserver:
+        instances = []
+
+        def __init__(self):
+            self.instances.append(self)
+            self.stopped = False
+            self.joined = False
+
+        def is_alive(self):
+            return False
+
+        def schedule(self, _handler, _path, recursive=False):
+            assert recursive is False
+
+        def start(self):
+            raise RuntimeError("falha de inicializacao")
+
+        def stop(self):
+            self.stopped = True
+
+        def join(self, timeout=None):
+            assert timeout == 2
+            self.joined = True
+
+    observers.Observer = FailingObserver
+    monkeypatch.setitem(sys.modules, "watchdog", watchdog_package)
+    monkeypatch.setitem(sys.modules, "watchdog.events", events)
+    monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
+    monkeypatch.setattr(watcher.FolderWake, "RETRY_SECONDS", 0)
+
+    wake = watcher.FolderWake()
+    try:
+        assert wake.watch(tmp_path) is False
+        assert FailingObserver.instances[0].stopped
+        assert FailingObserver.instances[0].joined
+        assert not wake.active
+    finally:
+        wake.shutdown()

@@ -110,6 +110,12 @@ class FolderWake:
                 observer.stop()
             except Exception:
                 pass
+            # start() pode criar a thread antes de falhar. Aguarde-a como em
+            # close(), evitando deixar um observer parcial vivo durante o retry.
+            try:
+                observer.join(timeout=2)
+            except Exception:
+                pass
             # Pasta de rede ainda não montada etc.: tenta de novo mais tarde.
             self._retry_at = time.monotonic() + self.RETRY_SECONDS
             return False
