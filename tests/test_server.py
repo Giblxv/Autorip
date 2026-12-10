@@ -268,6 +268,38 @@ def test_post_content_length_decimal_excessivo_nao_interrompe_handler():
     assert snapshot["started"] == snapshot["completed"] == 1
 
 
+def test_corpo_http_expira_mesmo_com_bytes_lentos_e_restaura_timeout(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(server_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(server_module, "REQUEST_BODY_GRACE_SECONDS", 2.0)
+    monkeypatch.setattr(server_module, "REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND", 1_000_000)
+
+    class Connection:
+        timeout = 180.0
+        def gettimeout(self):
+            return self.timeout
+        def settimeout(self, value):
+            self.timeout = value
+
+    connection = Connection()
+
+    class TrickleReader:
+        def read(self, size):
+            raise AssertionError("o leitor precisa consumir fragmentos sem reiniciar o prazo")
+        def read1(self, size):
+            clock[0] += 0.75
+            if 0.75 > connection.gettimeout():
+                raise socket.timeout("prazo expirado")
+            return b"x"
+
+    body = server_module._RequestBody(TrickleReader(), 3, connection)
+    with pytest.raises(socket.timeout):
+        body.read(3)
+
+    assert body.remaining == 1
+    assert connection.gettimeout() == 180.0
+
+
 @pytest.mark.parametrize(
     "headers",
     [

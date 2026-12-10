@@ -1,5 +1,6 @@
 """Painel local do AutoRIP: servidor HTTP (127.0.0.1) + fila de jobs + modo automatico + senha."""
 import ipaddress
+import socket
 import platform
 from collections import deque
 import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
@@ -65,6 +66,10 @@ MAX_NOTE_LENGTH = 120
 # agregado evita que muitas linhas válidas consumam memória antes da rota.
 MAX_REQUEST_HEADER_FIELDS = 64
 MAX_REQUEST_HEADER_BYTES = 64 * 1024
+# Timeout por inatividade não basta: bytes espaçados podem manter uma conexão
+# e o lock global de upload ocupados sem limite. O prazo total escala com o corpo.
+REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND = 64 * 1024
+REQUEST_BODY_GRACE_SECONDS = 60.0
 
 
 def _is_ascii_decimal(value):
@@ -2970,7 +2975,7 @@ class H(BaseHTTPRequestHandler):
             body_length = MAX_DRAIN_BYTES + 1
         except OverflowError:  # Python limita conversões de decimais extremamente longos.
             body_length = MAX_DRAIN_BYTES + 1
-        self.rfile = _RequestBody(raw, body_length)
+        self.rfile = _RequestBody(raw, body_length, getattr(self, "connection", None))
         try:
             return self._do_post()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -2978,6 +2983,9 @@ class H(BaseHTTPRequestHandler):
             # ou comando ainda está sendo publicada. Isso é esperado em
             # navegadores que cancelam a navegação; não deve gerar traceback.
             SERVER_METRICS.client_disconnect()
+            self.close_connection = True
+        except socket.timeout:
+            # Não deixe um cliente lento reter uma thread ou o lock de upload.
             self.close_connection = True
         finally:
             self.rfile = raw
@@ -3251,6 +3259,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(413, {"error": str(e)})
         except ValueError as e:
             return self._send(400, {"error": str(e)})
+        except socket.timeout:
+            raise
         except Exception as e:
             SERVER_METRICS.internal_error()
             traceback.print_exc(); return self._send(500, {"error": str(e)})
@@ -3407,19 +3417,47 @@ class _RequestBody:
 
     Fechar um socket com dados recebidos e não lidos faz o sistema enviar RST:
     no Windows o cliente perde a resposta (WinError 10053) em 401/429/400.
+    Um prazo total proporcional ao tamanho impede que bytes enviados em
+    pequenos intervalos renovem para sempre o timeout de inatividade do socket.
     """
 
-    def __init__(self, raw, length):
+    def __init__(self, raw, length, connection=None):
         self._raw = raw
         self.remaining = length
+        self._connection = connection
+        self._deadline = time.monotonic() + REQUEST_BODY_GRACE_SECONDS + (
+            length / REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND)
 
     def read(self, size=-1):
         if self.remaining <= 0:
             return b""
         wanted = self.remaining if size is None or size < 0 else min(size, self.remaining)
-        data = self._raw.read(wanted)
-        self.remaining -= len(data)
-        if not data:
+        # read1 retorna o que já chegou em uma operação; read() poderia esperar
+        # até preencher wanted, reiniciando o timeout a cada pequeno fragmento.
+        read_once = getattr(self._raw, "read1", self._raw.read)
+        chunks = []
+        received = 0
+        while received < wanted:
+            remaining_time = self._deadline - time.monotonic()
+            if remaining_time <= 0:
+                raise socket.timeout("Prazo total para leitura do corpo HTTP excedido.")
+            previous_timeout = None
+            if self._connection is not None:
+                previous_timeout = self._connection.gettimeout()
+                self._connection.settimeout(
+                    remaining_time if previous_timeout is None else min(previous_timeout, remaining_time))
+            try:
+                chunk = read_once(wanted - received)
+            finally:
+                if self._connection is not None:
+                    self._connection.settimeout(previous_timeout)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            received += len(chunk)
+            self.remaining -= len(chunk)
+        data = b"".join(chunks)
+        if received == 0:
             self.remaining = 0
         return data
 
