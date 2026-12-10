@@ -41,7 +41,9 @@ def send_file(path, host, port, *, connect=socket.create_connection, reply_secon
     host, port = printer_endpoint(host, port)
     if not path or not os.path.isfile(path):
         raise SendError("O arquivo PRT deste trabalho não existe mais na pasta de saída.")
-    size = os.path.getsize(path)
+    initial = os.stat(path)
+    size = initial.st_size
+    initial_signature = _file_signature(initial)
     started = time.monotonic()
     sent = 0
     try:
@@ -55,7 +57,7 @@ def send_file(path, host, port, *, connect=socket.create_connection, reply_secon
             sock.settimeout(SEND_SECONDS)
             with open(path, "rb") as handle:
                 before = os.fstat(handle.fileno())
-                if before.st_size != size:
+                if _file_signature(before) != initial_signature:
                     raise SendError("O arquivo PRT mudou antes do envio começar; confira a fila do PrintExp "
                                     "antes de tentar novamente.")
                 while True:

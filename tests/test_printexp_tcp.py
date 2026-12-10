@@ -112,6 +112,27 @@ def test_detecta_prt_truncado_durante_o_envio(prt):
         tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: TruncatingSocket())
 
 
+def test_detecta_substituicao_do_prt_por_arquivo_do_mesmo_tamanho(prt):
+    original = prt.read_bytes()
+    replacement = bytes(value ^ 0xFF for value in original)
+
+    class ReplacingSocket:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def sendall(self, _): pytest.fail("não deveria transmitir um arquivo substituído")
+
+    def replace_before_open(*args, **kwargs):
+        temporary = prt.with_name("replacement.PRT")
+        temporary.write_bytes(replacement)
+        temporary.replace(prt)
+        assert prt.stat().st_size == len(original)
+        return ReplacingSocket()
+
+    with pytest.raises(tcp.SendError, match="mudou antes do envio começar"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=replace_before_open)
+
+
 @pytest.mark.parametrize("host", ["127.0.0.1", "192.168.0.215", "10.1.2.3"])
 def test_destino_aceita_loopback_e_lan(host):
     assert tcp.printer_endpoint(host, 9100) == (host, 9100)
