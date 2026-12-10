@@ -1078,6 +1078,27 @@ def test_upload_rejeita_sessao_ausente_ou_invalida(panel, app, sample_png, monke
     assert called == []
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"new":"senha-invalida","new":"senha-valida-123"}',
+        b'{"new":"senha-valida-123","extra":{"mode":1,"mode":2}}',
+    ],
+)
+def test_json_de_comando_rejeita_chaves_duplicadas_sem_aplicar_mudancas(panel, app, body):
+    status, response, _ = request(
+        panel,
+        "/api/setpass",
+        "POST",
+        body,
+        {"Origin": panel, "Sec-Fetch-Site": "same-origin"},
+    )
+
+    assert status == 400
+    assert "duplicada" in json.loads(response)["error"].lower()
+    assert not app.has_pass()
+
+
 def test_primeiro_acesso_exige_senha_forte_e_upload_validado(panel, app, sample_png, monkeypatch):
     origin = {"Origin": panel, "Sec-Fetch-Site": "same-origin"}
     weak = json.dumps({"new": "1234"}).encode()

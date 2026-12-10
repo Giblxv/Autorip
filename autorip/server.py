@@ -102,6 +102,16 @@ def _validate_request_headers(headers):
             raise ValueError(f"Os cabecalhos excedem {MAX_REQUEST_HEADER_BYTES} bytes.")
 
 
+def _json_object_without_duplicate_keys(pairs):
+    """Constrói objetos JSON sem aceitar chaves repetidas ou semântica last-wins."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Chave JSON duplicada: {key[:80]}")
+        result[key] = value
+    return result
+
+
 def _clean_note(value):
     """Uma linha de texto: sem caracteres de controle, espaços colapsados, no máximo MAX_NOTE_LENGTH."""
     if value is None:
@@ -2653,7 +2663,7 @@ class H(BaseHTTPRequestHandler):
         data = self.rfile.read(length)
         if len(data) != length:
             raise ValueError("Corpo da requisicao incompleto.")
-        result = json.loads(data or b"{}")
+        result = json.loads(data or b"{}", object_pairs_hook=_json_object_without_duplicate_keys)
         if not isinstance(result, dict):
             raise ValueError("O corpo JSON precisa ser um objeto.")
         return result
