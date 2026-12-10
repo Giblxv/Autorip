@@ -189,6 +189,33 @@ def test_nomes_nao_viram_formula_no_excel(tmp_path):
     assert table[2][7] == "' \t+cmd"
 
 
+def test_exportacao_preserva_nomes_unicode_no_arquivo_e_no_endpoint(tmp_path, panel, app):  # noqa: F811
+    """Nomes reais de arte não podem ser corrompidos ao baixar o relatório."""
+    stamp = time.mktime((2026, 12, 10, 13, 0, 0, 0, 0, -1))
+    name = "客户—ação-日本語-🎨.png"
+    prt = "客户—ação-日本語-🎨.PRT"
+    note = "Pedido São Paulo / 東京"
+    report.record(str(tmp_path), "RIP", name, prt, 30, 20, 1.5, now=stamp, note=note)
+
+    table = rows(report.day_csv(str(tmp_path), "2026-12-10"))
+
+    assert table[1][2:] == [name, prt, "30,00", "20,00", "1,50", note]
+
+    report.record(app.home, "RIP", name, prt, now=stamp, note=note)
+    app.tokens.add("unicode-report")
+    status, body, headers = request(
+        panel,
+        "/api/report?day=2026-12-10",
+        headers={"X-Token": "unicode-report"},
+    )
+
+    assert status == 200
+    assert headers["Content-Type"].startswith("text/csv; charset=utf-8")
+    decoded = body.decode("utf-8")
+    assert decoded.count(name) == 1
+    assert note in decoded
+
+
 def test_impressos_movidos_pelo_agente_entram_no_relatorio(idle_app, sample_png):  # noqa: F811
     import shutil
     app = idle_app                                              # sem threads disputando a varredura
