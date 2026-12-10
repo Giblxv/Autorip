@@ -3518,6 +3518,11 @@ class _RequestBody:
         if self.remaining <= 0:
             return b""
         wanted = self.remaining if size is None or size < 0 else min(size, self.remaining)
+        # read(0) é uma consulta sem consumo; um retorno vazio só significa
+        # EOF quando o chamador pediu bytes. Não altere remaining nem marque
+        # o corpo como concluído, pois isso quebraria o enquadramento HTTP.
+        if wanted == 0:
+            return b""
         # read1 retorna o que já chegou em uma operação; read() poderia esperar
         # até preencher wanted, reiniciando o timeout a cada pequeno fragmento.
         read_once = getattr(self._raw, "read1", self._raw.read)

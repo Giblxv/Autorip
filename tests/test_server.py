@@ -321,6 +321,34 @@ def test_corpo_http_nao_consume_bytes_alem_do_limite_solicitado():
     assert body.read(1) == b""
 
 
+def test_corpo_http_read_zero_nao_consume_nem_conclui_corpo():
+    class UnexpectedReader:
+        def read(self, _size):
+            raise AssertionError("read(0) não deve consultar o stream subjacente")
+
+    body = server_module._RequestBody(UnexpectedReader(), 5)
+
+    assert body.read(0) == b""
+    assert body.remaining == 5
+    assert body.incomplete is False
+    assert body.premature_eof is False
+
+
+def test_corpo_http_read_zero_preserva_bytes_pendentes():
+    class OverreadingReader:
+        def read(self, _size):
+            return b"abcdef"
+
+    body = server_module._RequestBody(OverreadingReader(), 6)
+    assert body.read(4) == b"abcd"
+    assert body.remaining == 2
+
+    assert body.read(0) == b""
+    assert body.remaining == 2
+    assert body.read() == b"ef"
+    assert body.remaining == 0
+
+
 def test_corpo_http_marca_eof_antes_do_content_length():
     body = server_module._RequestBody(io.BytesIO(b"abc"), 5)
 
