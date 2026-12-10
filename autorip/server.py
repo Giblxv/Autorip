@@ -70,6 +70,9 @@ MAX_REQUEST_HEADER_BYTES = 64 * 1024
 # e o lock global de upload ocupados sem limite. O prazo total escala com o corpo.
 REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND = 64 * 1024
 REQUEST_BODY_GRACE_SECONDS = 60.0
+# Um cliente lento não deve conseguir manter o worker ocupado durante os 180 s
+# do timeout do socket apenas enviando um byte de cabeçalho por vez.
+REQUEST_HEADER_TIMEOUT_SECONDS = 15.0
 
 
 def _is_ascii_decimal(value):
@@ -2485,6 +2488,7 @@ class ServerMetrics:
         self._completed = 0
         self._in_flight = 0
         self._client_disconnects = 0
+        self._header_timeouts = 0
         self._internal_errors = 0
         self._responses = {}
         self._asset_requests = 0
@@ -2511,6 +2515,10 @@ class ServerMetrics:
     def client_disconnect(self):
         with self._lock:
             self._client_disconnects += 1
+
+    def header_timeout(self):
+        with self._lock:
+            self._header_timeouts += 1
 
     def internal_error(self):
         with self._lock:
@@ -2543,6 +2551,7 @@ class ServerMetrics:
                 "completed": self._completed,
                 "in_flight": self._in_flight,
                 "client_disconnects": self._client_disconnects,
+                "header_timeouts": self._header_timeouts,
                 "internal_errors": self._internal_errors,
                 "responses": dict(sorted(self._responses.items())),
                 "assets": {
@@ -2598,18 +2607,62 @@ def _mobile_connection_url():
     return f"http://{address.compressed}:{port}/"
 
 
+class _DeadlineHeaderReader:
+    """Leitor mínimo de linhas que não renova o prazo a cada byte recebido."""
+
+    def __init__(self, raw, connection, deadline):
+        self.raw = raw
+        self._connection = connection
+        self._deadline = deadline
+
+    def readline(self, limit=-1):
+        if limit == 0:
+            return b""
+        data = bytearray()
+        while limit < 0 or len(data) < limit:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("Prazo total para leitura dos cabecalhos HTTP excedido.")
+            previous_timeout = self._connection.gettimeout()
+            self._connection.settimeout(
+                remaining if previous_timeout is None else min(previous_timeout, remaining))
+            try:
+                chunk = self.raw.read(1)
+            finally:
+                self._connection.settimeout(previous_timeout)
+            if not chunk:
+                break
+            data.extend(chunk)
+            if chunk == b"\n":
+                break
+        return bytes(data)
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def parse_request(self):
-        if not super().parse_request():
-            return False
+        # parse_request() já consumiu a linha inicial em handle_one_request.
+        # Para os cabeçalhos, ler um byte por vez permite reaplicar o restante
+        # do deadline a cada chamada ao BufferedReader; um timeout fixo no
+        # socket seria renovado indefinidamente por um cliente trickle.
+        reader = _DeadlineHeaderReader(self.rfile, self.connection,
+                                       time.monotonic() + REQUEST_HEADER_TIMEOUT_SECONDS)
+        self.rfile = reader
         try:
+            if not super().parse_request():
+                return False
             _validate_request_headers(self.headers)
+        except socket.timeout:
+            self.close_connection = True
+            SERVER_METRICS.header_timeout()
+            return False
         except ValueError as exc:
             self.close_connection = True
             self.send_error(431, "Request Header Fields Too Large", str(exc))
             return False
+        finally:
+            self.rfile = reader.raw
         return True
 
     def setup(self):

@@ -300,6 +300,39 @@ def test_corpo_http_expira_mesmo_com_bytes_lentos_e_restaura_timeout(monkeypatch
     assert connection.gettimeout() == 180.0
 
 
+def test_cabecalhos_http_expiram_por_prazo_total_mesmo_com_bytes_lentos(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(server_module.time, "monotonic", lambda: clock[0])
+
+    class Connection:
+        timeout = 180.0
+        def gettimeout(self):
+            return self.timeout
+        def settimeout(self, value):
+            self.timeout = value
+
+    class TrickleReader:
+        def read(self, size):
+            assert size == 1
+            clock[0] += 0.75
+            return b"x"
+
+    connection = Connection()
+    reader = server_module._DeadlineHeaderReader(
+        TrickleReader(), connection, clock[0] + 2.0)
+    with pytest.raises(socket.timeout, match="cabecalhos"):
+        reader.readline()
+    assert connection.gettimeout() == 180.0
+
+
+def test_metricas_contam_timeouts_de_cabecalho_sem_payload():
+    metrics = server_module.ServerMetrics()
+    metrics.header_timeout()
+    snapshot = metrics.snapshot()
+    assert snapshot["header_timeouts"] == 1
+    assert "paths" not in snapshot and "payloads" not in snapshot
+
+
 @pytest.mark.parametrize(
     "headers",
     [
