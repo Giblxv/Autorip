@@ -91,6 +91,22 @@ def test_gemini_envia_chave_por_header_e_modelo_na_rota_oficial():
     assert "key=" not in request.full_url and account["key"] not in request.data.decode()
 
 
+@pytest.mark.parametrize("provider,response", [
+    ("deepseek", {"choices": [{}]}),
+    ("deepseek", {"choices": [{"message": {"content": [{"text": 42}]}}]}),
+    ("gemini", {"candidates": [{"content": {"parts": [{"text": 42}]}}]}),
+    ("gemini", {"candidates": [{"content": {"parts": []}}]}),
+])
+def test_resposta_de_ia_malformada_vira_erro_operacional(provider, response):
+    with pytest.raises(RuntimeError, match="não retornou"):
+        ai_accounts.ask(accounts(provider)[0], "system", "prompt", 10, Opener(response))
+
+
+def test_resposta_chat_com_partes_nao_textuais_eh_filtrada():
+    response = {"choices": [{"message": {"content": [None, {"text": "A"}, {"text": 9}, {"text": "B"}]}}]}
+    assert ai_accounts.ask(accounts("deepseek")[0], "system", "prompt", 10, Opener(response)) == "A\nB"
+
+
 def test_manus_cria_tarefa_privada_assincrona_sem_afirmar_resultado_pronto():
     opener = Opener({"ok": True, "task_url": "https://manus.im/app/task-123"})
     account = accounts("manus")[0]

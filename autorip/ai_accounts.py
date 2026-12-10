@@ -126,6 +126,39 @@ def request_json(url, body, headers, timeout, opener):
     return data
 
 
+def _chat_text(data):
+    """Extrai texto de respostas de chat sem confiar no schema remoto."""
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise RuntimeError("O provedor não retornou uma resposta de chat válida.")
+    message = choices[0].get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = "\n".join(part["text"] for part in content
+                           if isinstance(part, dict) and isinstance(part.get("text"), str))
+    else:
+        text = ""
+    if not text.strip():
+        raise RuntimeError("O provedor não retornou texto. Confira o modelo selecionado.")
+    return text.strip()
+
+
+def _gemini_text(data):
+    """Extrai texto do Gemini aceitando apenas partes textuais bem formadas."""
+    candidates = data.get("candidates") if isinstance(data, dict) else None
+    first = candidates[0] if isinstance(candidates, list) and candidates else None
+    content = first.get("content") if isinstance(first, dict) else None
+    parts = content.get("parts") if isinstance(content, dict) else None
+    text = ("\n".join(part["text"] for part in parts
+                       if isinstance(part, dict) and isinstance(part.get("text"), str))
+            if isinstance(parts, list) else "")
+    if not text.strip():
+        raise RuntimeError("O provedor não retornou texto. Confira o modelo selecionado.")
+    return text.strip()
+
+
 def ask(account, system, prompt, timeout, opener):
     provider, key, model = account["provider"], account["key"], account["model"]
     endpoint=PROVIDERS[provider][2]
@@ -143,15 +176,10 @@ def ask(account, system, prompt, timeout, opener):
         data=request_json(url,{"systemInstruction":{"parts":[{"text":system}]},
              "contents":[{"role":"user","parts":[{"text":prompt}]}],
              "generationConfig":{"maxOutputTokens":2048}}, {"x-goog-api-key":key},timeout,opener)
-        candidates=data.get("candidates") or []
-        text="\n".join(part.get("text","") for part in candidates[0].get("content",{}).get("parts",[])) if candidates else ""
+        text = _gemini_text(data)
     else:
         data=request_json(endpoint,{"model":model,"max_tokens":1500,
              "messages":[{"role":"system","content":system},{"role":"user","content":prompt}]},
              {"Authorization":"Bearer "+key},timeout,opener)
-        choices=data.get("choices") or []
-        text=choices[0].get("message",{}).get("content","") if choices else ""
-        if isinstance(text,list):text="\n".join(part.get("text","") for part in text if isinstance(part,dict))
-    if not isinstance(text,str) or not text.strip():
-        raise RuntimeError("O provedor não retornou texto. Confira o modelo selecionado.")
-    return text.strip()
+        text = _chat_text(data)
+    return text
