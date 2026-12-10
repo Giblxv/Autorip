@@ -72,6 +72,7 @@ A configuração da conta e as credenciais das integrações ficam no diretório
 
 - O modo offline vem **ligado por padrão**. O RIP local, a geração de `.PRT` e a fila de impressão funcionam sem rede.
 - O servidor local aplica senha de 8 a 128 caracteres, limite de tentativas, token de sessão em memória, validação de origem/CSRF e limites de upload/fila.
+- Corpos JSON de comandos do painel aceitam no máximo 64 níveis de objetos/listas aninhados; estruturas mais profundas são rejeitadas antes da decodificação.
 - Cabeçalhos HTTP `Content-Length` são aceitos somente como decimais ASCII; numerais Unicode são rejeitados antes da leitura de corpos JSON ou uploads.
 - O bloco de cabeçalhos HTTP tem orçamento agregado de 64 KiB e 64 campos; excedê-lo recebe `431 Request Header Fields Too Large` e fecha a conexão antes da rota.
 - POSTs com `Content-Length` duplicado ou `Transfer-Encoding` são rejeitados antes da leitura do corpo e fecham a conexão, evitando framing HTTP ambíguo.

@@ -33,6 +33,7 @@ MAX_MANUAL_PENDING_BYTES = None
 MIN_FREE_DISK_BYTES = 128 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_JSON_BYTES = 2 * 1024 * 1024
+MAX_JSON_DEPTH = 64
 MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
 DUPLICATE_WINDOW_SECONDS = 24 * 3600
@@ -110,6 +111,29 @@ def _json_object_without_duplicate_keys(pairs):
             raise ValueError(f"Chave JSON duplicada: {key[:80]}")
         result[key] = value
     return result
+
+
+def _validate_json_depth(data):
+    """Rejeita JSON HTTP excessivamente aninhado antes da recursão do decoder."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for byte in data:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:  # barra invertida
+                escaped = True
+            elif byte == 0x22:  # aspas
+                in_string = False
+        elif byte == 0x22:
+            in_string = True
+        elif byte in (0x7B, 0x5B):  # { ou [
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError(f"JSON excede a profundidade maxima de {MAX_JSON_DEPTH}.")
+        elif byte in (0x7D, 0x5D) and depth:
+            depth -= 1
 
 
 def _clean_note(value):
@@ -2663,6 +2687,7 @@ class H(BaseHTTPRequestHandler):
         data = self.rfile.read(length)
         if len(data) != length:
             raise ValueError("Corpo da requisicao incompleto.")
+        _validate_json_depth(data)
         result = json.loads(data or b"{}", object_pairs_hook=_json_object_without_duplicate_keys)
         if not isinstance(result, dict):
             raise ValueError("O corpo JSON precisa ser um objeto.")

@@ -1099,6 +1099,26 @@ def test_json_de_comando_rejeita_chaves_duplicadas_sem_aplicar_mudancas(panel, a
     assert not app.has_pass()
 
 
+@pytest.mark.parametrize(("array_depth", "expected_status"), [(63, 200), (64, 400)])
+def test_json_de_comando_limita_aninhamento_antes_de_processar(panel, app, array_depth, expected_status):
+    nested = b"[" * array_depth + b"0" + b"]" * array_depth
+    body = b'{"new":"senha-segura-123","extra":' + nested + b',"text":"[[{}]]"}'
+    status, response, _ = request(
+        panel,
+        "/api/setpass",
+        "POST",
+        body,
+        {"Origin": panel, "Sec-Fetch-Site": "same-origin"},
+    )
+
+    assert status == expected_status
+    if expected_status == 400:
+        assert "profundidade maxima" in json.loads(response)["error"]
+        assert not app.has_pass()
+    else:
+        assert app.has_pass()
+
+
 def test_primeiro_acesso_exige_senha_forte_e_upload_validado(panel, app, sample_png, monkeypatch):
     origin = {"Origin": panel, "Sec-Fetch-Site": "same-origin"}
     weak = json.dumps({"new": "1234"}).encode()
