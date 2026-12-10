@@ -3,6 +3,7 @@ import json
 import socket
 import struct
 import threading
+import time
 
 import pytest
 
@@ -75,6 +76,41 @@ def test_receptor_mudo_nao_trava(prt):
         receiver.stop()
     assert result["bytes"] == prt.stat().st_size and result["reply_bytes"] == 0 and not result["peer_closed"]
     assert "sem resposta" in tcp.summary("arte.PRT", result)
+
+
+def test_resposta_com_dados_lentos_respeita_prazo_total(prt):
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    replies = []
+
+    def drip_reply():
+        connection, _ = listener.accept()
+        with connection:
+            while connection.recv(65536):
+                pass
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                try:
+                    connection.sendall(b"x")
+                    replies.append(True)
+                except OSError:
+                    break
+                time.sleep(0.02)
+
+    receiver = threading.Thread(target=drip_reply, daemon=True)
+    receiver.start()
+    started = time.monotonic()
+    try:
+        result = tcp.send_file(str(prt), "127.0.0.1", port, reply_seconds=0.12)
+    finally:
+        listener.close()
+        receiver.join(2)
+
+    assert replies
+    assert result["reply_bytes"] > 0
+    assert time.monotonic() - started < 0.5
 
 
 def test_sem_receptor_explica_o_que_conferir(prt):

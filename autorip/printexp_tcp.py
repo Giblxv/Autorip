@@ -77,9 +77,13 @@ def send_file(path, host, port, *, connect=socket.create_connection, reply_secon
             sock.shutdown(socket.SHUT_WR)
         except OSError:
             pass
-        sock.settimeout(reply_seconds)
+        reply_deadline = time.monotonic() + reply_seconds
         try:
             while len(reply) < MAX_REPLY_BYTES:
+                remaining = reply_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
                 data = sock.recv(MAX_REPLY_BYTES - len(reply))
                 if not data:
                     peer_closed = True
