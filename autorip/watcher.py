@@ -329,6 +329,8 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
             write_archive_marker(src, marker)
             log(f"[RIP] {os.path.basename(src)} ...")
             def before_publish(temporary_path, preview, marker=marker, src=src):
+                if _signature(src) != signature:
+                    raise RuntimeError("A arte mudou durante o RIP; o PRT não foi publicado.")
                 marker["output_sha256"] = preview.get("output_sha256") or file_sha256(temporary_path)
                 marker["info"] = {key: preview[key] for key in
                                    ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")}
