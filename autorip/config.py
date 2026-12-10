@@ -29,6 +29,21 @@ WHITE_DROP_LEVELS = {"large": None, "medium": 2, "small": 1}
 PRINT_MODES = ("dtf", "dtf_uv")
 
 
+def _reject_duplicate_keys(pairs):
+    """Evita que a última ocorrência de uma chave JSON esconda as anteriores."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Configuracao invalida: chave JSON duplicada: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_non_finite(value):
+    """JSON estrito não aceita NaN/Infinity, que não fazem parte do padrão."""
+    raise ValueError(f"Configuracao invalida: constante JSON nao finita: {value}")
+
+
 @dataclass
 class Settings:
     icc_path: str = ""                 # perfil ICC CMYK
@@ -327,7 +342,8 @@ class Settings:
         settings = Settings()
         if os.path.exists(path):
             with open(path, encoding="utf-8") as source:
-                data = json.load(source)
+                data = json.load(source, object_pairs_hook=_reject_duplicate_keys,
+                                 parse_constant=_reject_non_finite)
             if not isinstance(data, dict):
                 raise ValueError("O arquivo de configuracao precisa conter um objeto JSON.")
             for key, value in data.items():
@@ -354,7 +370,7 @@ class Settings:
             if hasattr(os, "fchmod"):
                 os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as target:
-                json.dump(asdict(self), target, indent=2, ensure_ascii=False)
+                json.dump(asdict(self), target, indent=2, ensure_ascii=False, allow_nan=False)
                 target.flush()
                 os.fsync(target.fileno())
             os.replace(temporary, path)

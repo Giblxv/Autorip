@@ -54,6 +54,24 @@ def test_load_ignora_chaves_json_que_nao_sao_campos_dataclass(tmp_path):
     assert not hasattr(settings, "evil")
 
 
+def test_load_rejeita_chaves_json_duplicadas_inclusive_aninhadas(tmp_path):
+    path = tmp_path / "autorip.json"
+    path.write_text('{"dpi_x": 300, "dpi_x": 720}', encoding="utf-8")
+    with pytest.raises(ValueError, match="chave JSON duplicada: dpi_x"):
+        Settings.load(path)
+
+    path.write_text('{"ai_accounts": [{"provider": "openai", "provider": "grok"}]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="chave JSON duplicada: provider"):
+        Settings.load(path)
+
+
+def test_load_rejeita_constantes_json_nao_finitas(tmp_path):
+    path = tmp_path / "autorip.json"
+    path.write_text('{"watermark_opacity": NaN}', encoding="utf-8")
+    with pytest.raises(ValueError, match="constante JSON nao finita: NaN"):
+        Settings.load(path)
+
+
 def test_save_e_atomico_e_privado_em_posix(tmp_path):
     path = tmp_path / "autorip.json"
     settings = Settings()
