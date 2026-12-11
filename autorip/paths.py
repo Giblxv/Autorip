@@ -11,7 +11,13 @@ import sys
 import tempfile
 
 _INVALID = re.compile(r'[\x00-\x1f<>:"/\\|?*]')
-_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+    *(f"COM{i}" for i in "¹²³"),
+    *(f"LPT{i}" for i in "¹²³"),
+}
 
 
 def _canonical_folder(folder):
@@ -52,6 +58,13 @@ def safe_filename(value, default="arte"):
     if not name or name in (".", ".."):
         name = default
     stem, extension = os.path.splitext(name)
+    # O Win32 remove espaços/pontos no fim do componente antes de resolver
+    # nomes de dispositivo. Sem esta normalização, ``CON .txt`` e
+    # ``COM1...prt`` continuam incompatíveis no Windows, embora pareçam
+    # nomes comuns em POSIX.
+    stem = stem.rstrip(" .")
+    if not stem:
+        stem = "_"
     if stem.upper() in _RESERVED:
         stem = "_" + stem
     max_length = 180

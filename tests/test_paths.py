@@ -14,6 +14,18 @@ def test_safe_filename_remove_traversal_e_caracteres_de_controle():
     assert len(safe_filename("a." + "x" * 10000)) <= 180
 
 
+@pytest.mark.parametrize("value, expected", [
+    ("CON .txt", "_CON.txt"),
+    ("COM1...PRT", "_COM1.PRT"),
+    ("LPT9 .png", "_LPT9.png"),
+    ("NUL .dat", "_NUL.dat"),
+    ("COM¹.txt", "_COM¹.txt"),
+    ("LPT³.PRT", "_LPT³.PRT"),
+])
+def test_safe_filename_rejeita_variantes_de_dispositivo_do_windows(value, expected):
+    assert safe_filename(value) == expected
+
+
 @pytest.mark.skipif(os.name != "posix" or not hasattr(os, "O_DIRECTORY"),
                     reason="fsync de diretório não está disponível")
 def test_sync_directory_sincroniza_entrada_persistida(tmp_path):
