@@ -18,6 +18,29 @@ def test_pack_roundtrip():
     assert np.array_equal(unpack2(pack2(a, pb), 5669), a)
 
 
+@pytest.mark.parametrize("out", [
+    np.empty((6, 2), dtype=np.uint8),
+    np.empty((7, 2), dtype=np.uint16),
+    np.empty((7, 3), dtype=np.uint8),
+    np.empty((4, 2), dtype=np.uint8),
+])
+def test_pack_rejeita_destino_incompativel_antes_de_escrever(out):
+    a = np.zeros((7, 8), dtype=np.uint8)
+    with pytest.raises(ValueError, match="out"):
+        pack2(a, 2, out=out)
+
+
+def test_pack_rejeita_destino_somente_leitura(tmp_path):
+    a = np.zeros((2, 8), dtype=np.uint8)
+    out = np.memmap(tmp_path / "packed.bin", dtype=np.uint8, mode="w+", shape=(2, 2))
+    out.flags.writeable = False
+    try:
+        with pytest.raises(ValueError, match="gravavel"):
+            pack2(a, 2, out=out)
+    finally:
+        out._mmap.close()
+
+
 def test_writer_header_e_tamanho():
     path = os.path.join(tempfile.mkdtemp(), "t.PRT")
     writer = PrtWriter(path, 720, 2400, 10, 100)

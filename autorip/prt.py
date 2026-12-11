@@ -24,6 +24,17 @@ def plane_bytes_for(n_dots: int, align: int = 32) -> int:
     return dots // 4
 
 
+def _validate_pack_output(out, rows: int, plane_bytes: int) -> np.ndarray:
+    """Confere o destino opcional antes de escrever qualquer byte nele."""
+    if not isinstance(out, np.ndarray) or out.ndim != 2:
+        raise ValueError("out precisa ser uma matriz NumPy 2-D.")
+    if out.shape != (rows, plane_bytes) or out.dtype != np.uint8:
+        raise ValueError("out precisa ter forma (linhas, plane_bytes) e tipo uint8.")
+    if not out.flags.writeable:
+        raise ValueError("out precisa ser gravavel.")
+    return out
+
+
 def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
     """Codifica uma matriz 2-D com niveis inteiros 0..3 em quatro pontos por byte.
 
@@ -35,6 +46,8 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
         raise ValueError("cada plano precisa ser uma matriz 2-D nao vazia.")
     if type(plane_bytes) is not int or plane_bytes <= 0 or a.shape[1] > plane_bytes * 4:
         raise ValueError("plane_bytes nao comporta a largura do plano.")
+    output = (_validate_pack_output(out, a.shape[0], plane_bytes)
+              if out is not None else None)
     if a.dtype == np.uint8:
         maximum = a.max()
         if maximum > 3:
@@ -42,9 +55,9 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
         rows, dots = a.shape
         if maximum == 0:
             # A validacao ja provou que o plano esta vazio, sem outra varredura.
-            if out is not None:
-                out[...] = 0        # atribuição NumPy: sem o calloc de np.zeros
-                return out
+            if output is not None:
+                output[...] = 0      # atribuição NumPy: sem o calloc de np.zeros
+                return output
             return np.zeros((rows, plane_bytes), dtype=np.uint8)
         full = plane_bytes * 4
         # A multiplicacao modifica somente esta copia privada, nunca os planos
@@ -59,9 +72,9 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
         # Para niveis 0..3, o byte alto do produto modulo 2**32 e
         # 64*a0 + 16*a1 + 4*a2 + a3, sem carries entre os termos.
         np.multiply(words, np.uint32(0x40100401), out=words)
-        if out is not None:
-            out[...] = data[:, 3::4]
-            return out
+        if output is not None:
+            output[...] = data[:, 3::4]
+            return output
         return data[:, 3::4].copy()
     if not np.issubdtype(a.dtype, np.integer) or np.any(a < 0) or np.any(a > 3):
         raise ValueError("niveis do plano precisam ser inteiros entre 0 e 3.")
@@ -71,9 +84,9 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
         a = np.pad(a, ((0, 0), (0, full - dots)))
     a = a.astype(np.uint8, copy=False).reshape(rows, plane_bytes, 4)
     packed = (a[..., 0] << 6) | (a[..., 1] << 4) | (a[..., 2] << 2) | a[..., 3]
-    if out is not None:
-        out[...] = packed
-        return out
+    if output is not None:
+        output[...] = packed
+        return output
     return packed
 
 
