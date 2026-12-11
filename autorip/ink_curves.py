@@ -53,6 +53,8 @@ def apply_cmyk(name, cmyk):
     Usa a mesma interpolação de apply_values: o caminho por tabela de 256
     valores e o caminho direto produzem exatamente os mesmos volumes.
     """
+    if not isinstance(cmyk, np.ndarray) or cmyk.ndim < 1 or cmyk.shape[-1] != 4:
+        raise ValueError("CMYK deve ser um array com quatro canais no último eixo.")
     points = curve(name)
     if points is None:
         return cmyk

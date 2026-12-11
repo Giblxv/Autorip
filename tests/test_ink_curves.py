@@ -41,6 +41,14 @@ def test_linear_nao_altera_e_flexiprint_reduz_tinta():
     assert out.mean() < 0.7 * original.mean()
 
 
+@pytest.mark.parametrize("invalid", [np.zeros((4, 5), dtype=np.float32),
+                                      np.zeros((3,), dtype=np.float32),
+                                      [[0.0, 0.0, 0.0, 0.0]]])
+def test_curva_cmyk_recusa_entrada_sem_quatro_canais(invalid):
+    with pytest.raises(ValueError, match="quatro canais"):
+        ink_curves.apply_cmyk("flexiprint", invalid)
+
+
 def test_tabela_e_caminho_direto_iguais():
     values = np.arange(256, dtype=np.float32) / 255
     cmyk = np.repeat(values[:, None], 4, axis=1).copy()
