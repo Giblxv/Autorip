@@ -12,21 +12,34 @@ def _read(path):
         return ""
 
 
+def _cpu_quota_value(text):
+    """Converte uma linha de quota cgroup em CPUs, ou ``None`` se inválida."""
+    fields = text.split()
+    if len(fields) != 2 or fields[0] == "max":
+        return None
+    try:
+        quota, period = (int(value) for value in fields)
+    except ValueError:
+        return None
+    if quota <= 0 or period <= 0:
+        return None
+    return max(1, math.ceil(quota / period))
+
+
 def cpu_quota():
     """Quota cgroup v2/v1 em CPUs; None quando não há limite conhecido."""
     if sys.platform != "linux":
         return None
+    quota = _cpu_quota_value(_read("/sys/fs/cgroup/cpu.max"))
+    if quota is not None:
+        return quota
     try:
-        limit, period = _read("/sys/fs/cgroup/cpu.max").split()
-        if limit == "max":
-            return None
-        quota, period = int(limit), int(period)
+        quota, period = (int(value) for value in (
+            _read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"),
+            _read("/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
+        ))
     except ValueError:
-        try:
-            quota = int(_read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"))
-            period = int(_read("/sys/fs/cgroup/cpu/cpu.cfs_period_us"))
-        except ValueError:
-            return None
+        return None
     return max(1, math.ceil(quota / period)) if quota > 0 and period > 0 else None
 
 
@@ -63,9 +76,9 @@ def available_memory():
                 maximum_bytes = int(_read(maximum))
                 current_bytes = int(_read(current))
                 # cgroup v1 usa um valor próximo de LONG_MAX para "sem limite".
-                if maximum_bytes < 2**60:
+                if 0 <= maximum_bytes < 2**60 and 0 <= current_bytes:
                     limits.append(max(0, maximum_bytes - current_bytes))
-                break
+                    break
             except ValueError:
                 continue
     if not limits:

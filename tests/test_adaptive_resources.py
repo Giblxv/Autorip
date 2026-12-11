@@ -31,6 +31,37 @@ def test_recursos_v1_e_limite_de_ram_ja_esgotado(monkeypatch):
     assert resources.available_memory() == 0
 
 
+def test_quota_cpu_v2_invalida_tenta_fallback_v1(monkeypatch):
+    files = {"/sys/fs/cgroup/cpu.max": "350000 zero",
+             "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "150000",
+             "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000"}
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_read", lambda path: files.get(path, ""))
+    assert resources.cpu_quota() == 2
+
+
+def test_limite_de_memoria_v2_sem_teto_nao_impede_fallback_v1(monkeypatch):
+    files = {"/proc/meminfo": "MemAvailable: 33554432 kB",
+             "/sys/fs/cgroup/memory.max": "max",
+             "/sys/fs/cgroup/memory.current": "100",
+             "/sys/fs/cgroup/memory/memory.limit_in_bytes": str(8 * 1024**3),
+             "/sys/fs/cgroup/memory/memory.usage_in_bytes": str(3 * 1024**3)}
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_read", lambda path: files.get(path, ""))
+    assert resources.available_memory() == 5 * 1024**3
+
+
+def test_limite_de_memoria_v2_negativo_tenta_fallback_v1(monkeypatch):
+    files = {"/proc/meminfo": "MemAvailable: 33554432 kB",
+             "/sys/fs/cgroup/memory.max": "-1",
+             "/sys/fs/cgroup/memory.current": "100",
+             "/sys/fs/cgroup/memory/memory.limit_in_bytes": str(8 * 1024**3),
+             "/sys/fs/cgroup/memory/memory.usage_in_bytes": str(3 * 1024**3)}
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_read", lambda path: files.get(path, ""))
+    assert resources.available_memory() == 5 * 1024**3
+
+
 def test_medicao_indisponivel_usa_orcamento_conservador(monkeypatch):
     monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="unknown"))
     monkeypatch.setattr(resources.os, "sysconf", lambda _: (_ for _ in ()).throw(OSError()), raising=False)
