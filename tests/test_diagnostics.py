@@ -28,6 +28,27 @@ def test_diagnostico_sem_segredos(app, monkeypatch):
     assert data["queue"]["limit"] == server.MAX_PENDING_JOBS
 
 
+def test_diagnostico_identifica_perfil_icc_removido_sem_expor_caminho(app, tmp_path):
+    missing = tmp_path / "perfil-privado.icc"
+    app.s.icc_path = str(missing)
+
+    diagnostic = app.diagnostics()
+
+    assert diagnostic["icc_profile"] == {"configured": True, "available": False}
+    assert str(missing) not in json.dumps(diagnostic)
+    assert diagnostic["settings"]["icc_path"] == "(definido)"
+
+
+def test_diagnostico_identifica_perfil_icc_disponivel_ou_nao_configurado(app, tmp_path):
+    profile = tmp_path / "perfil.icc"
+    profile.write_bytes(b"profile")
+    app.s.icc_path = str(profile)
+    assert app.diagnostics()["icc_profile"] == {"configured": True, "available": True}
+
+    app.s.icc_path = ""
+    assert app.diagnostics()["icc_profile"] == {"configured": False, "available": None}
+
+
 def test_endpoint_diagnostico(panel, app):  # noqa: F811
     app.tokens.add("dg")
     assert request(panel, "/api/diagnostics")[0] == 401

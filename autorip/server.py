@@ -2152,6 +2152,12 @@ class App:
         """Pacote para suporte: versão, sistema, configurações sem segredos, fila, disco e log."""
         with self.settings_lock:
             settings = asdict(self.s)
+        icc_path = settings.get("icc_path") or ""
+        icc_profile = {
+            "configured": bool(icc_path),
+            "available": bool(icc_path and os.path.isfile(icc_path)) if icc_path else None,
+        }
+        settings["icc_path"] = "(definido)" if icc_path else ""
         for key in SECRET_FIELDS:
             settings[key] = "(definido)" if settings.get(key) else ""
         settings["ai_accounts"] = f"{len(settings.get('ai_accounts') or [])} conta(s)"
@@ -2189,7 +2195,7 @@ class App:
                     system=platform.platform(), python=sys.version.split()[0],
                     frozen=bool(getattr(sys, "frozen", False)), libraries=versions,
                     queue=dict(used=queue_used, limit=MAX_PENDING_JOBS, jobs=jobs),
-                    prints_waiting=waiting, disk=disk, settings=settings, log=log,
+                    prints_waiting=waiting, disk=disk, settings=settings, icc_profile=icc_profile, log=log,
                     integrations=self._integration_status(),
                     hot_folder=HOT_FOLDER_METRICS.snapshot(),
                     trello=integrations.TRELLO_METRICS.snapshot(),
