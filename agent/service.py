@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+from collections.abc import Mapping
 
 from . import print_agent as core
 
@@ -148,7 +149,7 @@ class AgentService:
             self.network_busy=True;self.revision+=1
         def read():
             addresses=None;failed=False
-            try:addresses=core.local_ipv4s()
+            try:addresses=self._validated_addresses(core.local_ipv4s())
             except Exception:failed=True
             with self.lock:
                 if generation!=self._network_generation or self.closed:return
@@ -161,6 +162,23 @@ class AgentService:
                     self.logs.append("IPv4 indisponível. Confira o adaptador Wi-Fi/Ethernet.");self.revision+=1
                 self.network_busy=False;self.revision+=1
         threading.Thread(target=read,name="printexp-ipv4",daemon=True).start()
+
+    @staticmethod
+    def _validated_addresses(addresses):
+        """Aceita somente o formato pequeno e serializável consumido pela GUI."""
+        if not isinstance(addresses, list):
+            raise ValueError("A descoberta IPv4 retornou um formato inválido.")
+        result=[]
+        for item in addresses:
+            if not isinstance(item, Mapping):
+                raise ValueError("A descoberta IPv4 retornou um endereço inválido.")
+            address=item.get("address")
+            interface=item.get("interface")
+            if (not isinstance(address, str) or not address.strip()
+                    or not isinstance(interface, str) or not interface.strip()):
+                raise ValueError("A descoberta IPv4 retornou campos inválidos.")
+            result.append({"address": address, "interface": interface})
+        return result
 
     def _history(self,values):
         try:

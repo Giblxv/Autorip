@@ -250,6 +250,18 @@ def test_descoberta_ipv4_tardia_nao_atualiza_agente_encerrado(config_file,monkey
     finally:release.set();shutdown(service)
 
 
+@pytest.mark.parametrize("value", [None, {}, [{"address": "192.0.2.10"}], ["192.0.2.10"]])
+def test_descoberta_ipv4_malformada_nao_corrompe_snapshot(config_file,monkeypatch,value):
+    monkeypatch.setattr(core,"local_ipv4s",lambda:value)
+    service=AgentService(config_file)
+    try:
+        wait(lambda:not service.snapshot()["network_busy"])
+        snapshot=service.snapshot()
+        assert snapshot["addresses"]==[]
+        assert "IPv4 indisponível" in snapshot["logs"][-1]
+    finally:shutdown(service)
+
+
 def test_tela_recebe_modo_e_pastas_efetivamente_carregados(config_file):
     def runner(config,log,stop_event,on_jobs,on_started):
         on_started();stop_event.wait(5)
