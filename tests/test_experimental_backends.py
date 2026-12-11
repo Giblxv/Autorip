@@ -4,7 +4,7 @@ import pytest
 from pathlib import Path
 
 from autorip.config import Settings
-from autorip.experimental_gpu import status, erode
+from autorip.experimental_gpu import distance_transform_edt, status, erode
 from autorip.experimental_processpool import process_files
 
 
@@ -18,6 +18,27 @@ def test_gpu_backend_is_optional_and_cpu_input_is_not_mutated():
         with pytest.raises(RuntimeError, match="Backend CuPy/CUDA indisponível"):
             erode(mask, 0.01)
     assert np.array_equal(mask, original)
+
+
+@pytest.mark.parametrize(
+    "mask, sampling",
+    [
+        (np.array([]), (1.0, 1.0)),
+        (np.ones(3, dtype=bool), (1.0, 1.0)),
+        (np.ones((2, 2), dtype=bool), (1.0,)),
+        (np.ones((2, 2), dtype=bool), (0.0, 1.0)),
+        (np.ones((2, 2), dtype=bool), (float("nan"), 1.0)),
+    ],
+)
+def test_gpu_backend_rejeita_mascara_ou_sampling_invalido_antes_do_cuda(mask, sampling):
+    with pytest.raises(ValueError):
+        distance_transform_edt(mask, sampling=sampling)
+
+
+@pytest.mark.parametrize("radius", [-1, float("nan"), float("inf")])
+def test_gpu_backend_rejeita_raio_invalido_antes_do_cuda(radius):
+    with pytest.raises(ValueError, match="raio"):
+        erode(np.ones((2, 2), dtype=bool), radius)
 
 
 def test_processpool_processes_independent_art(tmp_path):
