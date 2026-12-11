@@ -1607,17 +1607,40 @@ class App:
                     info = entry.stat(follow_symlinks=False)
                     if not stat.S_ISREG(info.st_mode) or info.st_mtime >= limit:
                         continue
+                    # DirEntry.stat() pode devolver um valor em cache. O agente
+                    # PrintExp pode trocar o PRT entre a varredura e esta
+                    # remoção; nunca remova pelo nome sem confirmar que ainda é
+                    # o mesmo arquivo que envelheceu.
+                    current = os.stat(entry.path, follow_symlinks=False)
+                    if (not stat.S_ISREG(current.st_mode)
+                            or (current.st_dev, current.st_ino, current.st_size,
+                                current.st_mtime_ns)
+                            != (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)):
+                        continue
+                    metadata = entry.path + ".meta.json"
+                    metadata_info = None
+                    try:
+                        candidate = os.stat(metadata, follow_symlinks=False)
+                        if stat.S_ISREG(candidate.st_mode):
+                            metadata_info = candidate
+                    except OSError:
+                        pass
                     os.remove(entry.path)
                 except OSError:
                     continue                        # preso pelo PrintExp: tenta na próxima hora
                 removed += 1
                 freed += info.st_size
-                metadata = entry.path + ".meta.json"
-                try:
-                    if os.path.isfile(metadata) and not os.path.islink(metadata):
-                        os.remove(metadata)
-                except OSError:
-                    pass
+                if metadata_info is not None:
+                    try:
+                        current_metadata = os.stat(metadata, follow_symlinks=False)
+                        if (stat.S_ISREG(current_metadata.st_mode)
+                                and (current_metadata.st_dev, current_metadata.st_ino,
+                                     current_metadata.st_size, current_metadata.st_mtime_ns)
+                                == (metadata_info.st_dev, metadata_info.st_ino,
+                                    metadata_info.st_size, metadata_info.st_mtime_ns)):
+                            os.remove(metadata)
+                    except OSError:
+                        pass
         if removed:
             self.log(f"Limpeza: {removed} PRT(s) impressos com mais de {days} dia(s) apagados "
                      f"({freed / 1024 ** 3:.2f} GB liberados)")
