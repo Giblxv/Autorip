@@ -11,6 +11,12 @@ from .imaging import Image
 from .paths import publish_unique_file
 
 
+def _require_regular_source(src):
+    """Valida a origem sem seguir links antes de importar/carregar o modelo."""
+    if os.path.islink(src) or not os.path.isfile(src):
+        raise FileNotFoundError(src)
+
+
 def remove_background(src: str, dst: str, model_path: str = None, alpha_cut: int = 0):
     """Publica PNG RGBA sem sobrescrever arquivos; retorna o caminho utilizado."""
     if not model_path:
@@ -19,6 +25,7 @@ def remove_background(src: str, dst: str, model_path: str = None, alpha_cut: int
         raise FileNotFoundError(model_path)
     if type(alpha_cut) is not int or not 0 <= alpha_cut <= 255:
         raise ValueError("alpha_cut precisa ser inteiro entre 0 e 255.")
+    _require_regular_source(src)
     try:
         from rembg import remove, new_session
     except ImportError as exc:

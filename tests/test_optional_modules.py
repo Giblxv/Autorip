@@ -43,6 +43,25 @@ def test_bgremove_exige_modelo_local_antes_de_importar_rembg(tmp_path):
         remove_background('origem', 'destino', str(tmp_path/'ausente.onnx'))
 
 
+def test_bgremove_rejeita_origem_ausente_ou_link_antes_de_carregar_modelo(tmp_path, monkeypatch):
+    model = tmp_path / 'local.onnx'
+    model.write_bytes(b'session mock')
+    monkeypatch.setitem(sys.modules, 'rembg', SimpleNamespace(
+        new_session=lambda *args, **kwargs: pytest.fail('o modelo não deveria ser carregado'),
+        remove=lambda *args, **kwargs: pytest.fail('a arte não deveria ser carregada')))
+    with pytest.raises(FileNotFoundError):
+        remove_background(str(tmp_path / 'ausente.png'), str(tmp_path / 'result.png'), str(model))
+    source = tmp_path / 'source.png'
+    Image.new('RGBA', (2, 2), (1, 2, 3, 255)).save(source)
+    link = tmp_path / 'source-link.png'
+    try:
+        link.symlink_to(source)
+    except (OSError, NotImplementedError):
+        pytest.skip('Symlink indisponível')
+    with pytest.raises(FileNotFoundError):
+        remove_background(str(link), str(tmp_path / 'result-link.png'), str(model))
+
+
 def test_bgremove_publica_png_sem_sobrescrever_e_aplica_alpha(tmp_path, monkeypatch):
     source, target = tmp_path/'source.png', tmp_path/'result.png'
     Image.new('RGBA',(10,10),(10,20,30,80)).save(source)
