@@ -133,6 +133,37 @@ def test_outbox_nao_descarta_aviso_se_todos_os_canais_forem_desativados(tmp_path
     assert len(integrations.outbox_load(str(tmp_path))) == 1
 
 
+def test_outbox_rejeita_arquivo_grande_antes_de_carregar_json(tmp_path):
+    path = tmp_path / "outbox.json"
+    with path.open("wb") as target:
+        target.truncate(integrations.MAX_OUTBOX_BYTES + 1)
+    with pytest.raises(ValueError, match="excede o limite"):
+        integrations.outbox_load(str(tmp_path))
+    assert path.stat().st_size == integrations.MAX_OUTBOX_BYTES + 1
+
+
+def test_outbox_rejeita_fila_acima_do_limite_sem_reescrever(tmp_path):
+    path = tmp_path / "outbox.json"
+    items = [{"id": str(index), "sent": [], "required": []}
+             for index in range(integrations.MAX_OUTBOX_ITEMS + 1)]
+    path.write_text(json.dumps(items), encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="outbox invalido"):
+        integrations.outbox_load(str(tmp_path))
+    assert path.read_bytes() == before
+
+
+def test_outbox_add_rejeita_nova_entrada_cheia_sem_alterar_arquivo(tmp_path):
+    items = [{"id": str(index), "sent": [], "required": []}
+             for index in range(integrations.MAX_OUTBOX_ITEMS)]
+    path = tmp_path / "outbox.json"
+    path.write_text(json.dumps(items), encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="atingiu o limite"):
+        integrations.outbox_add(str(tmp_path), {"name": "novo.png"}, {})
+    assert path.read_bytes() == before
+
+
 def test_outbox_repara_ids_duplicados_sem_perder_aviso_pendente(tmp_path, monkeypatch):
     path = tmp_path / "outbox.json"
     path.write_text(json.dumps([

@@ -16,6 +16,11 @@ from .paths import publish_unique_file, safe_filename, sync_directory
 IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 MAX_API_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024
+# A outbox é lida inteira para reconciliar os destinos confirmados. Limites
+# explícitos evitam que um arquivo corrompido ou uma fila sem drenagem consuma
+# memória e bloqueie o worker de integrações indefinidamente.
+MAX_OUTBOX_BYTES = 16 * 1024 * 1024
+MAX_OUTBOX_ITEMS = 1024
 _OUTBOX_LOCK = threading.RLock()
 _OUTBOX_FLUSH_LOCK = threading.Lock()
 _TRELLO_SEEN_LIMIT = 10000  # evita crescimento infinito do registro de anexos
@@ -404,11 +409,14 @@ def _atomic_json(path, value):
 def outbox_load(home):
     path = _outbox_path(home)
     try:
+        if os.path.islink(path) or os.path.getsize(path) > MAX_OUTBOX_BYTES:
+            raise ValueError("Arquivo de outbox excede o limite de 16 MiB; os avisos locais foram preservados.")
         with open(path, encoding="utf-8") as source:
             items = json.load(source)
     except FileNotFoundError:
         return []
-    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+    if (not isinstance(items, list) or len(items) > MAX_OUTBOX_ITEMS
+            or any(not isinstance(item, dict) for item in items)):
         raise ValueError("Arquivo de outbox invalido; os avisos locais foram preservados.")
     for item in items:
         sent = item.get("sent", [])
@@ -459,6 +467,8 @@ class OutboxCounter:
 def outbox_add(home, job, info, *, services=None):
     with _OUTBOX_LOCK:
         items = outbox_load(home)
+        if len(items) >= MAX_OUTBOX_ITEMS:
+            raise ValueError("A outbox atingiu o limite de 1024 avisos; drene os destinos antes de adicionar novos.")
         job_id = job.get("id")
         if job_id and any(item.get("job_id") == job_id for item in items):
             return False
