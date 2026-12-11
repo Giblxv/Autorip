@@ -97,6 +97,41 @@ def test_move_entre_volumes_copia_para_temporario_antes_de_publicar(tmp_path, mo
     assert not list(folder.glob("*.part"))
 
 
+def test_move_entre_volumes_detecta_alteracao_de_ctime_mesmo_com_tamanho_e_mtime_iguais(
+        tmp_path, monkeypatch):
+    source = tmp_path / "origem.bin"
+    folder = tmp_path / "destino"
+    folder.mkdir()
+    source.write_bytes(b"conteudo original")
+    real_stat = paths.os.stat
+    calls = {"source": 0}
+
+    def cross_device_once(_src, _preferred):
+        raise OSError(errno.EXDEV, "cross-device")
+
+    def changed_stat(path, *, follow_symlinks=True):
+        info = real_stat(path, follow_symlinks=follow_symlinks)
+        if os.path.abspath(path) == os.path.abspath(source):
+            calls["source"] += 1
+            if calls["source"] == 2:
+                class ChangedStat:
+                    st_dev = info.st_dev
+                    st_ino = info.st_ino
+                    st_size = info.st_size
+                    st_mtime_ns = info.st_mtime_ns
+                    st_ctime_ns = info.st_ctime_ns + 1
+
+                return ChangedStat()
+        return info
+
+    monkeypatch.setattr(paths, "_rename_unique", cross_device_once)
+    monkeypatch.setattr(paths.os, "stat", changed_stat)
+    with pytest.raises(RuntimeError, match="alterada"):
+        move_unique(source, folder)
+    assert source.read_bytes() == b"conteudo original"
+    assert not list(folder.glob("*.part"))
+
+
 def test_move_nao_substitui_arquivo_criado_durante_publicacao(monkeypatch, tmp_path):
     source = tmp_path / "origem.png"
     folder = tmp_path / "destino"

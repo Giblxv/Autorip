@@ -374,7 +374,11 @@ def _rename_unique(source, preferred):
 
 
 def move_unique(source, folder, name=None):
-    """Move sem sobrescrever; em volumes diferentes, copia para temporário e publica no-clobber."""
+    """Move sem sobrescrever; em volumes diferentes, copia para temporário e publica no-clobber.
+
+    A identidade da origem inclui ``ctime_ns`` para detectar uma substituição ou
+    alteração de metadados que preserve tamanho e ``mtime_ns`` durante a cópia.
+    """
     folder = _canonical_folder(folder)
     os.makedirs(folder, exist_ok=True)
     if os.path.islink(source) or not os.path.isfile(source):
@@ -393,8 +397,10 @@ def move_unique(source, folder, name=None):
                 target.flush()
                 os.fsync(target.fileno())
             after = os.stat(source, follow_symlinks=False)
-            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns,
+                    before.st_ctime_ns) != (
+                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns,
+                    after.st_ctime_ns):
                 raise RuntimeError("A origem foi alterada durante o arquivamento.")
             shutil.copystat(source, temporary, follow_symlinks=False)
             destination = _rename_unique(temporary, preferred)
