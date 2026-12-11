@@ -14,7 +14,10 @@ MAX_CACHED_PRINTS = 512
 
 
 def _signature(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    # ctime é tempo de alteração de metadados no POSIX e criação no Windows;
+    # não representa uma mudança no PRT e gerava releituras inúteis do catálogo.
+    # inode, tamanho e mtime_ns distinguem trocas atômicas e conteúdo alterado.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
 def _optional_signature(path):

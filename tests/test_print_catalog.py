@@ -1,8 +1,10 @@
 import os
+import stat
 from pathlib import Path
 from urllib.parse import parse_qs,urlsplit
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from autorip import prints
@@ -30,6 +32,30 @@ def test_consultas_sem_mudancas_nao_reabrem_cabecalhos_nem_sidecars(app,monkeypa
     first=app.list_prints()
     assert all(app.list_prints()==first for _ in range(5))
     assert len(calls)==len(metadata)==1
+
+
+def test_mudanca_de_metadados_nao_reabre_prt(app,monkeypatch):
+    path = output(app)
+    app.list_prints()
+    calls = []
+    original = prints.read_header
+
+    def load(value):
+        calls.append(value)
+        return original(value)
+
+    monkeypatch.setattr(prints, 'read_header', load)
+    before = path.stat()
+    original_mode = stat.S_IMODE(before.st_mode)
+    changed_mode = original_mode ^ stat.S_IXUSR
+    os.chmod(path, changed_mode)
+    try:
+        if path.stat().st_ctime_ns == before.st_ctime_ns:
+            pytest.skip('o sistema não atualiza ctime ao alterar metadados')
+        assert app.list_prints()
+        assert calls == []
+    finally:
+        os.chmod(path, original_mode)
 
 
 def test_sidecar_novo_e_alterado_invalidam_cache(app):
