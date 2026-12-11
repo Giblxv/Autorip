@@ -3620,8 +3620,6 @@ class _RequestBody:
             received += take
             self.remaining -= take
         data = b"".join(chunks)
-        if received == 0:
-            self.remaining = 0
         return data
 
     @property
@@ -3645,7 +3643,11 @@ class _RequestBody:
         while self.remaining > 0:
             if not self.read(min(64 * 1024, self.remaining)):
                 break
-        return True
+        # EOF antes do Content-Length deixa o enquadramento ambíguo: não
+        # reutilize a conexão mesmo quando todo o restante caberia no limite
+        # de drenagem. O chamador precisa fechá-la antes de aceitar outra
+        # requisição no mesmo socket.
+        return self.remaining == 0 and not self.incomplete
 # Só pastas configuradas, nunca um caminho vindo do cliente.
 OPENABLE_FOLDERS = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder", "temp_folder")
 

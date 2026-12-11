@@ -353,9 +353,18 @@ def test_corpo_http_marca_eof_antes_do_content_length():
     body = server_module._RequestBody(io.BytesIO(b"abc"), 5)
 
     assert body.read() == b"abc"
+    assert body.remaining == 2
     assert body.incomplete is True
     assert body.premature_eof is True
     assert body.timed_out is False
+
+
+def test_drenagem_de_corpo_incompleto_exige_fechar_conexao():
+    body = server_module._RequestBody(io.BytesIO(b"abc"), 5)
+
+    assert body.drain(server_module.MAX_DRAIN_BYTES) is False
+    assert body.remaining == 2
+    assert body.incomplete is True
 
 
 def test_post_conta_corpo_incompleto_uma_vez():
