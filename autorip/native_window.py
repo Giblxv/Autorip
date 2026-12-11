@@ -56,9 +56,11 @@ def load_geometry(webview, home):
             screens = list(getattr(webview, "screens", None) or [])
         except Exception:
             screens = []
-        # Monitor removido: sem posição a janela abre centralizada, nunca fora da tela.
+        # Monitor removido ou posição quase inacessível: sem posição a janela
+        # abre centralizada. Exija sobreposição útil nos dois eixos.
         if any(x < screen.x + screen.width - 80 and x + result["width"] > screen.x + 80
-               and y < screen.y + screen.height - 80 and y + 40 > screen.y for screen in screens):
+               and y < screen.y + screen.height - 80
+               and y + result["height"] > screen.y + 80 for screen in screens):
             result.update(x=x, y=y)
     if data.get("maximized") is True:
         result["maximized"] = True

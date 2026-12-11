@@ -2,6 +2,8 @@
 import json
 import types
 
+import pytest
+
 from autorip import native_window
 from tests.test_native_window import FakeEvent, fake_webview, local_server  # noqa: F401
 
@@ -28,6 +30,20 @@ def test_monitor_removido_descarta_so_a_posicao(tmp_path):
     _save(tmp_path, width=1500, height=900, x=3000, y=40)
     webview = types.SimpleNamespace(screens=_screens((0, 0, 1920, 1080)))
     assert native_window.load_geometry(webview, tmp_path) == dict(width=1500, height=900)
+
+
+@pytest.mark.parametrize("y", [-850, 1041])
+def test_posicao_com_sobreposicao_vertical_insuficiente_e_descartada(tmp_path, y):
+    _save(tmp_path, width=1500, height=900, x=100, y=y)
+    webview = types.SimpleNamespace(screens=_screens((0, 0, 1920, 1080)))
+    assert native_window.load_geometry(webview, tmp_path) == dict(width=1500, height=900)
+
+
+@pytest.mark.parametrize("y", [-819, 999])
+def test_posicao_com_sobreposicao_vertical_util_e_restaurada(tmp_path, y):
+    _save(tmp_path, width=1500, height=900, x=100, y=y)
+    webview = types.SimpleNamespace(screens=_screens((0, 0, 1920, 1080)))
+    assert native_window.load_geometry(webview, tmp_path) == dict(width=1500, height=900, x=100, y=y)
 
 
 def test_valores_invalidos_sao_ignorados(tmp_path):
