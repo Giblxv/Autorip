@@ -1716,3 +1716,37 @@ def test_janela_nativa_recebe_estado_por_fila_e_abre_painel(monkeypatch):
     server_module.run_direct()
     assert any('RIP: 1' in text and 'Offline' in text for text in values)
     assert browser == ['http://127.0.0.1:8765/']
+
+
+def test_configuracoes_informam_estado_das_pastas(panel, app, tmp_path):
+    app.tokens.add("sessao")
+    existing = tmp_path / "existente"
+    existing.mkdir()
+    missing = tmp_path / "removida"
+    not_directory = tmp_path / "arquivo"
+    not_directory.write_text("x", encoding="utf-8")
+    with app.settings_lock:
+        app.s.hot_folder = str(existing)
+        app.s.output_folder = str(missing)
+        app.s.printed_folder = str(not_directory)
+        app.s.done_folder = str(existing)
+        app.s.error_folder = str(existing)
+        app.s.temp_folder = ""
+
+    status, body, _ = request(panel, "/api/settings", headers={"X-Token": "sessao"})
+    assert status == 200
+    data = json.loads(body)
+    assert data["_folder_status"] == {
+        "hot_folder": "ok",
+        "output_folder": "missing",
+        "printed_folder": "not_directory",
+        "done_folder": "ok",
+        "error_folder": "ok",
+        "temp_folder": "missing",
+    }
+    assert not missing.exists()  # O diagnóstico não cria nem altera a pasta.
+
+
+def test_status_de_pastas_nao_e_exposto_sem_autenticacao(panel):
+    status, body, _ = request(panel, "/api/settings")
+    assert status == 401

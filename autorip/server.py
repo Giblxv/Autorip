@@ -2802,6 +2802,21 @@ class H(BaseHTTPRequestHandler):
         with APP.settings_lock:
             result = asdict(APP.s)
         result["_secret_configured"] = {key: bool(result.get(key)) for key in SECRET_FIELDS}
+        folder_keys = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder", "temp_folder")
+        folder_status = {}
+        for key in folder_keys:
+            folder = result.get(key)
+            if key == "temp_folder" and not folder:
+                folder = result.get("output_folder")
+            if not folder:
+                folder_status[key] = "empty"
+            elif not os.path.lexists(folder):
+                folder_status[key] = "missing"
+            elif not os.path.isdir(folder):
+                folder_status[key] = "not_directory"
+            else:
+                folder_status[key] = "ok"
+        result["_folder_status"] = folder_status
         for key in SECRET_FIELDS:
             result[key] = ""
         result["ai_accounts"] = ai_accounts.public(result["ai_accounts"])
