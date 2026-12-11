@@ -288,6 +288,23 @@ def test_rip_rejeita_perfil_icc_embutido_invalido(tmp_path):
     assert not list(tmp_path.glob("*.part"))
 
 
+@pytest.mark.parametrize("damage", ["truncated_pixels", "invalid_ifd_offset"])
+def test_rip_tiff_malformado_nao_publica_prt_parcial(tmp_path, damage):
+    source = tmp_path / "invalido.tiff"
+    if damage == "truncated_pixels":
+        Image.new("RGB", (20, 20), "blue").save(source, format="TIFF")
+        source.write_bytes(source.read_bytes()[:-1])
+    else:
+        # Cabeçalho little-endian TIFF clássico com deslocamento de IFD impossível.
+        source.write_bytes(b"II*\x00\xff\xff\xff\xff")
+
+    output = tmp_path / "invalido.PRT"
+    with pytest.raises((OSError, ValueError)):
+        Rip(Settings(label_enabled=False)).process(str(source), str(output), width_cm=1)
+
+    assert not output.exists()
+    assert not list(tmp_path.glob("*.part"))
+
 
 def test_perfil_rgb_embutido_preserva_alpha(tmp_path):
     from PIL import ImageCms
