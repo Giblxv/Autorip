@@ -7,7 +7,7 @@ import pytest
 
 from autorip import ink
 from autorip.config import Settings
-from autorip.prt import read_header, read_rows
+from autorip.prt import make_header, read_header, read_rows
 from test_server import panel, request  # noqa: F401 - fixture
 
 
@@ -120,6 +120,18 @@ def test_prt_truncado_depois_do_cabecalho(tmp_path, app, sample_png):
             ink.count_drops(str(cut))
     finally:
         ink.read_header = original
+
+
+def test_contagem_rejeita_linha_prt_grande_antes_de_alocar_buffer(tmp_path):
+    """Um cabeçalho adulterado não pode transformar a estimativa em OOM."""
+    plane = ink.MAX_COUNT_ROW_BYTES + 1
+    path = tmp_path / "linha-grande.PRT"
+    path.write_bytes(make_header(300, 300, plane, 1, plane * 4, 1))
+    with path.open("ab") as target:
+        target.truncate(48 + plane)
+
+    with pytest.raises(ValueError, match="linha PRT grande demais"):
+        ink.count_drops(path)
 
 
 def test_custo_estimado():

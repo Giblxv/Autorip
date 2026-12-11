@@ -15,6 +15,10 @@ import numpy as np
 from .prt import HEADER_SIZE, read_header
 
 CHUNK_BYTES = 64 << 20
+# Uma linha contém todos os canais de uma vez. Mesmo com um arquivo esparso
+# estruturalmente válido, um cabeçalho adulterado não deve fazer a estimativa
+# reservar centenas de MiB antes de começar a contar.
+MAX_COUNT_ROW_BYTES = 64 << 20
 PICOLITERS_PER_ML = 1e9
 
 # Para cada valor de byte: quantos dos quatro pontos têm nível 1, 2 e 3.
@@ -32,6 +36,8 @@ def count_drops(path):
     rows, channels, plane = header["n_rows"], header["n_channels"], header["plane_bytes"]
     histogram = np.zeros((channels, 256), dtype=np.int64)
     row_bytes = channels * plane
+    if row_bytes > MAX_COUNT_ROW_BYTES:
+        raise ValueError("linha PRT grande demais para estimar gotas com segurança.")
     rows_per_chunk = max(1, CHUNK_BYTES // row_bytes)
     buffer = np.empty(rows_per_chunk * row_bytes, dtype=np.uint8)
     # Leitura comum, sem memmap: no Windows um arquivo mapeado não pode ser
