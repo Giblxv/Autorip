@@ -56,6 +56,21 @@ def test_pasta_inexistente_nao_quebra_e_usa_polling(tmp_path):
     wake.close()
 
 
+def test_pasta_recriada_reativa_observer_sem_aguardar_backoff(tmp_path, monkeypatch):
+    target = tmp_path / "recriada"
+    wake = watcher.FolderWake()
+    monkeypatch.setattr(watcher.FolderWake, "RETRY_SECONDS", 60)
+    try:
+        assert wake.watch(target) is False
+        target.mkdir()
+        assert wake.watch(target) is True
+        wake.wait(0)
+        (target / "arte.png").write_bytes(b"x")
+        assert wake.wait(10) is True
+    finally:
+        wake.close()
+
+
 def test_rajada_de_eventos_respeita_intervalo_minimo(tmp_path):
     wake = watcher.FolderWake()
     try:

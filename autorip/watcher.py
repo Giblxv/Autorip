@@ -102,6 +102,7 @@ class FolderWake:
         self._shut = False
         self._unavailable = False
         self._retry_at = 0.0
+        self._retry_missing = False
 
     @property
     def active(self):
@@ -112,9 +113,14 @@ class FolderWake:
         if self._shut:
             return False
         path = os.path.normcase(os.path.realpath(path))
-        if path == self._path and (self.active or self._unavailable
-                                   or time.monotonic() < self._retry_at):
-            return self.active
+        if path == self._path:
+            if self.active or self._unavailable:
+                return self.active
+            if time.monotonic() < self._retry_at:
+                # Uma pasta ausente pode reaparecer antes do backoff terminar.
+                # Nesse caso, reative o observer sem esperar a janela inteira.
+                if not (self._retry_missing and os.path.isdir(path)):
+                    return False
         self.close()
         # Eventos pertencem à pasta observada. Não deixe uma alteração da
         # pasta anterior acordar a primeira varredura da nova pasta.
@@ -166,8 +172,10 @@ class FolderWake:
                 pass
             # Pasta de rede ainda não montada etc.: tenta de novo mais tarde.
             self._retry_at = time.monotonic() + self.RETRY_SECONDS
+            self._retry_missing = not os.path.isdir(path)
             return False
         self._observer = observer
+        self._retry_missing = False
         return True
 
     def wait(self, timeout):
