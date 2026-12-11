@@ -37,18 +37,21 @@ def test_bytes_e_hash_iguais_com_e_sem_sync_parcial(tmp_path, monkeypatch):
 def test_erro_no_sync_parcial_impede_fechar_como_valido(tmp_path, monkeypatch):
     monkeypatch.setattr(PrtWriter, "SYNC_STEP_BYTES", 1)
     real = os.fsync
+    failed = threading.Event()
 
     def failing(fd):
         if threading.current_thread().name == "autorip-prt-sync":
+            failed.set()
             raise OSError(5, "erro de E/S simulado")
         return real(fd)
 
     monkeypatch.setattr(prt.os, "fsync", failing)
     writer = PrtWriter(str(tmp_path / "c.PRT"), 720, 2400, 2, 8)
     writer.write_block([np.zeros((1, 8), np.uint8)] * 12)
-    writer.write_block([np.zeros((1, 8), np.uint8)] * 12)
+    assert failed.wait(2)
     with pytest.raises(OSError, match="simulado"):
-        writer.close()
+        writer.write_block([np.zeros((1, 8), np.uint8)] * 12)
+    writer.discard()
     assert writer.f.closed
 
 

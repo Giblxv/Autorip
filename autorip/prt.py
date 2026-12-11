@@ -182,6 +182,9 @@ class PrtWriter:
     def write_block(self, planes):
         if self.f.closed:
             raise ValueError("o arquivo PRT ja foi fechado.")
+        # Um fsync parcial que terminou com erro torna inseguro continuar
+        # renderizando: pare no próximo bloco, em vez de descobrir só no close.
+        self._check_completed_sync()
         if not isinstance(planes, (list, tuple)) or len(planes) != self.n_channels:
             raise ValueError(f"o bloco precisa conter exatamente {self.n_channels} planos.")
         arrays = [np.asarray(plane) for plane in planes]
@@ -236,6 +239,12 @@ class PrtWriter:
         if self._sync_error is not None:
             error, self._sync_error = self._sync_error, None
             raise error
+
+    def _check_completed_sync(self):
+        """Propaga uma falha de sync já terminada sem bloquear o renderizador."""
+        thread = self._sync_thread
+        if thread is not None and not thread.is_alive():
+            self._wait_sync()
 
     def discard(self):
         """Fecha sem validar (falha/cancelamento), depois de esperar o fsync em curso."""
