@@ -145,6 +145,10 @@ def _process_manual_file(source, rip, s, width_cm=None, force=False):
     write_json_atomic(journal, marker)
 
     def before_publish(temporary_path, preview):
+        # A origem pode ter sido substituída ou editada enquanto o RIP rodava.
+        # Não vincule então o PRT à assinatura/hash capturados no início.
+        if _signature(source) != signature:
+            raise RuntimeError("A imagem de entrada mudou durante o RIP; o PRT não será publicado.")
         marker["output_sha256"] = file_sha256(temporary_path)
         marker["info"] = {key: preview[key] for key in
                            ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")}

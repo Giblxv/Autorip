@@ -79,3 +79,24 @@ def test_cli_positional_recupera_journal_sem_duplicar(monkeypatch, tmp_path, sam
     cli.main()
     assert CrashOnceRip.calls == 2
     assert len(list(output.glob("*.PRT"))) == 2
+
+
+def test_cli_nao_publica_prt_se_a_origem_mudar_durante_o_rip(tmp_path, sample_png):
+    output = tmp_path / "out"
+    output.mkdir()
+    settings = Settings(output_folder=str(output))
+
+    class MutatingRip:
+        def process(self, source, preferred, width_cm=None, progress=None, before_publish=None):
+            with open(source, "ab") as changed:
+                changed.write(b"alteracao durante o RIP")
+            before_publish(str(tmp_path / "temporario.PRT"), {})
+
+    with pytest.raises(RuntimeError, match="imagem de entrada mudou"):
+        cli._process_manual_file(str(sample_png), MutatingRip(), settings)
+
+    assert not list(output.glob("*.PRT"))
+    journal = cli.manual_journal_path(str(output), str(sample_png))
+    marker = cli._read_manual_journal(journal, os.path.normcase(os.path.realpath(sample_png)))
+    assert marker["phase"] == "error"
+    assert "output_sha256" not in marker
