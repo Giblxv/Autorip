@@ -1,4 +1,5 @@
 import hashlib
+import os
 import sys
 
 import pytest
@@ -54,11 +55,13 @@ def test_stage_nao_faz_rede_em_offline_ou_codigo_fonte(tmp_path, monkeypatch):
 
 
 def test_install_staged_rejeita_hash_incorreto(tmp_path, monkeypatch):
-    path = tmp_path / "AutoRIP_Setup.exe"
+    path = tmp_path / "updates" / "AutoRIP_Setup-v1.2.3.exe"
+    path.parent.mkdir()
     path.write_bytes(b"installer")
     calls = []
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
-    state = {"pending": str(path), "sha256": hashlib.sha256(b"outro").hexdigest()}
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"outro").hexdigest()}
     assert updater.install_staged(state) is False
     assert calls == []
 
@@ -71,13 +74,48 @@ def test_stage_registra_falha_de_rede_sem_lancar_erro_secundario(tmp_path, monke
 
 
 def test_install_staged_executa_somente_hash_conferente(tmp_path, monkeypatch):
-    path = tmp_path / "AutoRIP_Setup.exe"
+    path = tmp_path / "updates" / "AutoRIP_Setup-v1.2.3.exe"
+    path.parent.mkdir()
     path.write_bytes(b"installer")
     calls = []
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: calls.append((args, kwargs)))
-    state = {"pending": str(path), "sha256": hashlib.sha256(b"installer").hexdigest()}
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
     assert updater.install_staged(state) is True
     assert calls and calls[0][0][0] == [str(path), "/VERYSILENT", "/NORESTART"]
+
+
+@pytest.mark.parametrize("state_change", [
+    {"version": "v1.2.3", "pending": "{root}/other.exe"},
+    {"version": "../v1.2.3"},
+    {"version": "v1.2.3", "sha256": "not-a-sha256"},
+])
+def test_install_staged_rejeita_estado_de_artefato_adulterado(tmp_path, monkeypatch, state_change):
+    path = tmp_path / "updates" / "AutoRIP_Setup-v1.2.3.exe"
+    path.parent.mkdir()
+    path.write_bytes(b"installer")
+    calls = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
+    state.update({key: value.format(root=str(tmp_path)) if isinstance(value, str) else value
+                  for key, value in state_change.items()})
+    assert updater.install_staged(state) is False
+    assert calls == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink exige privilégio no Windows")
+def test_install_staged_rejeita_instalador_simbolico(tmp_path, monkeypatch):
+    target = tmp_path / "real.exe"
+    target.write_bytes(b"installer")
+    updates = tmp_path / "updates"
+    updates.mkdir()
+    path = updates / "AutoRIP_Setup-v1.2.3.exe"
+    path.symlink_to(target)
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("não deve executar link"))
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
+    assert updater.install_staged(state) is False
 
 
 @pytest.mark.parametrize("previous", [[], None, "invalido", 42,

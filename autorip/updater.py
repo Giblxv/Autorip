@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -275,7 +276,18 @@ def install_staged(state, *, log=lambda _message: None):
         return False
     path = state.get("pending")
     expected = state.get("sha256")
-    if not isinstance(path, str) or not os.path.isfile(path) or not isinstance(expected, str):
+    version = state.get("version")
+    if (not isinstance(path, str) or not _safe_release_tag(version)
+            or os.path.basename(path) != f"AutoRIP_Setup-{version}.exe"
+            or os.path.basename(os.path.dirname(path)) != "updates"
+            or not isinstance(expected, str)
+            or re.fullmatch(r"[0-9a-fA-F]{64}", expected) is None):
+        return False
+    try:
+        file_info = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return False
+    if not stat.S_ISREG(file_info.st_mode):
         return False
     digest = hashlib.sha256()
     with open(path, "rb") as source:
