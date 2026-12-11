@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import os
 import re
 import threading
@@ -117,8 +118,12 @@ def day_summary(home, day):
         elif event.startswith("Impresso"):
             summary["printed"] += 1
             width, height = _parse_number(row[4]), _parse_number(row[5])
-            if width and height and width > 0 and height > 0:
-                summary["film_m2"] += width * height / 10_000
+            if (width is not None and height is not None and math.isfinite(width)
+                    and math.isfinite(height) and width > 0 and height > 0):
+                area = width * height / 10_000
+                total = summary["film_m2"] + area
+                if math.isfinite(area) and math.isfinite(total):
+                    summary["film_m2"] = total
         elif event == "Reimpressão":
             summary["reprints"] += 1
         elif event == "Erro":

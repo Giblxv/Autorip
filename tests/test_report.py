@@ -304,6 +304,23 @@ def test_resumo_do_dia(tmp_path):
         report.day_summary(home, "../x")
 
 
+def test_resumo_ignora_medidas_nao_finitas_e_area_com_overflow(tmp_path):
+    home = str(tmp_path)
+    now = time.mktime(time.strptime("2026-12-08 10:00", "%Y-%m-%d %H:%M"))
+    report.record(home, "Impresso", "valido.PRT", "valido.PRT", 50, 100, now=now)
+    report.record(home, "Impresso", "largura-infinita.PRT", "largura-infinita.PRT",
+                  float("inf"), 100, now=now)
+    report.record(home, "Impresso", "altura-infinita.PRT", "altura-infinita.PRT",
+                  50, float("inf"), now=now)
+    report.record(home, "Impresso", "nan.PRT", "nan.PRT", float("nan"), 100, now=now)
+    report.record(home, "Impresso", "overflow.PRT", "overflow.PRT", 1e308, 1e308, now=now)
+
+    summary = report.day_summary(home, "2026-12-08")
+
+    assert summary["printed"] == 5
+    assert summary["film_m2"] == 0.5
+
+
 def test_endpoint_resumo(panel, app):  # noqa: F811
     app.tokens.add("s")
     assert request(panel, "/api/report/summary")[0] == 401
