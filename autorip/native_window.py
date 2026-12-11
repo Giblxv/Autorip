@@ -172,9 +172,9 @@ def run_native(smoke_report=None):
     if existing:
         # AutoRIP já está aberto: mostre o mesmo painel; fechar esta janela
         # não encerra a instância que está trabalhando.
-        webview.create_window(WINDOW_TITLE, existing, width=1280, height=860, min_size=(420, 560),
-                              background_color=BACKGROUND, text_select=True, zoomable=True)
         try:
+            webview.create_window(WINDOW_TITLE, existing, width=1280, height=860, min_size=(420, 560),
+                                  background_color=BACKGROUND, text_select=True, zoomable=True)
             webview.start(**_start_options(webview, server))
         except Exception:
             webbrowser.open(existing)
@@ -200,12 +200,26 @@ def run_native(smoke_report=None):
     home = server.home_dir()
     geometry = {} if smoke_report else load_geometry(webview, home)
     overlay = _printexp_overlay(home, server)
-    window = webview.create_window(
-        WINDOW_TITLE, url, width=geometry.get("width", DEFAULT_SIZE[0]),
-        height=geometry.get("height", DEFAULT_SIZE[1]), x=geometry.get("x"), y=geometry.get("y"),
-        maximized=geometry.get("maximized", False), min_size=MIN_SIZE,
-        background_color=BACKGROUND, confirm_close=smoke_report is None,
-        text_select=True, zoomable=True, **({"js_api": printexp_embed.PanelApi(overlay)} if overlay else {}))
+    try:
+        window = webview.create_window(
+            WINDOW_TITLE, url, width=geometry.get("width", DEFAULT_SIZE[0]),
+            height=geometry.get("height", DEFAULT_SIZE[1]), x=geometry.get("x"), y=geometry.get("y"),
+            maximized=geometry.get("maximized", False), min_size=MIN_SIZE,
+            background_color=BACKGROUND, confirm_close=smoke_report is None,
+            text_select=True, zoomable=True,
+            **({"js_api": printexp_embed.PanelApi(overlay)} if overlay else {}))
+    except Exception as exc:
+        if overlay is not None:
+            overlay.release()
+        report["reason"] = f"WebView2 indisponível: {exc!r}"
+        if smoke_report:
+            _stop_server(server, thread)
+            _write_report(smoke_report, **report)
+            return True
+        server.APP.log("Janela nativa indisponível; abrindo o painel no navegador.")
+        webbrowser.open(url)
+        thread.join()
+        return True
     if not smoke_report:
         track_geometry(window, home, geometry)
 

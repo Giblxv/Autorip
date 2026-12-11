@@ -150,6 +150,27 @@ def test_falha_do_webview2_abre_o_navegador_com_servidor_ativo(monkeypatch, loca
     assert opened == ["http://127.0.0.1:8765/"]
 
 
+def test_falha_ao_criar_janela_abre_o_navegador_e_mantem_servidor(monkeypatch, local_server):
+    http, _ = local_server
+    opened = []
+    webview = fake_webview(lambda *_: None)
+
+    def fail_create(*_args, **_kwargs):
+        raise RuntimeError("WebView2 não pôde criar a janela")
+
+    webview.create_window = fail_create
+
+    def browser(url):
+        opened.append(url)
+        server.shutdown_server()
+
+    monkeypatch.setattr(native_window, "load_webview", lambda: webview)
+    monkeypatch.setattr(native_window.webbrowser, "open", browser)
+    assert native_window.run_native() is True
+    assert opened == ["http://127.0.0.1:8765/"]
+    assert http.stopped.wait(5)
+
+
 def test_servidor_que_nao_inicia_devolve_false(monkeypatch):
     monkeypatch.setattr(server, "serve", lambda **_: False)
     monkeypatch.setattr(server, "HTTP_SERVER", None)
