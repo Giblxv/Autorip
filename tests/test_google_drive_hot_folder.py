@@ -81,3 +81,57 @@ def test_pasta_do_drive_ainda_inexistente_e_criada_na_varredura(idle_app, tmp_pa
     idle_app.apply_settings({"hot_folder": str(target)})
     idle_app._scan_inputs()
     assert target.is_dir()
+
+
+def test_ttl_do_cache_comeca_depois_da_varredura(monkeypatch):
+    calls = []
+    clock = iter((10.0, 80.0, 81.0))
+    monkeypatch.setattr(cloud_drive.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(cloud_drive, "find_roots", lambda: calls.append(1) or ["drive"])
+    cloud_drive.clear_cache()
+    try:
+        assert cloud_drive.cached_roots() == ["drive"]
+        assert cloud_drive.cached_roots() == ["drive"]
+        assert len(calls) == 1
+        assert cloud_drive._cache[0] == 80.0
+    finally:
+        cloud_drive.clear_cache()
+
+
+def test_scan_concorrente_nao_substitui_cache_mais_novo(monkeypatch):
+    import threading
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    call_lock = threading.Lock()
+    calls = []
+
+    def find_roots():
+        with call_lock:
+            calls.append(len(calls) + 1)
+            number = calls[-1]
+        if number == 1:
+            first_started.set()
+            assert release_first.wait(timeout=5)
+            return ["stale"]
+        return ["fresh"]
+
+    monkeypatch.setattr(cloud_drive.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(cloud_drive, "find_roots", find_roots)
+    cloud_drive.clear_cache()
+    results = []
+    thread = threading.Thread(target=lambda: results.append(cloud_drive.cached_roots()))
+    try:
+        thread.start()
+        assert first_started.wait(timeout=5)
+        assert cloud_drive.cached_roots() == ["fresh"]
+        release_first.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert results == [["fresh"]]
+        assert cloud_drive._cache[1] == ("fresh",)
+        assert len(calls) == 2
+    finally:
+        release_first.set()
+        thread.join(timeout=5)
+        cloud_drive.clear_cache()

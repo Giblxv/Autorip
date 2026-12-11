@@ -83,8 +83,16 @@ def cached_roots():
         if stamp and now - stamp < CACHE_SECONDS:
             return list(roots)
     roots = tuple(find_roots())
+    # A descoberta pode demorar em volumes montados. O TTL deve começar
+    # depois dela, não no início da operação.
+    completed_at = time.monotonic()
     with _cache_lock:
-        _cache = (now, roots)
+        stamp, cached = _cache
+        # Outra thread pode ter concluído uma descoberta mais recente enquanto
+        # esta varredura estava fora do lock. Não sobrescreva esse resultado.
+        if stamp and completed_at - stamp < CACHE_SECONDS:
+            return list(cached)
+        _cache = (completed_at, roots)
     return list(roots)
 
 
