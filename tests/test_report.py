@@ -33,6 +33,22 @@ def test_registra_e_filtra_por_dia(tmp_path):
         report.day_csv(str(tmp_path), "../../etc")
 
 
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf")])
+def test_valores_numericos_nao_finitos_sao_campos_vazios_no_csv(tmp_path, invalid):
+    stamp = time.mktime((2026, 12, 8, 10, 0, 0, 0, 0, -1))
+
+    report.record(str(tmp_path), "RIP", "arte.png", "arte.PRT", invalid, 12.5,
+                  invalid, now=stamp)
+
+    table = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+    assert table[1] == ["2026-12-08 10:00:00", "RIP", "arte.png", "arte.PRT",
+                        "", "12,50", "", ""]
+    # Um número finito continua com a formatação localizada anterior.
+    report.record(str(tmp_path), "RIP", "finito.png", "finito.PRT", 1.25, 2.5,
+                  3.75, now=stamp)
+    assert rows(report.day_csv(str(tmp_path), "2026-12-08"))[2][4:7] == ["1,25", "2,50", "3,75"]
+
+
 def test_leitura_tolera_linhas_legadas_e_registros_csv_danificados(tmp_path):
     folder = tmp_path / "relatorios"
     folder.mkdir()

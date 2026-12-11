@@ -30,7 +30,10 @@ def _folder(home):
 def _number(value):
     if value is None or value == "":
         return ""
-    return f"{float(value):.2f}".replace(".", ",")
+    number = float(value)
+    if not math.isfinite(number):
+        return ""
+    return f"{number:.2f}".replace(".", ",")
 
 
 def _text(value):
