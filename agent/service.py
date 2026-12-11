@@ -53,6 +53,7 @@ class AgentService:
         self.status="parado";self.connection="Não verificado";self.error="";self.revision=0
         self.jobs=[];self.logs=deque(maxlen=200);self.addresses=[];self.network_busy=False
         self.closed=False;self.closing=False;self.file_handler=None
+        self._network_generation=0
         self.values=defaults(self.path)
         try:
             if self.path.exists():
@@ -137,17 +138,28 @@ class AgentService:
     def close(self):
         with self.lock:
             if self.closing:return
-            self.closing=True;self.revision+=1;self.stop()
+            self.closing=True;self._network_generation+=1;self.network_busy=False;self.revision+=1;self.stop()
             self.commands.put(("close",None))
 
     def refresh_network(self):
         with self.lock:
             if self.network_busy or self.closing:return
+            self._network_generation+=1;generation=self._network_generation
             self.network_busy=True;self.revision+=1
         def read():
-            try:self.update(addresses=core.local_ipv4s())
-            except Exception:self.message("IPv4 indisponível. Confira o adaptador Wi-Fi/Ethernet.")
-            finally:self.update(network_busy=False)
+            addresses=None;failed=False
+            try:addresses=core.local_ipv4s()
+            except Exception:failed=True
+            with self.lock:
+                if generation!=self._network_generation or self.closed:return
+                if self.closing:
+                    self.network_busy=False;self.revision+=1
+                    return
+                if not failed:
+                    self.addresses=addresses;self.revision+=1
+                else:
+                    self.logs.append("IPv4 indisponível. Confira o adaptador Wi-Fi/Ethernet.");self.revision+=1
+                self.network_busy=False;self.revision+=1
         threading.Thread(target=read,name="printexp-ipv4",daemon=True).start()
 
     def _history(self,values):

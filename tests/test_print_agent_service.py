@@ -233,6 +233,23 @@ def test_diagnostico_respeita_lock_de_outra_instancia(config_file):
     finally:shutdown(service)
 
 
+def test_descoberta_ipv4_tardia_nao_atualiza_agente_encerrado(config_file,monkeypatch):
+    entered=threading.Event();release=threading.Event()
+    def blocked():
+        entered.set();release.wait(5)
+        return [{"address":"192.0.2.10"}]
+    monkeypatch.setattr(core,"local_ipv4s",blocked)
+    service=AgentService(config_file)
+    try:
+        assert entered.wait(3)
+        service.close()
+        release.set()
+        service.thread.join(timeout=5)
+        assert not service.thread.is_alive()
+        assert service.snapshot()["addresses"]==[]
+    finally:release.set();shutdown(service)
+
+
 def test_tela_recebe_modo_e_pastas_efetivamente_carregados(config_file):
     def runner(config,log,stop_event,on_jobs,on_started):
         on_started();stop_event.wait(5)
