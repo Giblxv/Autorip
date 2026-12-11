@@ -133,6 +133,27 @@ def test_outbox_nao_descarta_aviso_se_todos_os_canais_forem_desativados(tmp_path
     assert len(integrations.outbox_load(str(tmp_path))) == 1
 
 
+def test_outbox_repara_ids_duplicados_sem_perder_aviso_pendente(tmp_path, monkeypatch):
+    path = tmp_path / "outbox.json"
+    path.write_text(json.dumps([
+        {"id": "mesmo", "job": {"name": "confirmado.png"}, "info": {},
+         "required": ["webhook"], "sent": []},
+        {"id": "mesmo", "job": {"name": "pendente.png"}, "info": {},
+         "required": ["webhook"], "sent": []},
+    ]), encoding="utf-8")
+    settings = Settings(offline_mode=False, webhook_url="https://example.test/hook")
+
+    def notify(_settings, job, _info, _log, **_kwargs):
+        return {"webhook": job["name"] == "confirmado.png"}
+
+    monkeypatch.setattr(integrations, "notify_done", notify)
+    assert integrations.outbox_flush(settings, str(tmp_path), lambda _message: None) == 1
+    pending = integrations.outbox_load(str(tmp_path))
+    assert len(pending) == 1
+    assert pending[0]["job"]["name"] == "pendente.png"
+    assert pending[0]["id"] != "mesmo"
+
+
 def test_outbox_add_e_idempotente_por_job_id(tmp_path):
     job = {"id": "rip-123", "name": "a.png", "out": "a.PRT"}
     info = {"width_cm": 3, "height_cm": 2}

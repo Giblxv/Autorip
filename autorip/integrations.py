@@ -473,6 +473,30 @@ def outbox_add(home, job, info, *, services=None):
         return True
 
 
+def _repair_outbox_ids(items):
+    """Garante uma identidade única para cada aviso antes de reconciliá-lo.
+
+    Versões antigas podiam gravar itens sem ``id`` e um arquivo parcialmente
+    editado também pode conter IDs repetidos. O flush usa o ID como chave de
+    atualização; sem esta normalização dois avisos poderiam compartilhar o
+    mesmo conjunto de confirmações e um deles ser removido por engano.
+    """
+    seen = set()
+    changed = False
+    for item in items:
+        identifier = item.get("id")
+        if (type(identifier) is not str or not 1 <= len(identifier) <= 128
+                or identifier in seen):
+            while True:
+                identifier = secrets.token_hex(12)
+                if identifier not in seen:
+                    break
+            item["id"] = identifier
+            changed = True
+        seen.add(identifier)
+    return changed
+
+
 def outbox_flush(s, home, log=print, offline_check=None):
     """Retenta cada servico pendente e remove somente notificacoes confirmadas."""
     if _is_offline(s, offline_check):
@@ -483,14 +507,11 @@ def outbox_flush(s, home, log=print, offline_check=None):
     with _OUTBOX_FLUSH_LOCK:
         with _OUTBOX_LOCK:
             items = outbox_load(home)
-            changed = False
+            changed = _repair_outbox_ids(items)
             for item in items:
                 targets = sorted(set(item.get("required", [])) | active)
                 if item.get("required") != targets:
                     item["required"] = targets
-                    changed = True
-                if not item.get("id"):
-                    item["id"] = secrets.token_hex(12)
                     changed = True
             if changed:
                 _atomic_json(_outbox_path(home), items)
