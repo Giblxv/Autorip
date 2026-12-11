@@ -34,6 +34,19 @@ def _process_one(payload):
     }
 
 
+def _output_path(output, stem, reserved):
+    """Escolhe um PRT livre para o lote sem sobrescrever uma saída existente."""
+    index = 0
+    while True:
+        suffix = "" if index == 0 else f"_{index:03d}"
+        candidate = output / f"{stem}{suffix}.PRT"
+        key = os.path.normcase(os.path.abspath(candidate))
+        if key not in reserved and not candidate.exists():
+            reserved.add(key)
+            return candidate
+        index += 1
+
+
 def process_files(
     sources: Iterable[str | os.PathLike],
     settings: Settings,
@@ -52,9 +65,11 @@ def process_files(
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
     payloads = []
+    reserved = set()
     for source in sources:
         source = Path(source)
-        payloads.append((str(source), str(output / f"{source.stem}.PRT"), asdict(settings), width_cm))
+        destination = _output_path(output, source.stem, reserved)
+        payloads.append((str(source), str(destination), asdict(settings), width_cm))
     if not payloads:
         return []
     cpus = engine._available_cpu_count()

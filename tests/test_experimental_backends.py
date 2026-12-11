@@ -1,6 +1,7 @@
 import numpy as np
 from PIL import Image
 import pytest
+from pathlib import Path
 
 from autorip.config import Settings
 from autorip.experimental_gpu import status, erode
@@ -29,3 +30,21 @@ def test_processpool_processes_independent_art(tmp_path):
     assert output.is_file()
     assert results[0]["output_path"] == str(output)
     assert results[0]["n_dots"] > 0
+
+
+def test_processpool_nao_sobrescreve_stems_iguais_ou_saida_existente(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    for folder, color in ((first, (40, 120, 200, 180)), (second, (200, 80, 40, 180))):
+        Image.new("RGBA", (32, 24), color).save(folder / "art.png")
+    output = tmp_path / "out"
+    settings = Settings(label_enabled=False, offline_mode=True)
+
+    initial = process_files([first / "art.png"], settings, output, max_workers=1)
+    batch = process_files([first / "art.png", second / "art.png"], settings, output, max_workers=2)
+
+    names = [Path(result["output_path"]).name for result in [*initial, *batch]]
+    assert names == ["art.PRT", "art_001.PRT", "art_002.PRT"]
+    assert all((output / name).is_file() for name in names)
