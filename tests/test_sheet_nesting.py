@@ -115,6 +115,17 @@ def test_svg_escapa_nome_de_arquivo():
     assert '<script>' not in svg
 
 
+def test_svg_materializa_iterador_e_renderiza_item_normalizado():
+    item = piece('girada.png', 2, 5, rotation='90')
+    svg = layout_to_svg(iter([item]), sheet_width_cm=10, margin_cm=0, gap_cm=0)
+    root = ET.fromstring(svg)
+    rectangle = root.find('{http://www.w3.org/2000/svg}g/{http://www.w3.org/2000/svg}rect')
+    assert rectangle is not None
+    assert rectangle.attrib['width'] == '5'
+    assert rectangle.attrib['height'] == '2'
+    assert 'girada.png' in svg
+
+
 def art(app, name='art.png'):
     path = Path(app.s.hot_folder) / name
     Image.new('RGBA', (100, 200), (10, 50, 100, 127)).save(path, dpi=(100, 200))

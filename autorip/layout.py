@@ -194,8 +194,13 @@ def sheet_height(items: Iterable[LayoutItem], margin_cm: float = DEFAULT_MARGIN_
 
 def layout_to_svg(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEET_WIDTH_CM,
                   margin_cm: float = DEFAULT_MARGIN_CM, gap_cm: float = DEFAULT_GAP_CM) -> str:
-    """Gera preview leve, sem carregar os bitmaps; o frontend pode substituir imagens por thumbs."""
-    items = validate_items(items, sheet_width_cm, margin_cm)
+    """Gera preview leve, sem carregar os bitmaps; o frontend pode substituir imagens por thumbs.
+
+    A entrada pode ser qualquer iterável. A materialização também garante que
+    o SVG use as mesmas cópias normalizadas (inclusive rotações numéricas)
+    que passaram pela validação.
+    """
+    items = validate_items(list(items), sheet_width_cm, margin_cm)
     height = max(sheet_height(items, margin_cm, gap_cm), margin_cm * 2)
     def esc(value):
         return html.escape(str(value), quote=True)
