@@ -37,6 +37,8 @@ def normalize(accounts):
             if not isinstance(item[name], str) or any(char in item[name] for char in ("\x00", "\r", "\n")):
                 raise ValueError("Os campos da conta de IA precisam ser textos válidos de uma linha.")
             item[name] = item[name].strip()
+            if name == "model" and not item[name]:
+                item[name] = PROVIDERS[provider][1]
         if not item["id"] or item["id"] in ids:
             raise ValueError("Cada conta de IA precisa de um identificador único.")
         if type(item["enabled"]) is not bool:

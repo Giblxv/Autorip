@@ -61,6 +61,11 @@ def test_trocar_provedor_exige_chave_nova_sem_reutilizar_segredo_errado():
     assert saved[0]["provider"] == "deepseek"
 
 
+def test_modelo_composto_so_por_espacos_usa_padrao_do_provedor():
+    normalized = ai_accounts.normalize([{"provider": "deepseek", "key": "private-key", "model": "   "}])
+    assert normalized[0]["model"] == ai_accounts.PROVIDERS["deepseek"][1]
+
+
 @pytest.mark.parametrize("change", [{"provider": []}, {"key": "secret\nvalue"}, {"key": "segredo-ç"},
                                       {"enabled": "true"}, {"id": {}}, {"key": ""}])
 def test_entrada_invalida_nao_reflete_segredos(change):
