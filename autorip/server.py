@@ -755,7 +755,14 @@ class App:
         for path, (folder, job, label, _next_try, _attempt) in due:
             if not os.path.lexists(path):
                 with self.lock:
-                    self.archive_pending.pop(path, None)
+                    # Não sobrescreva um registro mais novo capturado após `due`.
+                    current = self.archive_pending.get(path)
+                    if current == (folder, job, label, _next_try, _attempt):
+                        self.archive_pending.pop(path, None)
+                        if job is not None:
+                            job["archive_pending"] = False
+                            job["error"] = (job.get("error", "") +
+                                            " Entrada pendente de arquivamento não encontrada.").strip()[:500]
                 continue
             self._archive_input(path, folder, job, label)
 
