@@ -114,6 +114,7 @@ def request_json(url, body, headers, timeout, opener):
         with opener.open(request, timeout=timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES+1)
     except urllib.error.HTTPError as exc:
+        exc.close()
         raise RuntimeError(f"O provedor recusou a consulta (HTTP {exc.code}). Confira chave, modelo e cota.") from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise RuntimeError("Não foi possível conectar ao provedor de IA.") from None

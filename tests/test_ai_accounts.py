@@ -148,10 +148,14 @@ def test_agente_multiplos_provedores_envia_so_contexto_tecnico(monkeypatch):
 
 
 def test_erros_http_nao_repassam_corpo_do_provedor_ou_chaves():
+    body = io.BytesIO(b"private-key")
+
     def fail(*args, **kwargs):
-        raise urllib.error.HTTPError("https://api.deepseek.com", 401, "private-key", {}, io.BytesIO(b"private-key"))
+        raise urllib.error.HTTPError("https://api.deepseek.com", 401, "private-key", {}, body)
+
     with pytest.raises(RuntimeError, match="HTTP 401") as error:
         ai_accounts.ask(accounts()[0], "s", "p", 10, SimpleNamespace(open=fail))
+    assert body.closed
     assert "private-key" not in str(error.value)
 
 
