@@ -223,6 +223,23 @@ class Accounts:
                 return self._data["current"]
         return None
 
+    def revoke_others(self, keep_token):
+        """Encerra as sessões da conta logada, menos a de ``keep_token``.
+
+        Serve para um celular perdido: quem clica continua logado; os outros
+        aparelhos pedem login de novo (o PC volta sozinho ao reabrir).
+        Devolve quantas sessões saíram.
+        """
+        keep = _token_digest(keep_token) if isinstance(keep_token, str) and keep_token else None
+        with self._lock:
+            sessions = self._data["sessions"]
+            removed = [digest for digest in sessions if digest != keep]
+            for digest in removed:
+                del sessions[digest]
+            if removed:
+                self._save()
+        return len(removed)
+
     def logout(self):
         """Desloga o computador e todos os aparelhos ligados a ele."""
         with self._lock:

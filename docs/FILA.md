@@ -134,10 +134,11 @@ também vai para concluídos, com nome livre (nada é sobrescrito).
 
 ## Sair do painel
 
-No fim das **⚙ Configurações**, **🚪 Sair** encerra a sessão neste aparelho. **Sair de todos os aparelhos**
-encerra a sessão em todos os celulares e computadores de uma vez (use se perdeu um celular); cada um pede a senha
-de novo. Quando há mais de um aparelho conectado, a mesma linha mostra quantos são. Trocar a senha também derruba
-todas as sessões.
+No fim das **⚙ Configurações**, **🚪 Sair / trocar de conta** desloga a conta no computador e nos celulares ligados
+a ele, para outra pessoa entrar com a sua conta. Quando há mais de um aparelho conectado, a mesma linha mostra
+quantos são e aparece **📵 Desconectar outros aparelhos**: encerra a sessão de todos os outros (use se perdeu um
+celular) sem deslogar quem clicou nem trocar a conta do computador. O computador do AutoRIP volta sozinho ao
+reabrir o programa; os celulares pedem a senha de novo ou um novo QR.
 
 ## Observação do trabalho
 

@@ -304,3 +304,43 @@ def test_historico_mostra_e_busca_pela_conta():
     html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
     assert '${item.operator?` · 👤 ${item.operator}`:""}' in html
     assert '(item.name+" "+(item.note||"")+" "+(item.operator||"")).toLowerCase()' in html
+
+
+def test_revoke_others_mantem_so_quem_clicou(tmp_path):
+    """Ciclo 65: celular perdido — os outros aparelhos saem, quem clicou fica."""
+    path = tmp_path / "accounts.json"
+    accounts = Accounts(str(path))
+    accounts.create("Gabriel", "12345678")
+    pc = accounts.login("Gabriel")
+    phones = [accounts.issue() for _ in range(3)]
+    assert accounts.revoke_others(pc) == 3
+    assert accounts.resolve(pc) == "Gabriel" and all(accounts.resolve(p) is None for p in phones)
+    assert Accounts(str(path)).session_count() == 1          # gravado no arquivo
+    assert accounts.revoke_others(pc) == 0 and accounts.current() == "Gabriel"
+
+
+def test_session_tokens_keep_only():
+    tokens = server.SessionTokens()
+    for name in ("a", "b", "c"):
+        tokens.add(name)
+    assert tokens.keep_only("b") == 2 and "b" in tokens and "a" not in tokens
+    assert tokens.keep_only("x") == 1 and len(tokens) == 0
+
+
+def test_desconectar_outros_aparelhos_pelo_painel(panel, app):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    pc = d["token"]
+    phone = app.accounts.issue()
+    assert post(panel, "/api/account/disconnect-others", {})[0] == 401
+    status, d = post(panel, "/api/account/disconnect-others", {}, pc)
+    assert status == 200 and d["removed"] == 1
+    assert request(panel, "/api/settings", headers={"X-Token": phone})[0] == 401
+    status, body, _ = request(panel, "/api/settings", headers={"X-Token": pc})
+    assert status == 200 and json.loads(body)["_account"] == "Gabriel" and app.accounts.current() == "Gabriel"
+
+
+def test_botao_desconectar_outros_so_com_mais_de_um_aparelho():
+    from pathlib import Path
+    html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+    assert '$("dropOthers").style.display=d._sessions>1?"":"none"' in html
+    assert 'api("/api/account/disconnect-others"' in html
