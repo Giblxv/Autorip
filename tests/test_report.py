@@ -71,6 +71,21 @@ def test_leitura_tolera_linhas_legadas_e_registros_csv_danificados(tmp_path):
     ]
 
 
+def test_leitura_preserva_primeiro_registro_sem_cabecalho(tmp_path):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    path.write_text(
+        "2026-12-08 10:00:00;RIP;primeiro.png;primeiro.PRT;30,00;20,00;3,00;ok\n"
+        "2026-12-08 10:01:00;RIP;segundo.png;segundo.PRT;30,00;20,00;3,00;ok\n",
+        encoding="utf-8",
+    )
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert [row[2] for row in result[1:]] == ["primeiro.png", "segundo.png"]
+
+
 def test_leitura_limita_campos_csv_e_restaura_limite_global(tmp_path):
     folder = tmp_path / "relatorios"
     folder.mkdir()

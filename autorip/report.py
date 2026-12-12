@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import math
 import os
 import re
@@ -80,7 +81,12 @@ def day_csv(home, day):
             csv.field_size_limit(CSV_MAX_FIELD_SIZE)
             try:
                 reader = csv.reader(io.StringIO(text, newline=""), delimiter=";", strict=True)
-                next(reader, None)
+                first = next(reader, None)
+                # Só o cabeçalho gerado pelo AutoRIP é metadado. Se um arquivo
+                # legado ou parcialmente corrompido não o tiver, preserve a
+                # primeira linha válida em vez de descartá-la silenciosamente.
+                if first != list(HEADER):
+                    reader = itertools.chain(() if first is None else (first,), reader)
                 for row in reader:
                     # Relatórios anteriores à coluna Observação têm sete campos.
                     # Outras larguras indicam registros truncados ou inesperados.
