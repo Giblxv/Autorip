@@ -152,5 +152,8 @@ RIP; em artes que entraram pela hot folder, a observação escrita no cartão se
 A observação também vai para o `.meta.json` do PRT: aparece no **Histórico de impressos** (e a busca encontra por
 ela, por exemplo pelo nome do cliente) e na linha **Impresso** do relatório.
 
+Com contas, o `.meta.json` também guarda quem enviou a arte: o histórico mostra **👤 Nome** em cada PRT, e a busca do
+histórico encontra pelo nome da conta (por exemplo, digite "thomas" para ver só o que o Thomas enviou).
+
 Planilhas de meses anteriores continuam com 7 colunas; a coluna nova aparece a partir da primeira linha gravada
 nesta versão.

@@ -22,7 +22,7 @@ from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
-from .accounts import Accounts
+from .accounts import Accounts, clean_name as clean_account_name
 from PIL import ImageDraw, ImageOps
 from .imaging import Image
 import segno
@@ -73,6 +73,14 @@ def _clean_note(value):
     if len(text) > MAX_NOTE_LENGTH:
         raise ValueError(f"A observação pode ter no máximo {MAX_NOTE_LENGTH} caracteres.")
     return text
+
+
+def _marker_operator(marker):
+    """Conta gravada no marcador de recuperação ("" se ausente ou inválida)."""
+    try:
+        return clean_account_name(marker.get("operator")) if marker.get("operator") else ""
+    except ValueError:
+        return ""
 
 
 class SessionTokens:
@@ -667,7 +675,7 @@ class App:
                         recovered_note = _clean_note(marker.get("note", ""))
                     except ValueError:
                         recovered_note = ""
-                    self._write_output_metadata(output, info, recovered_note)
+                    self._write_output_metadata(output, info, recovered_note, _marker_operator(marker))
                     marker["metadata_written"] = True
                     write_archive_marker(source, marker)
                 except Exception as metadata_error:
@@ -686,6 +694,8 @@ class App:
                                 job["note"] = _clean_note(marker["note"])
                             except ValueError:
                                 pass
+                        if _marker_operator(marker):
+                            job["operator"] = _marker_operator(marker)
                         integrations.outbox_add(self.home, job, info, services=services)
                     except Exception as outbox_error:
                         self.log(f"Recuperacao aguardando registro na outbox ({type(outbox_error).__name__}).")
@@ -1586,6 +1596,8 @@ class App:
                 marker["repeated_of"] = job["repeated_of"]      # a recuperação mantém o aviso nas integrações
             if job.get("note"):
                 marker["note"] = job["note"]
+            if job.get("operator"):
+                marker["operator"] = job["operator"]           # a recuperação mantém a conta no PRT e nas integrações
             rip_started = None                                # erro antes do RIP: sem duração no relatório
             source_preview = _SourcePreview()
             try:
@@ -1670,7 +1682,7 @@ class App:
 
             metadata_written = False
             try:
-                self._write_output_metadata(out, info, job.get("note", ""))
+                self._write_output_metadata(out, info, job.get("note", ""), job.get("operator", ""))
                 metadata_written = True
             except Exception as metadata_error:
                 self.log(f"Aviso: metadados auxiliares nao foram gravados ({type(metadata_error).__name__}).")
@@ -1883,12 +1895,14 @@ class App:
             if im is not None:
                 im.close()
 
-    def _write_output_metadata(self, prt_path, info, note=""):
+    def _write_output_metadata(self, prt_path, info, note="", operator=""):
         fields = ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_dots", "n_rows", "has_alpha",
                   "source_dpi_x", "source_dpi_y", "source_dpi_assumed")
         metadata = {key: info[key] for key in fields if key in info}
         if note:
             metadata["note"] = note          # a observação acompanha o PRT até os impressos
+        if operator:
+            metadata["operator"] = operator  # conta de quem enviou: histórico de impressos e busca
         destination = prt_path + ".meta.json"
         directory = os.path.dirname(prt_path)
         fd, temporary = tempfile.mkstemp(prefix=".meta.", suffix=".tmp", dir=directory)
@@ -1908,17 +1922,27 @@ class App:
             raise
 
     @staticmethod
-    def _read_output_note(prt_path):
-        """Observação gravada no .meta.json do PRT ("" se não houver ou se o arquivo for inválido)."""
+    def _read_output_field(prt_path, key, clean):
+        """Campo de texto do .meta.json do PRT ("" se não houver ou se o arquivo for inválido)."""
         metadata_path = prt_path + ".meta.json"
         try:
             if os.path.islink(metadata_path) or os.path.getsize(metadata_path) > 4096:
                 return ""
             with open(metadata_path, encoding="utf-8") as source:
                 metadata = json.load(source)
-            return _clean_note(metadata.get("note", "")) if isinstance(metadata, dict) else ""
+            if not isinstance(metadata, dict) or not metadata.get(key):
+                return ""
+            return clean(metadata[key])
         except (OSError, ValueError, TypeError):
             return ""
+
+    @classmethod
+    def _read_output_note(cls, prt_path):
+        return cls._read_output_field(prt_path, "note", _clean_note)
+
+    @classmethod
+    def _read_output_operator(cls, prt_path):
+        return cls._read_output_field(prt_path, "operator", clean_account_name)
 
     def _read_output_metadata(self, prt_path):
         metadata_path = prt_path + ".meta.json"
@@ -2083,6 +2107,9 @@ class App:
             note = self._read_output_note(path)
             if note:
                 row["note"] = note
+            operator = self._read_output_operator(path)
+            if operator:
+                row["operator"] = operator
             result.append(row)
         return result
 

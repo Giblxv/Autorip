@@ -260,3 +260,47 @@ def test_set_password_grava_no_arquivo(tmp_path):
     raw = path.read_text(encoding="utf-8")
     assert "abcdefgh" not in raw
     assert Accounts(str(path)).verify("Jhonatan", "abcdefgh") == "Jhonatan"
+
+
+def test_conta_acompanha_o_prt_ate_o_historico_de_impressos(idle_app, sample_png):  # noqa: F811
+    """Ciclo 64: o .meta.json leva a conta de quem enviou; o histórico mostra e a busca encontra."""
+    idle_app.accounts.create("Thomas", "12345678")
+    idle_app.accounts.login("Thomas")
+    job = idle_app.enqueue(str(sample_png), 3)
+    drain(idle_app)
+    assert job["status"] == "pronto"
+    meta = json.loads(open(job["out"] + ".meta.json", encoding="utf-8").read())
+    assert meta["operator"] == "Thomas"
+    idle_app.mark_printed(os.path.basename(job["out"]))
+    [row] = idle_app.list_printed()
+    assert row["operator"] == "Thomas"
+
+
+def test_sem_conta_o_historico_nao_ganha_campo(idle_app, sample_png):  # noqa: F811
+    job = idle_app.enqueue(str(sample_png), 3)
+    drain(idle_app)
+    assert "operator" not in json.loads(open(job["out"] + ".meta.json", encoding="utf-8").read())
+    idle_app.mark_printed(os.path.basename(job["out"]))
+    assert "operator" not in idle_app.list_printed()[0]
+
+
+def test_conta_invalida_no_meta_json_e_ignorada(tmp_path):
+    prt = tmp_path / "a.PRT"
+    for raw in ('{"operator": 5}', '{"operator": "' + "x" * 80 + '"}', "nao é json", '{"operator": "  "}'):
+        (tmp_path / "a.PRT.meta.json").write_text(raw, encoding="utf-8")
+        assert server.App._read_output_operator(str(prt)) == ""
+    (tmp_path / "a.PRT.meta.json").write_text('{"operator": " Jhonatan  Silva "}', encoding="utf-8")
+    assert server.App._read_output_operator(str(prt)) == "Jhonatan Silva"
+
+
+def test_marcador_de_recuperacao_leva_a_conta():
+    assert server._marker_operator({"operator": "Gabriel"}) == "Gabriel"
+    assert server._marker_operator({"operator": 7}) == ""
+    assert server._marker_operator({}) == ""
+
+
+def test_historico_mostra_e_busca_pela_conta():
+    from pathlib import Path
+    html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+    assert '${item.operator?` · 👤 ${item.operator}`:""}' in html
+    assert '(item.name+" "+(item.note||"")+" "+(item.operator||"")).toLowerCase()' in html
