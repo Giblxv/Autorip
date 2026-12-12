@@ -76,11 +76,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
   List<String> _recent = <String>[];
   String? _error;
   bool _loading = false;
+  late final Future<void> _recentLoad;
 
   @override
   void initState() {
     super.initState();
-    _loadRecent();
+    _recentLoad = _loadRecent();
   }
 
   @override
@@ -120,6 +121,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _error = null;
       _loading = true;
     });
+    await _recentLoad;
+    if (!mounted) return;
     final updated = RecentServers.promote(_recent, address.value);
     try {
       await widget.store.save(updated);
