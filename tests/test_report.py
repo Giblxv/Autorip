@@ -68,6 +68,7 @@ def test_leitura_tolera_linhas_legadas_e_registros_csv_danificados(tmp_path):
     assert result[1:] == [
         ["2026-12-08 10:00:00", "RIP", "legado.png", "legado.PRT", "30,00", "20,00", "3,00", ""],
         ["2026-12-08 10:02:00", "Impresso", "novo.PRT", "novo.PRT", "30,00", "20,00", "3,00", "ok"],
+        ["2026-12-08 10:04:00", "RIP", "depois.png", "depois.PRT", "30,00", "20,00", "3,00", "ok"],
     ]
 
 
@@ -84,6 +85,21 @@ def test_leitura_preserva_primeiro_registro_sem_cabecalho(tmp_path):
     result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
 
     assert [row[2] for row in result[1:]] == ["primeiro.png", "segundo.png"]
+
+
+@pytest.mark.parametrize("prefix", [b"\xef", b"\xef\xbb"])
+def test_leitura_tolera_bom_utf8_parcial(tmp_path, prefix):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    content = ";".join(report.HEADER) + "\r\n" + (
+        "2026-12-08 10:00:00;RIP;parcial.png;parcial.PRT;1;2;3;ok\r\n"
+    )
+    path.write_bytes(prefix + content.encode("utf-8"))
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert result[1][2] == "parcial.png"
 
 
 def test_leitura_limita_campos_csv_e_restaura_limite_global(tmp_path):

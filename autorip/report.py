@@ -60,6 +60,31 @@ def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=Non
             writer.writerow(row)
 
 
+def _decode_report(raw):
+    """Decode o prefixo lido, inclusive quando a escrita parou no BOM UTF-8."""
+    for bom in (b"\xef\xbb\xbf", b"\xef\xbb", b"\xef"):
+        if raw.startswith(bom):
+            raw = raw[len(bom):]
+            break
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # Uma cópia interrompida pode terminar no meio de um caractere. As
+        # linhas completas anteriores continuam sendo um relatório útil.
+        return raw[:exc.start].decode("utf-8")
+
+
+def _report_rows(text):
+    """Lê registros independentes e ignora só a linha CSV danificada."""
+    for line in text.splitlines():
+        try:
+            row = next(csv.reader([line], delimiter=";", strict=True), None)
+        except csv.Error:
+            continue
+        if row is not None:
+            yield row
+
+
 def day_csv(home, day):
     """CSV (texto) só com as linhas do dia ``AAAA-MM-DD``; vazio além do cabeçalho se nada houve."""
     if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
@@ -73,14 +98,11 @@ def day_csv(home, day):
             # Read one bounded prefix. If decoding fails, keep the valid prefix so
             # complete earlier records remain available to the daily export.
             raw = source.read(CSV_MAX_READ_BYTES)
-            try:
-                text = raw.decode("utf-8-sig")
-            except UnicodeDecodeError as exc:
-                text = raw[:exc.start].decode("utf-8-sig")
+            text = _decode_report(raw)
             previous_limit = csv.field_size_limit()
             csv.field_size_limit(CSV_MAX_FIELD_SIZE)
             try:
-                reader = csv.reader(io.StringIO(text, newline=""), delimiter=";", strict=True)
+                reader = iter(_report_rows(text))
                 first = next(reader, None)
                 # Só o cabeçalho gerado pelo AutoRIP é metadado. Se um arquivo
                 # legado ou parcialmente corrompido não o tiver, preserve a
@@ -96,10 +118,6 @@ def day_csv(home, day):
                         continue
                     if row[0].startswith(day) and len(row[0]) >= 19:
                         writer.writerow(row)
-            except (csv.Error, UnicodeDecodeError):
-                # Um registro danificado não deve tornar o relatório do dia
-                # indisponível; as linhas completas anteriores continuam úteis.
-                pass
             finally:
                 csv.field_size_limit(previous_limit)
     except FileNotFoundError:
