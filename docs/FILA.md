@@ -97,6 +97,11 @@ Ao abrir **Histórico de impressos**, a linha do relatório mostra o resumo de h
 AutoRIP): quantos RIPs, quantos impressos (painel e agente), reimpressões, erros, cancelados e os m² de filme
 impressos. Erros e cancelamentos também entram no relatório CSV.
 
+Com contas, a mesma linha mostra a produção de cada pessoa, por exemplo
+`👤 Gabriel: 12 RIPs, 9 impressos · 👤 Thomas: 5 RIPs, 5 impressos`. Os RIPs contam para quem enviou a arte, e os
+impressos para quem estava logado ao marcar. Linhas sem conta, inclusive as de antes da v0.8.102, entram só no
+total.
+
 ## Diagnóstico para o suporte
 
 Em Configurações, **🩺 Diagnóstico** baixa um arquivo `autorip-diagnostico-….json` com a versão, o sistema,
