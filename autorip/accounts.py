@@ -154,6 +154,19 @@ class Accounts:
             self._data["accounts"].remove(item)
             self._save()
 
+    def set_password(self, name, password):
+        """Troca a senha de ``name``; as sessões abertas continuam valendo."""
+        _check_password(password)
+        salt = secrets.token_hex(16)
+        digest = _hash_password(password, salt)
+        with self._lock:
+            item = self._find(clean_name(name))
+            if item is None:
+                raise ValueError("Conta não encontrada.")
+            item["salt"], item["hash"] = salt, digest
+            self._save()
+            return item["name"]
+
     def verify(self, name, password):
         """Devolve o nome canônico da conta se a senha confere; senão None."""
         if not isinstance(name, str) or not isinstance(password, str) or len(password) > MAX_PASSWORD_LENGTH:
