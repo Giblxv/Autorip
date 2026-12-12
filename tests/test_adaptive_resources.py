@@ -126,6 +126,45 @@ def test_windows_usa_ram_disponivel_reportada_pela_api(monkeypatch):
     assert resources.available_memory() == 7 * 1024**3
 
 
+def test_windows_limita_ram_disponivel_ao_restante_do_job_object(monkeypatch):
+    import ctypes
+
+    def status(pointer):
+        pointer._obj.avail_phys = 7 * 1024**3
+        return 1
+
+    def query(_job, info_class, pointer, _size, _returned):
+        if info_class == 9:
+            pointer._obj.basic.limit_flags = 0x200  # JOB_OBJECT_LIMIT_JOB_MEMORY
+            pointer._obj.job_memory_limit = 6 * 1024**3
+        elif info_class == 28:
+            pointer._obj.job_memory = 5 * 1024**3
+        else:
+            return 0
+        return 1
+
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=SimpleNamespace(
+        GlobalMemoryStatusEx=status, QueryInformationJobObject=query)), raising=False)
+    assert resources.available_memory() == 1024**3
+
+
+def test_windows_ignora_job_object_sem_limite_expresso(monkeypatch):
+    import ctypes
+
+    def status(pointer):
+        pointer._obj.avail_phys = 3 * 1024**3
+        return 1
+
+    def query(_job, _info_class, _pointer, _size, _returned):
+        return 0
+
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=SimpleNamespace(
+        GlobalMemoryStatusEx=status, QueryInformationJobObject=query)), raising=False)
+    assert resources.available_memory() == 3 * 1024**3
+
+
 def test_plano_aproveita_vinte_threads_quando_ha_trabalho_e_ram(monkeypatch):
     monkeypatch.setattr(engine, "_available_cpu_count", lambda: 20)
     monkeypatch.setattr(engine.resources, "available_memory", lambda: 32 * 1024**3)

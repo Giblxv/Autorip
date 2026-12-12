@@ -85,15 +85,55 @@ def available_memory():
     if sys.platform == "win32":
         try:
             import ctypes
+            from ctypes import wintypes
+
             class MemoryStatus(ctypes.Structure):
                 _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
                     (name, ctypes.c_uint64) for name in
                     ("total_phys", "avail_phys", "total_page", "avail_page",
                      "total_virtual", "avail_virtual", "avail_extended")]
+
             status = MemoryStatus()
             status.length = ctypes.sizeof(status)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
                 limits.append(status.avail_phys)
+
+            class BasicLimitInformation(ctypes.Structure):
+                _fields_ = [("per_process_user_time", ctypes.c_int64),
+                            ("per_job_user_time", ctypes.c_int64),
+                            ("limit_flags", wintypes.DWORD),
+                            ("minimum_working_set", ctypes.c_size_t),
+                            ("maximum_working_set", ctypes.c_size_t),
+                            ("active_process_limit", wintypes.DWORD),
+                            ("affinity", ctypes.c_size_t),
+                            ("priority_class", wintypes.DWORD),
+                            ("scheduling_class", wintypes.DWORD)]
+
+            class IoCounters(ctypes.Structure):
+                _fields_ = [(name, ctypes.c_uint64) for name in
+                            ("read_ops", "write_ops", "other_ops", "read_bytes", "write_bytes", "other_bytes")]
+
+            class ExtendedLimitInformation(ctypes.Structure):
+                _fields_ = [("basic", BasicLimitInformation), ("io", IoCounters),
+                            ("process_memory_limit", ctypes.c_size_t),
+                            ("job_memory_limit", ctypes.c_size_t),
+                            ("peak_process_memory_used", ctypes.c_size_t),
+                            ("peak_job_memory_used", ctypes.c_size_t)]
+
+            class MemoryUsageInformation(ctypes.Structure):
+                _fields_ = [("job_memory", ctypes.c_uint64), ("peak_job_memory", ctypes.c_uint64)]
+
+            # NULL asks for the current process's job; querying it is supported
+            # only when the process is actually assigned to one.
+            job_limits = ExtendedLimitInformation()
+            query = ctypes.windll.kernel32.QueryInformationJobObject
+            if query(None, 9, ctypes.byref(job_limits), ctypes.sizeof(job_limits), None):
+                flags = job_limits.basic.limit_flags
+                job_limit = job_limits.job_memory_limit if flags & 0x200 else 0
+                if job_limit > 0:
+                    usage = MemoryUsageInformation()
+                    if query(None, 28, ctypes.byref(usage), ctypes.sizeof(usage), None):
+                        limits.append(max(0, job_limit - usage.job_memory))
         except (AttributeError, OSError):
             pass
     elif sys.platform == "linux":
