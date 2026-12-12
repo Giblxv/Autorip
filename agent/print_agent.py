@@ -40,6 +40,8 @@ VERSION = "0.2.1"
 DEFAULT_POLL_SECONDS = 2.0
 DEFAULT_STABLE_SECONDS = 3.0
 DEFAULT_CONFIRM_TIMEOUT = 120.0
+MAX_TERMINAL_HISTORY = 2000
+STATE_MAINTENANCE_WRITES = 64
 TOKEN_QUERY = 0x0008
 TOKEN_INTEGRITY_LEVEL = 25
 
@@ -218,6 +220,7 @@ class Config:
 class State:
     def __init__(self, path: Path, on_change=None):
         self.on_change=on_change
+        self._writes_since_maintenance = 0
         self.connection = sqlite3.connect(path)
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute(
@@ -238,8 +241,33 @@ class State:
         )
         self.connection.execute("CREATE INDEX IF NOT EXISTS jobs_updated_idx ON jobs(updated_at DESC,id DESC)")
         self.connection.commit()
+        self._prune_history()
         if self.on_change:
             self.publish()
+
+    def _prune_history(self) -> None:
+        """Bound terminal history without removing jobs that still need action."""
+        try:
+            self.connection.execute(
+                """
+                DELETE FROM jobs
+                 WHERE state IN (?, ?)
+                   AND id NOT IN (
+                       SELECT id FROM jobs
+                        WHERE state IN (?, ?)
+                        ORDER BY updated_at DESC, id DESC
+                        LIMIT ?
+                   )
+                """,
+                ("concluido", "revisao_manual", "concluido", "revisao_manual",
+                 MAX_TERMINAL_HISTORY),
+            )
+            self.connection.commit()
+        except sqlite3.Error:
+            # A transient lock must not prevent the agent from processing a PRT.
+            self.connection.rollback()
+        finally:
+            self._writes_since_maintenance = 0
 
     def publish(self):
         self.connection.row_factory=sqlite3.Row
@@ -264,6 +292,9 @@ class State:
             (path.name, str(path), sha256, state, error),
         )
         self.connection.commit()
+        self._writes_since_maintenance += 1
+        if self._writes_since_maintenance >= STATE_MAINTENANCE_WRITES:
+            self._prune_history()
         if self.on_change:
             self.publish()
 

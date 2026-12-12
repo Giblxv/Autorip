@@ -66,6 +66,34 @@ def test_state_is_persistent(tmp_path):
     reopened.close()
 
 
+def test_state_limita_historico_final_mas_preserva_trabalhos_ativos(tmp_path):
+    db = tmp_path / "state.sqlite3"
+    state = State(db)
+    terminal = [
+        (f"final-{index}.PRT", f"digest-{index}", "concluido")
+        for index in range(print_agent.MAX_TERMINAL_HISTORY + 17)
+    ]
+    state.connection.executemany(
+        "INSERT INTO jobs(filename,path,sha256,state) VALUES(?,?,?,?)",
+        [(name, str(tmp_path / name), digest, status) for name, digest, status in terminal],
+    )
+    state.connection.execute(
+        "INSERT INTO jobs(filename,path,sha256,state) VALUES(?,?,?,?)",
+        ("ativo.PRT", str(tmp_path / "ativo.PRT"), "ativo", "carregado"),
+    )
+    state.connection.commit()
+    state.close()
+
+    reopened = State(db)
+    terminal_count = reopened.connection.execute(
+        "SELECT COUNT(*) FROM jobs WHERE state IN ('concluido', 'revisao_manual')"
+    ).fetchone()[0]
+    assert terminal_count == print_agent.MAX_TERMINAL_HISTORY
+    assert reopened.state_for("ativo.PRT", "ativo") == "carregado"
+    assert reopened.state_for("final-0.PRT", "digest-0") is None
+    reopened.close()
+
+
 def test_config_defaults_to_safe_mode(tmp_path, monkeypatch):
     appdata = tmp_path / "appdata"
     monkeypatch.setenv("APPDATA", str(appdata))
