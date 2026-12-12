@@ -2728,6 +2728,44 @@ class _DeadlineHeaderReader:
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
+    def handle_one_request(self):
+        """Lê a linha inicial com o mesmo prazo total aplicado aos cabeçalhos.
+
+        A implementação da biblioteca padrão lê a request-line antes de chamar
+        ``parse_request``. Sem este wrapper, um cliente que envia um byte por
+        vez poderia manter uma thread ocupada pelo timeout amplo do socket,
+        contornando o deadline de cabeçalhos abaixo.
+        """
+        reader = _DeadlineHeaderReader(self.rfile, self.connection,
+                                       time.monotonic() + REQUEST_HEADER_TIMEOUT_SECONDS)
+        self.rfile = reader
+        try:
+            self.raw_requestline = reader.readline(65537)
+        except socket.timeout:
+            self.close_connection = True
+            SERVER_METRICS.header_timeout()
+            return
+        finally:
+            self.rfile = reader.raw
+        if len(self.raw_requestline) > 65536:
+            self.requestline = ''
+            self.request_version = ''
+            self.command = ''
+            self.send_error(414, "Request-URI Too Long")
+            return
+        if not self.raw_requestline:
+            self.close_connection = True
+            return
+        if not self.parse_request():
+            return
+        mname = 'do_' + self.command
+        if not hasattr(self, mname):
+            self.send_error(501, "Unsupported method (%r)" % self.command)
+            return
+        method = getattr(self, mname)
+        method()
+        self.wfile.flush()
+
     def parse_request(self):
         # parse_request() já consumiu a linha inicial em handle_one_request.
         # Para os cabeçalhos, ler um byte por vez permite reaplicar o restante

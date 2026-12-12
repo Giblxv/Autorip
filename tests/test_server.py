@@ -452,6 +452,44 @@ def test_cabecalhos_http_expiram_por_prazo_total_mesmo_com_bytes_lentos(monkeypa
     assert connection.gettimeout() == 180.0
 
 
+def test_linha_inicial_http_expira_por_prazo_total_mesmo_com_bytes_lentos(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(server_module.time, "monotonic", lambda: clock[0])
+
+    class Connection:
+        timeout = 180.0
+        def gettimeout(self):
+            return self.timeout
+        def settimeout(self, value):
+            self.timeout = value
+
+    connection = Connection()
+
+    class TrickleReader:
+        def read(self, _size):
+            clock[0] += 0.75
+            if 0.75 > connection.gettimeout():
+                raise socket.timeout("prazo expirado")
+            return b"G"
+
+    metrics = server_module.ServerMetrics()
+    original_metrics = server_module.SERVER_METRICS
+    server_module.SERVER_METRICS = metrics
+    handler = object.__new__(server_module.H)
+    handler.rfile = TrickleReader()
+    handler.connection = connection
+    handler.close_connection = False
+    try:
+        handler.handle_one_request()
+    finally:
+        server_module.SERVER_METRICS = original_metrics
+
+    assert handler.close_connection is True
+    assert connection.gettimeout() == 180.0
+    snapshot = metrics.snapshot()
+    assert snapshot["header_timeouts"] == 1
+
+
 def test_metricas_contam_timeouts_de_cabecalho_sem_payload():
     metrics = server_module.ServerMetrics()
     metrics.header_timeout()
