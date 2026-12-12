@@ -350,10 +350,12 @@ class PrintExpDriver:
         while time.monotonic() < deadline:
             texts = self._visible_texts()
             joined = "\n".join(texts)
-            if any(pattern.search(joined) for pattern in patterns):
-                return True
             if any(re.search(r"error|erro|failed|falha", text, re.IGNORECASE) for text in texts):
                 raise RuntimeError("O PrintExp exibiu uma mensagem de erro.")
+            # Um diálogo de erro prevalece sobre mensagens de conclusão antigas
+            # que ainda possam estar visíveis na mesma janela do PrintExp.
+            if any(pattern.search(joined) for pattern in patterns):
+                return True
             time.sleep(2)
         raise TimeoutError("Não foi possível confirmar a conclusão no PrintExp.")
 

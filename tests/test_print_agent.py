@@ -305,3 +305,24 @@ def test_sidecar_cross_volume_publica_temporario_sem_sobrescrever(tmp_path, monk
     assert not sidecar.exists()
     assert len(seen) == 1
     assert not list(printed.glob(".print-agent-meta-*.part"))
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [["Print completed", "Error: media jam"], ["Impressão concluída", "Falha ao imprimir"]],
+)
+def test_confirmacao_do_print_exp_prioriza_erro_sobre_texto_de_sucesso(texts, monkeypatch):
+    driver = PrintExpDriver.__new__(PrintExpDriver)
+    driver.config = SimpleNamespace(confirm_timeout=5, confirmation_regexes=(r"completed", r"conclu[ií]do"))
+    driver._visible_texts = lambda: texts
+    monkeypatch.setattr(print_agent.time, "monotonic", lambda: 0)
+    with pytest.raises(RuntimeError, match="mensagem de erro"):
+        driver.wait_confirmation()
+
+
+def test_confirmacao_do_print_exp_aceita_sucesso_sem_erro(monkeypatch):
+    driver = PrintExpDriver.__new__(PrintExpDriver)
+    driver.config = SimpleNamespace(confirm_timeout=5, confirmation_regexes=(r"completed",))
+    driver._visible_texts = lambda: ["Print completed"]
+    monkeypatch.setattr(print_agent.time, "monotonic", lambda: 0)
+    assert driver.wait_confirmation() is True
