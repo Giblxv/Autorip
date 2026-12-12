@@ -105,6 +105,31 @@ def test_falha_ao_iniciar_thread_fecha_novo_socket_e_preserva_listener(monkeypat
         access.close()
 
 
+def test_falha_ao_parar_listener_ainda_fecha_socket_e_aguarda_thread():
+    class BrokenShutdownServer:
+        def __init__(self):
+            self.closed = False
+
+        def shutdown(self):
+            raise RuntimeError("serve_forever já terminou")
+
+        def server_close(self):
+            self.closed = True
+
+    class JoinableThread:
+        def __init__(self):
+            self.joined = False
+
+        def join(self, timeout):
+            assert timeout == 2
+            self.joined = True
+
+    server = BrokenShutdownServer()
+    thread = JoinableThread()
+    MobileAccess._close(server, thread)
+    assert server.closed and thread.joined
+
+
 @pytest.mark.parametrize("primary", ["192.168.1.20", "0.0.0.0"])
 def test_listener_existente_e_reutilizado(primary):
     access = manager(primary)
