@@ -40,6 +40,17 @@ class WatermarkCache:
         self._bytes = 0
         self._lock = threading.Lock()
         self._pending = {}
+        self._generation = 0
+
+    def clear(self):
+        """Descarta imagens prontas e invalida decodificações ainda em curso."""
+        with self._lock:
+            images = [cached[0] for cached in self._images.values()]
+            self._images.clear()
+            self._bytes = 0
+            self._generation += 1
+        for image in images:
+            image.close()
 
     def get(self, path, bounds, loader):
         identity = _identity(path)
@@ -59,6 +70,7 @@ class WatermarkCache:
                 pending = _PendingDecode()
                 self._pending[key] = pending
                 owner = True
+                generation = self._generation
             else:
                 owner = False
         if not owner:
@@ -84,18 +96,22 @@ class WatermarkCache:
             except (OSError, ValueError):
                 stable = False
             size = image.width * image.height * 4
-            if stable and size <= MAX_WATERMARK_CACHE_BYTES and MAX_WATERMARK_CACHE_ENTRIES > 0:
+            if (stable and size <= MAX_WATERMARK_CACHE_BYTES
+                    and MAX_WATERMARK_CACHE_ENTRIES > 0):
                 with self._lock:
                     # A identidade foi validada antes de publicar; o evento
                     # pending impede outra decodificação para a mesma chave.
-                    self._images[key] = (image.copy(), time.monotonic())
-                    self._bytes += size
-                    self._images.move_to_end(key)
-                    while (len(self._images) > MAX_WATERMARK_CACHE_ENTRIES
-                           or self._bytes > MAX_WATERMARK_CACHE_BYTES):
-                        _, (previous, _) = self._images.popitem(last=False)
-                        self._bytes -= previous.width * previous.height * 4
-                        previous.close()
+                    # Uma limpeza durante o decode também invalida este
+                    # proprietário, evitando repovoar o cache com pixels velhos.
+                    if generation == self._generation:
+                        self._images[key] = (image.copy(), time.monotonic())
+                        self._bytes += size
+                        self._images.move_to_end(key)
+                        while (len(self._images) > MAX_WATERMARK_CACHE_ENTRIES
+                               or self._bytes > MAX_WATERMARK_CACHE_BYTES):
+                            _, (previous, _) = self._images.popitem(last=False)
+                            self._bytes -= previous.width * previous.height * 4
+                            previous.close()
             return image
         except BaseException as error:
             pending.error = error

@@ -2523,10 +2523,13 @@ class App:
                 if new_output_lock:
                     new_output_lock.release()
                 raise
+            watermark_changed = candidate.watermark_path != self.s.watermark_path
             self.s, self.rip = candidate, new_rip
             self.ai_provider_summary = ai_accounts.summary(candidate)
             self.auto = candidate.auto_mode
             self._known_hot_folders = history
+            if watermark_changed:
+                self._watermark_cache.clear()
             if new_watch_lock:
                 self._watch_locks.append(new_watch_lock)
             if new_output_lock:

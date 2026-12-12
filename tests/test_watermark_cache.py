@@ -97,6 +97,44 @@ def test_marca_modificada_ou_substituida_invalida_cache(tmp_path,replace):
     second.close()
 
 
+def test_limpeza_invalida_cache_e_libera_imagens_guardadas(tmp_path):
+    path=tmp_path/'mark.png';write_mark(path)
+    cache=watermarks.WatermarkCache();calls,loader=counted_loader()
+    first=cache.get(path,(16,16),loader);stored=next(iter(cache._images.values()))[0]
+    before=first.tobytes()
+    cache.clear()
+    assert not cache._images and cache._bytes==0
+    with pytest.raises(ValueError,match='closed'):stored.getpixel((0,0))
+    second=cache.get(path,(16,16),loader)
+    assert len(calls)==2 and second.tobytes()==before
+    first.close();second.close()
+
+
+def test_limpeza_durante_decode_nao_repovoa_cache_com_resultado_antigo(tmp_path):
+    path=tmp_path/'mark.png';write_mark(path)
+    cache=watermarks.WatermarkCache();started=threading.Event();release=threading.Event()
+
+    def load(*args,**kwargs):
+        started.set();assert release.wait(timeout=10)
+        return server._load_thumbnail(*args,**kwargs)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(cache.get,path,(16,16),load)
+        assert started.wait(timeout=10)
+        cache.clear();release.set()
+        result=future.result(timeout=10)
+    assert result.size==(16,12) and not cache._images and cache._bytes==0
+    result.close()
+
+
+def test_troca_de_marca_no_painel_limpa_cache(app, tmp_path):
+    old=tmp_path/'old.png';new=tmp_path/'new.png';write_mark(old);write_mark(new,(20,140,220,127))
+    app._watermark_cache.get(old,(16,16),server._load_thumbnail).close()
+    assert app._watermark_cache._images
+    app.apply_settings({'watermark_path':str(new)})
+    assert not app._watermark_cache._images and app._watermark_cache._bytes==0
+
+
 def test_remover_marca_nao_reutiliza_pixels_antigos(tmp_path):
     path=tmp_path/'mark.png';write_mark(path)
     cache=watermarks.WatermarkCache();_,loader=counted_loader()
