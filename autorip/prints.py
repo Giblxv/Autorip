@@ -3,6 +3,7 @@
 O cache é somente para consulta: ações de mover/excluir continuam validando o
 arquivo real. Nenhum caminho ou conteúdo é persistido fora do diretório do app.
 """
+import math
 import os
 import stat
 import threading
@@ -28,6 +29,22 @@ def _optional_signature(path):
         return (info.st_mode, *_signature(info))
     except OSError:
         return None
+
+
+def _metadata_dimensions(value):
+    """Aceita dimensões físicas finitas; sidecar inválido não oculta o PRT."""
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        return None
+    width, height = value
+    if isinstance(width, bool) or isinstance(height, bool):
+        return None
+    try:
+        width, height = float(width), float(height)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (math.isfinite(width) and math.isfinite(height) and width > 0 and height > 0):
+        return None
+    return width, height
 
 
 class PrintCatalog:
@@ -60,11 +77,11 @@ class PrintCatalog:
                         header, metadata = cached[1]
                     else:
                         header = read_header(entry.path)
-                        metadata = read_metadata(entry.path)
+                        metadata = _metadata_dimensions(read_metadata(entry.path))
                     if len(current) < MAX_CACHED_PRINTS:
                         current[entry.path] = (key, (header, metadata))
                     rows = header["n_rows"] - int(sum(margins) * header["dpi_y"])
-                    width, height = metadata if metadata else (
+                    width, height = metadata if metadata is not None else (
                         header["n_dots"] / header["dpi_x"] * 2.54,
                         max(rows, 0) / header["dpi_y"] * 2.54)
                     stem = os.path.splitext(entry.name)[0]

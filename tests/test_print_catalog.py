@@ -87,6 +87,17 @@ def test_margens_alteradas_recalculam_fallback_sem_reler_prt(app):
     assert app.list_prints()[0]['height_cm']<before
 
 
+@pytest.mark.parametrize('metadata', [('invalido', 4), (float('nan'), 4), (2, 0), True])
+def test_sidecar_malformado_nao_oculta_prt_valido(app, monkeypatch, metadata):
+    output(app)
+    monkeypatch.setattr(app, '_read_output_metadata', lambda _path: metadata)
+
+    listed = app.list_prints()
+
+    assert len(listed) == 1
+    assert listed[0]['width_cm'] == pytest.approx(.27)
+
+
 def test_miniatura_nova_no_mesmo_nome_altera_url_do_cache(app):
     output(app)
     first=app.list_prints()[0]['thumb']
