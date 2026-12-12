@@ -23,6 +23,7 @@ MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 1024
 MAX_SESSIONS = 64
 PBKDF2_ROUNDS = 200_000
+ACTIVE_SECONDS = 10 * 60      # aparelho "ativo": usou a sessão nos últimos 10 minutos
 
 
 def clean_name(value):
@@ -56,6 +57,9 @@ class Accounts:
         self.clock = clock
         self._lock = threading.Lock()
         self._data = self._load()
+        # Último uso de cada sessão, só em memória: o painel consulta o estado a
+        # cada poucos segundos e gravar o arquivo a cada consulta seria desperdício.
+        self._seen = {}
 
     # ---- arquivo ----
     def _empty(self):
@@ -122,6 +126,19 @@ class Accounts:
     def session_count(self):
         with self._lock:
             return len(self._data["sessions"])
+
+    def active_count(self, window=ACTIVE_SECONDS):
+        """Sessões usadas nos últimos ``window`` segundos (aparelhos abertos agora).
+
+        O PC ganha uma sessão nova a cada abertura do programa; as antigas ficam
+        salvas, mas não contam aqui.
+        """
+        now = self.clock()
+        with self._lock:
+            sessions = self._data["sessions"]
+            for digest in [d for d in self._seen if d not in sessions]:
+                del self._seen[digest]
+            return sum(1 for d in sessions if now - self._seen.get(d, float("-inf")) <= window)
 
     def _find(self, name):
         folded = name.casefold()
@@ -208,7 +225,9 @@ class Accounts:
     def _new_session(self):
         token = secrets.token_hex(32)
         sessions = self._data["sessions"]
-        sessions[_token_digest(token)] = {"created": int(self.clock())}
+        digest = _token_digest(token)
+        sessions[digest] = {"created": int(self.clock())}
+        self._seen[digest] = self.clock()
         while len(sessions) > MAX_SESSIONS:
             del sessions[next(iter(sessions))]
         return token
@@ -220,6 +239,7 @@ class Accounts:
         digest = _token_digest(token)
         with self._lock:
             if self._data["current"] and digest in self._data["sessions"]:
+                self._seen[digest] = self.clock()
                 return self._data["current"]
         return None
 

@@ -2476,6 +2476,7 @@ class H(BaseHTTPRequestHandler):
         result["_google_drive"] = cloud_drive.suggestions()
         with APP.lock:
             result["_sessions"] = APP.tokens.active_count() + APP.accounts.session_count()
+            result["_active"] = APP.tokens.active_count() + APP.accounts.active_count()
         result["_account"] = APP.accounts.current()
         result["_accounts"] = APP.accounts.names()
         return result

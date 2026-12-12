@@ -344,3 +344,41 @@ def test_botao_desconectar_outros_so_com_mais_de_um_aparelho():
     html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
     assert '$("dropOthers").style.display=d._sessions>1?"":"none"' in html
     assert 'api("/api/account/disconnect-others"' in html
+
+
+def test_aparelhos_ativos_nao_contam_sessoes_antigas_do_pc(tmp_path):
+    """Ciclo 66: cada abertura do PC cria uma sessão; só as usadas há pouco contam como conectadas."""
+    now = [1000.0]
+    accounts = Accounts(str(tmp_path / "accounts.json"), clock=lambda: now[0])
+    accounts.create("Gabriel", "12345678")
+    old_pcs = [accounts.login("Gabriel")] + [accounts.issue() for _ in range(4)]   # 5 aberturas antigas
+    now[0] += 3600
+    pc, phone = accounts.issue(), accounts.issue()
+    assert accounts.session_count() == 7 and accounts.active_count() == 2
+    now[0] += 9 * 60
+    accounts.resolve(phone)                                  # celular segue consultando o estado
+    now[0] += 2 * 60
+    assert accounts.active_count() == 1                      # o PC parou há 11 min
+    accounts.resolve(old_pcs[0])                             # sessão antiga reaberta volta a contar
+    assert accounts.active_count() == 2
+    accounts.revoke_others(phone)
+    assert accounts.active_count() == 1 and accounts.session_count() == 1
+    reopened = Accounts(str(tmp_path / "accounts.json"), clock=lambda: now[0])
+    assert reopened.active_count() == 0 and reopened.session_count() == 1   # atividade é só em memória
+
+
+def test_configuracoes_mostram_ativos_e_salvas(panel, app):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    for _ in range(3):
+        app.accounts.issue()
+    app.accounts._seen.clear()
+    status, body, _ = request(panel, "/api/settings", headers={"X-Token": d["token"]})
+    data = json.loads(body)
+    assert status == 200 and data["_sessions"] == 4 and data["_active"] == 1
+
+
+def test_texto_de_aparelhos_no_painel():
+    from pathlib import Path
+    html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "sessionText(d._active??d._sessions,d._sessions)" in html
+    assert 'sessão salva":"sessões salvas"' in html
