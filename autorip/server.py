@@ -191,11 +191,20 @@ class SessionTokens:
     """
 
     def __init__(self, limit=MAX_SESSIONS, idle_seconds=SESSION_IDLE_SECONDS, clock=time.monotonic):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("O limite de sessoes precisa ser um inteiro positivo.")
+        if (isinstance(idle_seconds, bool) or not isinstance(idle_seconds, (int, float))
+                or not math.isfinite(idle_seconds) or idle_seconds <= 0):
+            raise ValueError("O tempo de inatividade precisa ser positivo.")
+        if not callable(clock):
+            raise TypeError("O relogio de sessoes precisa ser chamavel.")
         self.limit, self.idle_seconds, self.clock = limit, idle_seconds, clock
         self._last_used = {}
         self._lock = threading.RLock()
 
     def add(self, token):
+        if not isinstance(token, str) or not token:
+            raise ValueError("O token de sessao precisa ser uma string nao vazia.")
         with self._lock:
             self._last_used.pop(token, None)
             self._last_used[token] = self.clock()

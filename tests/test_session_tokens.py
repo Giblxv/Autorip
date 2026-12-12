@@ -1,6 +1,8 @@
 """Sessões do painel: limite, expiração por inatividade e memória do limite de login."""
 import threading
 
+import pytest
+
 from autorip import server
 from autorip.server import SessionTokens
 
@@ -19,6 +21,31 @@ def test_token_expira_depois_de_inativo_e_uso_renova():
     clock.now += 90
     assert "a" in tokens and "b" not in tokens  # b ficou 180 s parado
     assert len(tokens) == 1
+
+
+@pytest.mark.parametrize("limit", [0, -1, 1.5, True, "32"])
+def test_limite_de_sessoes_invalido_e_rejeitado(limit):
+    with pytest.raises(ValueError, match="limite de sessoes"):
+        SessionTokens(limit=limit)
+
+
+@pytest.mark.parametrize("idle_seconds", [0, -1, float("nan"), True, "60"])
+def test_tempo_de_inatividade_invalido_e_rejeitado(idle_seconds):
+    with pytest.raises(ValueError, match="tempo de inatividade"):
+        SessionTokens(idle_seconds=idle_seconds)
+
+
+def test_relogio_precisa_ser_chamavel():
+    with pytest.raises(TypeError, match="relogio de sessoes"):
+        SessionTokens(clock=None)
+
+
+@pytest.mark.parametrize("token", ["", None, 123, b"token"])
+def test_token_vazio_ou_com_tipo_invalido_e_rejeitado(token):
+    tokens = SessionTokens()
+    with pytest.raises(ValueError, match="token de sessao"):
+        tokens.add(token)
+    assert not tokens
 
 
 def test_limite_derruba_o_usado_ha_mais_tempo():
