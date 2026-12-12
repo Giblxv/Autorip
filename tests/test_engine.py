@@ -112,6 +112,27 @@ def test_rip_usa_sufixo_sem_alterar_destino_existente(sample_png, tmp_path):
     assert read_header(info["output_path"])["n_channels"] == 12
 
 
+def test_rip_rejeita_destino_igual_a_origem_antes_de_criar_saida(sample_png, tmp_path):
+    original = sample_png.read_bytes()
+    with pytest.raises(ValueError, match="origem e a saída"):
+        Rip(Settings(label_enabled=False)).process(str(sample_png), str(sample_png), 2.54)
+    assert sample_png.read_bytes() == original
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_rip_rejeita_hard_link_da_origem_antes_de_publicar(sample_png, tmp_path):
+    output = tmp_path / "alias.PRT"
+    try:
+        output.hardlink_to(sample_png)
+    except (OSError, NotImplementedError):
+        pytest.skip("Hard links indisponíveis neste ambiente")
+    original = sample_png.read_bytes()
+    with pytest.raises(ValueError, match="origem e a saída"):
+        Rip(Settings(label_enabled=False)).process(str(sample_png), str(output), 2.54)
+    assert sample_png.read_bytes() == original
+    assert output.read_bytes() == original
+
+
 def test_publicacao_no_clobber_preserva_arquivo_criado_durante_rip(monkeypatch, sample_png, tmp_path):
     output = tmp_path / "corrida.PRT"
     original_link = engine.os.link

@@ -1539,7 +1539,18 @@ class Rip:
         s = self.s
         if self.icc_error:
             raise RuntimeError(self.icc_error)
+        source_path = os.path.realpath(png_path)
         out_path = os.path.realpath(out_path)
+        same_source = source_path == out_path
+        if not same_source:
+            try:
+                same_source = os.path.samefile(source_path, out_path)
+            except (FileNotFoundError, OSError):
+                # O destino normalmente ainda não existe. A comparação acima
+                # cobre hard links quando ele já foi criado.
+                same_source = False
+        if same_source:
+            raise ValueError("A origem e a saída do RIP precisam ser arquivos diferentes.")
         out_dir = os.path.dirname(out_path)
         os.makedirs(out_dir, exist_ok=True)
         loader = self._load_source
