@@ -120,3 +120,4 @@ kbd{display:inline-block;min-width:1.4em;padding:0 5px;border:1px solid var(--mu
 
 /* Contas de operador (Configurações) */
 .accounts-box{margin-top:12px;text-align:left}.accounts-box h3{margin:8px 0}.account-item{display:flex;align-items:center;gap:8px;margin:4px 0}.account-add{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.account-add input{flex:1 1 180px;width:auto;margin:0}
+.job-operator{display:block;opacity:.85}

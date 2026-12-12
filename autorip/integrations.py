@@ -132,6 +132,9 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
     note = job.get("note") if isinstance(job.get("note"), str) else ""
     if note:
         desc += f"\nObs.: {note}"
+    operator = job.get("operator") if isinstance(job.get("operator"), str) else ""
+    if operator:
+        desc += f"\nConta: {operator}"
 
     def send(name, fn):
         if name in already or name not in required or _is_offline(s, offline_check):
@@ -152,6 +155,8 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
             payload["repeated_of"] = repeated
         if note:
             payload["note"] = note
+        if operator:
+            payload["operator"] = operator
         send("webhook", lambda: _req(s.webhook_url, payload))
 
     if "Trello" in required:
@@ -390,7 +395,7 @@ def outbox_add(home, job, info, *, services=None):
         if job_id and any(item.get("job_id") == job_id for item in items):
             return False
         item = {"id": secrets.token_hex(12), "job_id": job_id,
-                "job": {k: job.get(k) for k in ("name", "out", "repeated_of", "note")
+                "job": {k: job.get(k) for k in ("name", "out", "repeated_of", "note", "operator")
                         if k in ("name", "out") or job.get(k)},
                 "info": info, "sent": []}
         if services is not None:

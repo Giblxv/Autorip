@@ -1,5 +1,6 @@
 """Contas de operador: login salvo na pasta do programa, celular pelo QR, sair/trocar e índice."""
 import json
+import os
 
 import numpy as np
 import pytest
@@ -173,3 +174,53 @@ def test_indice_com_nome_e_mais_largo():
 def test_cor_invalida_recusada():
     with pytest.raises(ValueError):
         Settings(label_color="roxo").validate()
+
+
+def test_conta_vai_para_o_relatorio_do_rip_e_do_impresso(idle_app, sample_png):  # noqa: F811
+    """Ciclo 61: coluna Conta no CSV: quem enviou (RIP) e quem marcou impresso."""
+    import csv
+    import io
+    import time as clock
+    from autorip import report
+    idle_app.accounts.create("Gabriel", "12345678")
+    idle_app.accounts.create("Thomas", "12345678")
+    idle_app.accounts.login("Gabriel")
+    job = idle_app.enqueue(str(sample_png), 3)
+    drain(idle_app)
+    assert job["status"] == "pronto"
+    idle_app.accounts.login("Thomas")                     # Thomas confere e marca impresso
+    idle_app.mark_printed(os.path.basename(job["out"]))
+    text = report.day_csv(idle_app.home, clock.strftime("%Y-%m-%d"))
+    header, *rows = list(csv.reader(io.StringIO(text.lstrip("﻿")), delimiter=";"))
+    assert header[-1] == "Conta"
+    by_event = {row[1]: row[-1] for row in rows}
+    assert by_event["RIP"] == "Gabriel" and by_event["Impresso"] == "Thomas"
+
+
+def test_sem_conta_a_coluna_fica_vazia(tmp_path):
+    from autorip import report
+    report.record(str(tmp_path), "RIP", "a.png", now=0)
+    text = report.day_csv(str(tmp_path), __import__("time").strftime("%Y-%m-%d", __import__("time").localtime(0)))
+    assert text.splitlines()[1].endswith(";;")
+
+
+def test_conta_vai_para_webhook_cartao_e_outbox(monkeypatch, tmp_path):
+    from autorip import integrations
+    sent = []
+    monkeypatch.setattr(integrations, "_req", lambda url, payload=None, *a, **k: sent.append((url, payload)))
+    settings = Settings(offline_mode=False, webhook_url="https://example.invalid/hook",
+                        notion_token="N", notion_db="db", notion_base="https://example.invalid/notion")
+    job = {"id": "j1", "name": "b.png", "out": "/x/b.PRT", "operator": "Jhonatan"}
+    integrations.notify_done(settings, job, {"width_cm": 10, "height_cm": 5}, log=lambda m: None)
+    hook = next(p for u, p in sent if u.endswith("/hook"))
+    assert hook["operator"] == "Jhonatan"
+    notion = next(p for u, p in sent if u.endswith("/pages"))
+    assert "Conta: Jhonatan" in json.dumps(notion, ensure_ascii=False)
+    integrations.outbox_add(str(tmp_path), job, {})
+    assert integrations.outbox_load(str(tmp_path))[0]["job"]["operator"] == "Jhonatan"
+
+
+def test_cartao_do_trabalho_mostra_a_conta():
+    from pathlib import Path
+    html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+    assert 'who.className="job-operator"' in html and '"👤 "+j.operator' in html

@@ -28,8 +28,8 @@ def test_observacao_vai_para_o_relatorio(idle_app, sample_png):
     assert job["status"] == "pronto" and job["note"] == "Cliente Ana · pedido 77"
     text = report.day_csv(idle_app.home, __import__("time").strftime("%Y-%m-%d"))
     header, *rows = [line.split(";") for line in text.strip().splitlines()]
-    assert header[-1] == "Observação"
-    assert any(row[1] == "RIP" and row[-1] == "Cliente Ana · pedido 77" for row in rows)
+    assert header[-2:] == ["Observação", "Conta"]
+    assert any(row[1] == "RIP" and row[-2] == "Cliente Ana · pedido 77" for row in rows)
 
 
 def test_apagar_e_trabalho_inexistente(idle_app, sample_png):
@@ -72,7 +72,7 @@ def test_observacao_no_csv_nao_vira_formula(tmp_path):
     import csv
     import io
     row = list(csv.reader(io.StringIO(text.lstrip("\ufeff")), delimiter=";"))[1]
-    assert row[-1] == "'=HYPERLINK(\"x\")"
+    assert row[-2] == "'=HYPERLINK(\"x\")"
 
 
 def _upload(app, sample_png, note):
@@ -154,7 +154,7 @@ def test_observacao_acompanha_o_prt_ate_os_impressos(idle_app, sample_png):
     [row] = idle_app.list_printed()
     assert row["note"] == "Cliente Bia"
     text = report.day_csv(idle_app.home, __import__("time").strftime("%Y-%m-%d"))
-    assert any(line.startswith(tuple("0123456789")) and ";Impresso;" in line and line.endswith(";Cliente Bia")
+    assert any(line.startswith(tuple("0123456789")) and ";Impresso;" in line and line.endswith(";Cliente Bia;")
                for line in text.splitlines())
 
 

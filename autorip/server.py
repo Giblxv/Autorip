@@ -1540,7 +1540,7 @@ class App:
         with self.lock:
             job.update(status="cancelado", error=message, progress=job.get("progress", 0.0))
         self.log(f"CANCELADO {job['name']}: {message}")
-        self._report("Cancelado", job["name"], note=job.get("note", ""))
+        self._report("Cancelado", job["name"], note=job.get("note", ""), operator=job.get("operator", ""))
         self._release_source(path)
         self._finish_output_use()
 
@@ -1659,7 +1659,7 @@ class App:
                     job.update(status="erro", error=str(e)[:500])
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
                 self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started,
-                             note=job.get("note", ""))
+                             note=job.get("note", ""), operator=job.get("operator", ""))
                 traceback.print_exc()
                 if archive_source:
                     self._note_retry_width(job, width_cm)
@@ -1684,7 +1684,7 @@ class App:
             with self.lock:
                 self.__dict__.setdefault("_rip_seconds", deque(maxlen=RIP_TIME_SAMPLES)).append(rip_seconds)
             self._report("RIP", job["name"], os.path.basename(out), info.get("width_cm"), info.get("height_cm"),
-                         rip_seconds, note=job.get("note", ""))
+                         rip_seconds, note=job.get("note", ""), operator=job.get("operator", ""))
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
                      f"{' (girada 90° para usar a largura da folha)' if info.get('rotated') else ''}"
                      f"{source_dpi_note(info)}")
@@ -2019,10 +2019,17 @@ class App:
             self._printed_by_panel.add(os.path.basename(moved))
         self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm, note=note)
 
-    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None, note=""):
-        """Registra no relatório mensal; um disco cheio não pode parar a produção."""
+    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None, note="", operator=None):
+        """Registra no relatório mensal; um disco cheio não pode parar a produção.
+
+        ``operator``: conta de quem enviou o trabalho; sem ela, a conta logada agora
+        (quem marcou como impresso, reimprimiu ou mandou pelo TCP)."""
+        if operator is None:
+            accounts = getattr(self, "accounts", None)
+            operator = accounts.current() if accounts is not None else ""
         try:
-            report.record(self.home, event, name, prt, width_cm, height_cm, seconds, note=note or "")
+            report.record(self.home, event, name, prt, width_cm, height_cm, seconds, note=note or "",
+                          operator=operator or "")
         except Exception as exc:
             self.log(f"Aviso: relatório não atualizado ({type(exc).__name__}).")
 

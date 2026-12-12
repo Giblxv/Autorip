@@ -57,6 +57,12 @@ reimpressão e envio ao PrintExp do dia, com medidas e duração. O AutoRIP
 guarda um arquivo por mês na pasta `relatorios` dos dados do programa; ele
 abre direto no Excel em português.
 
+A última coluna, **Conta**, diz quem fez cada coisa: no RIP, Erro e Cancelado,
+a conta de quem enviou a arte; no Impresso, Reimpressão e envio TCP, a conta
+logada quando a ação aconteceu. O cartão do trabalho mostra 👤 com a conta, e
+as integrações recebem `operator` no webhook e "Conta:" na descrição dos
+cartões. Sem conta logada, a coluna fica vazia.
+
 Quando o **agente PrintExp** move um PRT impresso sozinho, o AutoRIP percebe o
 arquivo novo na pasta de impressos (confere a cada 30 s, com o painel aberto)
 e o registra como *Impresso (agente)*, com as medidas do PRT. O agente leva o `.meta.json` junto; com um
