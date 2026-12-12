@@ -119,3 +119,18 @@ def test_diagnostico_registra_apenas_instante_da_ultima_reconciliacao(app, monke
 def test_pasta_inacessivel_nao_quebra(app, monkeypatch):
     monkeypatch.setattr(server.shutil, "disk_usage", lambda folder: (_ for _ in ()).throw(OSError("rede")))
     assert app.diagnostics()["disk"]["output_folder"] == {"error": "OSError"}
+
+
+def test_diagnostico_redige_caminhos_urls_e_observacoes_do_log(app):
+    app.log(r"ERRO C:\Users\Gabriel\arte.png: https://hooks.exemplo.com/segredo/123")
+    app.log("Observação em cliente-final.png: telefone 5511999999999")
+
+    diagnostic = app.diagnostics()
+    text = "\n".join(diagnostic["log"])
+
+    assert r"C:\Users\Gabriel" not in text
+    assert "https://hooks.exemplo.com/segredo/123" not in text
+    assert "https://hooks.exemplo.com/… (URL oculta)" in text
+    assert "telefone 5511999999999" not in text
+    assert "Observação em cliente-final.png: (observação oculta)" in text
+    assert r"C:\Users\Gabriel" in "\n".join(app.log_lines)

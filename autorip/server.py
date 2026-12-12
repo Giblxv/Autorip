@@ -3,7 +3,7 @@ import ipaddress
 import socket
 import platform
 from collections import deque
-import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
+import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat, re
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from dataclasses import asdict
@@ -62,6 +62,9 @@ MAX_SESSIONS = 256
 SESSION_IDLE_SECONDS = 30 * 24 * 3600
 MAX_LOGIN_TRACKED_IPS = 1024
 MAX_NOTE_LENGTH = 120
+_DIAGNOSTIC_POSIX_PATH = re.compile(r"(?<![\w])/(?:[^\s/]+/)+[^\s,;:()<>\"]*")
+_DIAGNOSTIC_WINDOWS_PATH = re.compile(r"(?<![\w])[A-Za-z]:[\\/](?:[^\s\\/:]+[\\/])*[^\s,;:()<>\"]*")
+_DIAGNOSTIC_URL = re.compile(r"https?://[^\s,;<>\"]+")
 # O parser da biblioteca limita cada linha, mas não o bloco inteiro. Um teto
 # agregado evita que muitas linhas válidas consumam memória antes da rota.
 MAX_REQUEST_HEADER_FIELDS = 64
@@ -153,6 +156,27 @@ def _clean_note(value):
     text = " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
     if len(text) > MAX_NOTE_LENGTH:
         raise ValueError(f"A observação pode ter no máximo {MAX_NOTE_LENGTH} caracteres.")
+    return text
+
+
+def _redact_diagnostic_log(line):
+    """Retorna uma linha segura para compartilhar com o suporte."""
+    text = str(line)
+    urls = []
+
+    def hide_url(match):
+        urls.append(match.group(0))
+        return f"__AUTORIP_DIAGNOSTIC_URL_{len(urls) - 1}__"
+
+    text = _DIAGNOSTIC_URL.sub(hide_url, text)
+    text = _DIAGNOSTIC_WINDOWS_PATH.sub("(caminho oculto)", text)
+    text = _DIAGNOSTIC_POSIX_PATH.sub("(caminho oculto)", text)
+    text = re.sub(r"(Observação em [^:]+):.*", r"\1: (observação oculta)", text)
+    for index, url in enumerate(urls):
+        parsed = urlparse(url)
+        host = parsed.hostname or "?"
+        text = text.replace(f"__AUTORIP_DIAGNOSTIC_URL_{index}__",
+                            f"{parsed.scheme}://{host}/… (URL oculta)")
     return text
 
 
@@ -2187,7 +2211,7 @@ class App:
             jobs = [{key: job.get(key) for key in ("name", "status", "progress", "error", "held", "repeated_of")
                      if job.get(key) not in (None, "")} for job in self.jobs[-MAX_JOB_HISTORY:]]
             queue_used = self._queue_used()
-            log = list(self.log_lines)
+            log = [_redact_diagnostic_log(line) for line in self.log_lines]
         try:
             waiting = len(self.list_prints())
         except Exception as exc:
