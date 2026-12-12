@@ -85,6 +85,25 @@ def test_trello_download_e_integracoes_de_saida_nao_expoem_tokens(app, sample_pn
         http.server_close()
 
 
+@pytest.mark.parametrize("url", [
+    "https://user:secret@trello.com/file.png",
+    "https://trello.com:porta/file.png",
+    "https://trello.com:99999/file.png",
+    "https://[trello.com/file.png",
+    "https://[2001:db8::1/file.png",
+])
+def test_url_de_anexo_malformada_ou_com_credenciais_e_rejeitada_sem_excecao(url):
+    assert integrations._allowed_attachment_url(url) is False
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://trello.com:443/file.png", True),
+    ("https://[2001:db8::1]:443/file.png", False),
+])
+def test_url_de_anexo_com_porta_valida_preserva_allowlist(url, expected):
+    assert integrations._allowed_attachment_url(url) is expected
+
+
 def test_outbox_retem_servico_falho_sem_reenviar_o_confirmado(tmp_path):
     counts = {"webhook": 0, "trello": 0}
 

@@ -215,7 +215,13 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
 
 
 def _allowed_attachment_url(url, allow_loopback=False):
-    parsed = urllib.parse.urlsplit(url)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        # Accessing ``port`` forces urlsplit to validate malformed or
+        # out-of-range ports. Remote Trello data must not abort an import.
+        _ = parsed.port
+    except (TypeError, ValueError):
+        return False
     host = (parsed.hostname or "").lower().rstrip(".")
     if parsed.username or parsed.password or not host:
         return False
