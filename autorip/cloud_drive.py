@@ -37,7 +37,13 @@ def _windows_drive_letters():
         if index < 2 or not mask & (1 << index):
             continue
         # 2 = removível, 3 = fixa (o Drive para computador monta como fixa).
-        if kernel32.GetDriveTypeW(f"{letter}:\\") in (2, 3):
+        try:
+            drive_type = kernel32.GetDriveTypeW(f"{letter}:\\")
+        except (OSError, ValueError, TypeError):
+            # Uma unidade pode desaparecer ou deixar de responder entre a
+            # máscara e a consulta. Preserve as demais unidades detectadas.
+            continue
+        if drive_type in (2, 3):
             letters.append(letter)
     return letters
 

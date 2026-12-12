@@ -1,5 +1,7 @@
 """Hot folder no Google Drive (app "Google Drive para computador")."""
 import os
+import sys
+import types
 
 from autorip import cloud_drive, server
 from tests.test_job_queue import idle_app  # noqa: F401
@@ -17,6 +19,31 @@ def test_detecta_meu_drive_no_espelhamento_e_no_macos(tmp_path):
 def test_sem_drive_nao_sugere_nada(tmp_path):
     assert cloud_drive.find_roots(platform="win32", home=str(tmp_path), letters=[]) == []
     assert cloud_drive.suggestions(roots=[]) == []
+
+
+def test_falha_em_uma_unidade_windows_nao_interrompe_as_demais(monkeypatch):
+    class Kernel32:
+        def GetLogicalDrives(self):
+            return (1 << 2) | (1 << 3) | (1 << 4)
+
+        def GetDriveTypeW(self, path):
+            if path == "D:\\":
+                raise OSError("unidade indisponível")
+            return 3
+
+    monkeypatch.setitem(sys.modules, "ctypes", types.SimpleNamespace(
+        windll=types.SimpleNamespace(kernel32=Kernel32())))
+    assert cloud_drive._windows_drive_letters() == ["C", "E"]
+
+
+def test_falha_na_consulta_de_unidades_windows_desativa_a_descoberta(monkeypatch):
+    class Kernel32:
+        def GetLogicalDrives(self):
+            raise OSError("API indisponível")
+
+    monkeypatch.setitem(sys.modules, "ctypes", types.SimpleNamespace(
+        windll=types.SimpleNamespace(kernel32=Kernel32())))
+    assert cloud_drive._windows_drive_letters() == []
 
 
 def test_link_simbolico_nao_e_aceito_como_drive(tmp_path):
