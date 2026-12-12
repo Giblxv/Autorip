@@ -4,17 +4,43 @@ EDT evita kernels retangulares grandes. Fora da imagem sempre é fundo;
 nenhuma operação pode criar branco em uma máscara inteiramente vazia.
 """
 import math
+from numbers import Real
 
 import numpy as np
 from scipy import ndimage as ndi
 
 
+def _finite_number(value):
+    """Converte escalares numéricos sem aceitar bool ou texto como número."""
+    if isinstance(value, (bool, np.bool_)) or isinstance(value, (str, bytes)):
+        raise ValueError
+    if not isinstance(value, Real):
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError from exc
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError from exc
+    if not math.isfinite(result):
+        raise ValueError
+    return result
+
+
 def _parameters(mask, mm, dpi_x, dpi_y):
-    if not all(math.isfinite(v) and v > 0 for v in (dpi_x, dpi_y)):
+    try:
+        mm, dpi_x, dpi_y = (_finite_number(value) for value in (mm, dpi_x, dpi_y))
+    except ValueError as exc:
+        raise ValueError("O raio e o DPI precisam ser números finitos.") from exc
+    if dpi_x <= 0 or dpi_y <= 0:
         raise ValueError("O DPI precisa ser positivo e finito.")
-    if not math.isfinite(mm) or mm < 0:
+    if mm < 0:
         raise ValueError("O raio precisa ser positivo ou zero e finito.")
-    mask = np.asarray(mask, dtype=bool)
+    try:
+        mask = np.asarray(mask, dtype=bool)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("A mascara precisa ser uma matriz 2-D nao vazia.") from exc
     if mask.ndim != 2 or not mask.size:
         raise ValueError("A mascara precisa ser uma matriz 2-D nao vazia.")
     return mask, mm / 25.4, (1.0 / dpi_y, 1.0 / dpi_x)
