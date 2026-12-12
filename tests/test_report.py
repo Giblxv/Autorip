@@ -167,7 +167,7 @@ def test_resumo_do_dia(tmp_path):
     report.record(home, "Reimpressão", "a.PRT", "a-1.PRT", now=now)
     report.record(home, "RIP", "ontem.png", now=now - 86400)
     summary = report.day_summary(home, "2026-12-08")
-    assert summary == dict(day="2026-12-08", rips=2, printed=3, reprints=1, errors=0, cancelled=0, film_m2=0.8)
+    assert summary == dict(day="2026-12-08", rips=2, printed=3, reprints=1, errors=0, cancelled=0, film_m2=0.8, by_account={})
     assert report.day_summary(home, "2026-12-01")["rips"] == 0
     with pytest.raises(ValueError):
         report.day_summary(home, "../x")
@@ -204,3 +204,21 @@ def test_erro_e_cancelado_entram_no_relatorio(idle_app, sample_png):  # noqa: F8
     assert events.count("Erro") == 2 and events.count("Cancelado") == 1
     summary = report.day_summary(app.home, time.strftime("%Y-%m-%d"))
     assert summary["errors"] == 2 and summary["cancelled"] == 1
+
+
+def test_resumo_do_dia_por_conta(tmp_path):
+    """Ciclo 62: o resumo separa RIPs e impressos por conta; linhas sem conta só entram no total."""
+    home = str(tmp_path)
+    now = time.mktime(time.strptime("2026-12-08 10:00", "%Y-%m-%d %H:%M"))
+    report.record(home, "RIP", "a.png", "a.PRT", 50, 100, 3.2, now=now, operator="Thomas")
+    report.record(home, "RIP", "b.png", "b.PRT", 50, 100, 3.2, now=now, operator="Gabriel")
+    report.record(home, "RIP", "c.png", "c.PRT", 50, 100, 3.2, now=now, operator="Thomas")
+    report.record(home, "Impresso", "a.PRT", "a.PRT", 50, 100, now=now, operator="Gabriel")
+    report.record(home, "Erro", "d.png", now=now, operator="Jhonatan")          # erro não conta como produção
+    report.record(home, "RIP", "e.png", now=now)                                  # sem conta (versão antiga)
+    report.record(home, "RIP", "f.png", now=now, operator="=Formula")
+    summary = report.day_summary(home, "2026-12-08")
+    assert summary["rips"] == 5 and summary["printed"] == 1
+    assert summary["by_account"] == {"=Formula": {"rips": 1, "printed": 0},
+                                     "Gabriel": {"rips": 1, "printed": 1},
+                                     "Thomas": {"rips": 2, "printed": 0}}

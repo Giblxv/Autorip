@@ -78,17 +78,29 @@ def _parse_number(text):
 
 
 def day_summary(home, day):
-    """Totais do dia: RIPs, impressos (painel + agente), reimpressões e m² de filme impresso."""
+    """Totais do dia: RIPs, impressos (painel + agente), reimpressões e m² de filme impresso.
+
+    ``by_account`` separa RIPs e impressos pela coluna Conta (linhas sem conta,
+    inclusive as de versões antigas, não entram nessa divisão)."""
     rows = list(csv.reader(io.StringIO(day_csv(home, day).lstrip("\ufeff")), delimiter=";"))[1:]
     summary = dict(day=day, rips=0, printed=0, reprints=0, errors=0, cancelled=0, film_m2=0.0)
+    by_account = {}
     for row in rows:
         if len(row) < 6:
             continue
         event = row[1]
+        account = row[8].strip() if len(row) > 8 else ""
+        if account.startswith("'"):
+            account = account[1:]            # _text neutralizou um nome com cara de fórmula
+        counts = by_account.setdefault(account, {"rips": 0, "printed": 0}) if account else None
         if event == "RIP":
             summary["rips"] += 1
+            if counts is not None:
+                counts["rips"] += 1
         elif event.startswith("Impresso"):
             summary["printed"] += 1
+            if counts is not None:
+                counts["printed"] += 1
             width, height = _parse_number(row[4]), _parse_number(row[5])
             if width and height and width > 0 and height > 0:
                 summary["film_m2"] += width * height / 10_000
@@ -99,4 +111,6 @@ def day_summary(home, day):
         elif event == "Cancelado":
             summary["cancelled"] += 1
     summary["film_m2"] = round(summary["film_m2"], 3)
+    summary["by_account"] = {name: counts for name, counts in sorted(by_account.items(), key=lambda item: item[0].casefold())
+                             if counts["rips"] or counts["printed"]}
     return summary
