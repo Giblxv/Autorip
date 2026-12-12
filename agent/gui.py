@@ -15,6 +15,7 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from . import print_agent as core
 from .service import AgentService
+from .window_layout import initial_window_size
 
 TITLE="AutoRIP · Agente PrintExp"
 P={"paper":"#0d071a","surface":"#180e2e","raised":"#241545","text":"#fffdf7",
@@ -44,8 +45,8 @@ class AgentWindow:
         self.mono=next((families[name.casefold()] for name in ("Consolas","DejaVu Sans Mono","Courier") if name.casefold() in families),self.face)
         self.settings_window=None;self.current={};self.photos=[]
         root.title(TITLE);root.configure(bg=P["paper"])
-        width=min(1180,max(880,root.winfo_screenwidth()-100));height=min(790,max(620,root.winfo_screenheight()-100))
-        root.geometry(f"{width}x{height}");root.minsize(860,600)
+        width,height,min_width,min_height=initial_window_size(root.winfo_screenwidth(),root.winfo_screenheight())
+        root.geometry(f"{width}x{height}");root.minsize(min_width,min_height)
         root.protocol("WM_DELETE_WINDOW",self.close)
         self.style=ttk.Style(root);self.style.theme_use("clam")
         self.style.configure("Treeview",background=P["raised"],fieldbackground=P["raised"],foreground=P["text"],
