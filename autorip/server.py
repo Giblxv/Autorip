@@ -675,7 +675,7 @@ class App:
     # ---- log / jobs ----
     def _check_for_update(self):
         state = updater.stage_latest(self.home, __version__, offline=self.s.offline_mode, log=self.log)
-        if not state or not updater.install_staged(state, log=self.log):
+        if not state or not updater.install_staged(state, self.home, log=self.log):
             return
         self.log(f"Atualização {state.get('version', '')} iniciada; o AutoRIP será reiniciado.")
         threading.Timer(1.5, os._exit, args=(0,)).start()

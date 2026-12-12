@@ -270,7 +270,7 @@ def stage_latest(home, current_version, *, offline=False, force=False, log=lambd
         return None
 
 
-def install_staged(state, *, log=lambda _message: None):
+def install_staged(state, home, *, log=lambda _message: None):
     """Inicia o instalador já verificado; o processo atual deve encerrar depois."""
     if not isinstance(state, dict):
         return False
@@ -282,6 +282,18 @@ def install_staged(state, *, log=lambda _message: None):
             or os.path.basename(os.path.dirname(path)) != "updates"
             or not isinstance(expected, str)
             or re.fullmatch(r"[0-9a-fA-F]{64}", expected) is None):
+        return False
+    # O nome e o diretório-pai são insuficientes: um estado alterado poderia
+    # apontar para qualquer outro diretório chamado ``updates``. Aceite apenas
+    # o filho direto de <home>/updates desta instalação.
+    try:
+        home_dir = os.path.realpath(home)
+        expected_dir = os.path.realpath(os.path.join(home_dir, "updates"))
+        actual_dir = os.path.realpath(os.path.dirname(path))
+        if (os.path.commonpath((home_dir, expected_dir)) != home_dir
+                or os.path.normcase(actual_dir) != os.path.normcase(expected_dir)):
+            return False
+    except (OSError, TypeError, ValueError):
         return False
     try:
         file_info = os.stat(path, follow_symlinks=False)
