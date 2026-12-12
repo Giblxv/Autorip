@@ -40,6 +40,20 @@ def test_quota_cpu_v2_invalida_tenta_fallback_v1(monkeypatch):
     assert resources.cpu_quota() == 2
 
 
+def test_quota_cgroup_v2_arredonda_sem_perder_precisao_inteira():
+    # Float rounds this value down to 2**53; ceiling then silently loses one CPU.
+    assert resources._cpu_quota_value("9007199254740993 1") == 9007199254740993
+
+
+def test_quota_cgroup_v1_arredonda_sem_perder_precisao_inteira(monkeypatch):
+    files = {"/sys/fs/cgroup/cpu.max": "max",
+             "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "9007199254740993",
+             "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "1"}
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_read", lambda path: files.get(path, ""))
+    assert resources.cpu_quota() == 9007199254740993
+
+
 def test_limite_de_memoria_v2_sem_teto_nao_impede_fallback_v1(monkeypatch):
     files = {"/proc/meminfo": "MemAvailable: 33554432 kB",
              "/sys/fs/cgroup/memory.max": "max",

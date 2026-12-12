@@ -23,7 +23,9 @@ def _cpu_quota_value(text):
         return None
     if quota <= 0 or period <= 0:
         return None
-    return max(1, math.ceil(quota / period))
+    # Avoid float conversion: very large cgroup values can lose integer
+    # precision and undercount the number of CPUs by one.
+    return max(1, (quota + period - 1) // period)
 
 
 def cpu_quota():
@@ -40,7 +42,7 @@ def cpu_quota():
         ))
     except ValueError:
         return None
-    return max(1, math.ceil(quota / period)) if quota > 0 and period > 0 else None
+    return max(1, (quota + period - 1) // period) if quota > 0 and period > 0 else None
 
 
 def available_memory():
