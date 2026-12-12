@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { isLocalHost, parseServerUrl } from '../src/server-url.js';
+
+test('normaliza endereços locais HTTP para o painel', () => {
+  const url = parseServerUrl('  http://192.168.1.50:8765/  ');
+  assert.equal(url.href, 'http://192.168.1.50:8765/');
+  assert.equal(isLocalHost('autorip.local'), true);
+  assert.equal(isLocalHost('autorip'), true);
+  assert.equal(isLocalHost('169.254.10.20'), true);
+});
+
+test('aceita loopback, rede privada e IPv6 local', () => {
+  for (const value of [
+    'http://127.0.0.1:8765',
+    'http://10.0.0.8:8765',
+    'http://172.16.0.8:8765',
+    'http://192.168.1.50:8765',
+    'http://[::1]:8765',
+    'http://[fd00::10]:8765',
+    'http://[fe80::10]:8765',
+  ]) {
+    assert.doesNotThrow(() => parseServerUrl(value), value);
+  }
+});
+
+test('exige HTTPS para hosts públicos e redes compartilhadas', () => {
+  for (const value of [
+    'http://198.51.100.20:8765',
+    'http://autorip.example.com:8765',
+    'http://100.64.0.1:8765',
+  ]) {
+    assert.throws(() => parseServerUrl(value), { message: 'insecure-remote' }, value);
+  }
+  assert.doesNotThrow(() => parseServerUrl('https://rip.example.com'));
+});
+
+test('rejeita credenciais, query, fragmento e schemes não HTTP', () => {
+  for (const value of [
+    'http://user:pass@192.168.1.50:8765',
+    'http://192.168.1.50:8765/?token=x',
+    'http://192.168.1.50:8765/#painel',
+    'ftp://192.168.1.50:8765',
+    'não é um servidor',
+  ]) {
+    assert.throws(() => parseServerUrl(value), value);
+  }
+});
