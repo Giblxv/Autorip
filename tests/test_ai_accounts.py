@@ -159,6 +159,28 @@ def test_erros_http_nao_repassam_corpo_do_provedor_ou_chaves():
     assert "private-key" not in str(error.value)
 
 
+def test_timeout_ao_conectar_tem_mensagem_de_conexao():
+    def fail(*args, **kwargs):
+        raise TimeoutError("tempo de conexão esgotado")
+
+    with pytest.raises(RuntimeError, match="Não foi possível conectar"):
+        ai_accounts.ask(accounts()[0], "s", "p", 0.01, SimpleNamespace(open=fail))
+
+
+def test_timeout_durante_leitura_da_resposta_tem_diagnostico_proprio():
+    class SlowResponse(io.BytesIO):
+        headers = {}
+
+        def read(self, size=-1):
+            raise TimeoutError("tempo de leitura esgotado")
+
+    response = SlowResponse(b"")
+    opener = SimpleNamespace(open=lambda *args, **kwargs: response)
+    with pytest.raises(RuntimeError, match="excedeu o tempo limite de leitura"):
+        ai_accounts.ask(accounts()[0], "s", "p", 0.01, opener)
+    assert response.closed
+
+
 def test_chave_anthropic_anterior_tambem_participa_da_rotacao(monkeypatch):
     opener = Opener({"content": [{"type": "text", "text": "Sugestão"}]})
     monkeypatch.setattr(agent.urllib.request, "build_opener", lambda *args: opener)

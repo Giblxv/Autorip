@@ -111,13 +111,19 @@ def request_json(url, body, headers, timeout, opener):
     request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type":"application/json", **headers})
     try:
-        with opener.open(request, timeout=timeout) as response:
-            raw = response.read(MAX_RESPONSE_BYTES+1)
+        response = opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         exc.close()
         raise RuntimeError(f"O provedor recusou a consulta (HTTP {exc.code}). Confira chave, modelo e cota.") from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise RuntimeError("Não foi possível conectar ao provedor de IA.") from None
+    try:
+        with response:
+            raw = response.read(MAX_RESPONSE_BYTES+1)
+    except TimeoutError:
+        raise RuntimeError("A resposta do provedor de IA excedeu o tempo limite de leitura.") from None
+    except (urllib.error.URLError, OSError):
+        raise RuntimeError("A conexão com o provedor de IA foi interrompida durante a resposta.") from None
     if len(raw)>MAX_RESPONSE_BYTES:
         raise ValueError("Resposta da API acima do limite de 4 MiB.")
     try:
