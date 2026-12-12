@@ -4,7 +4,7 @@ import pytest
 from pathlib import Path
 
 from autorip.config import Settings
-from autorip.experimental_gpu import distance_transform_edt, status, erode
+from autorip.experimental_gpu import distance_transform_edt, status, erode, dilate
 from autorip.experimental_processpool import process_files
 
 
@@ -28,6 +28,8 @@ def test_gpu_backend_is_optional_and_cpu_input_is_not_mutated():
         (np.ones((2, 2), dtype=bool), (1.0,)),
         (np.ones((2, 2), dtype=bool), (0.0, 1.0)),
         (np.ones((2, 2), dtype=bool), (float("nan"), 1.0)),
+        ([[True], [False, True]], (1.0, 1.0)),
+        (np.ones((2, 2), dtype=bool), (10**400, 1.0)),
     ],
 )
 def test_gpu_backend_rejeita_mascara_ou_sampling_invalido_antes_do_cuda(mask, sampling):
@@ -35,10 +37,19 @@ def test_gpu_backend_rejeita_mascara_ou_sampling_invalido_antes_do_cuda(mask, sa
         distance_transform_edt(mask, sampling=sampling)
 
 
-@pytest.mark.parametrize("radius", [-1, float("nan"), float("inf")])
+@pytest.mark.parametrize("radius", [-1, float("nan"), float("inf"), "not-a-number", 10**400])
 def test_gpu_backend_rejeita_raio_invalido_antes_do_cuda(radius):
     with pytest.raises(ValueError, match="raio"):
         erode(np.ones((2, 2), dtype=bool), radius)
+
+
+def test_gpu_backend_normaliza_raio_numerico(monkeypatch):
+    monkeypatch.setattr(
+        "autorip.experimental_gpu.distance_transform_edt",
+        lambda mask, sampling: np.zeros(mask.shape),
+    )
+    result = dilate(np.ones((2, 2), dtype=bool), "0.5")
+    assert result.all()
 
 
 def test_processpool_processes_independent_art(tmp_path):
