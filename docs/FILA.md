@@ -135,8 +135,9 @@ também vai para concluídos, com nome livre (nada é sobrescrito).
 ## Sair do painel
 
 No fim das **⚙ Configurações**, **🚪 Sair / trocar de conta** desloga a conta no computador e nos celulares ligados
-a ele, para outra pessoa entrar com a sua conta. Quando há mais de um aparelho conectado, a mesma linha mostra
-quantos são e aparece **📵 Desconectar outros aparelhos**: encerra a sessão de todos os outros (use se perdeu um
+a ele, para outra pessoa entrar com a sua conta. A mesma linha mostra quantos aparelhos estão conectados agora (usaram
+o painel nos últimos 10 minutos) e, se houver mais, quantas sessões estão salvas no total: o computador ganha uma
+sessão nova a cada abertura do programa. Com mais de uma sessão aparece **📵 Desconectar outros aparelhos**: encerra a sessão de todos os outros (use se perdeu um
 celular) sem deslogar quem clicou nem trocar a conta do computador. O computador do AutoRIP volta sozinho ao
 reabrir o programa; os celulares pedem a senha de novo ou um novo QR.
 
