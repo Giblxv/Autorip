@@ -72,6 +72,20 @@ def test_load_rejeita_constantes_json_nao_finitas(tmp_path):
         Settings.load(path)
 
 
+def test_load_rejeita_configuracao_acima_do_orcamento_de_leitura(tmp_path):
+    path = tmp_path / "autorip.json"
+    path.write_bytes(b"{}" + b" " * config.MAX_CONFIG_BYTES)
+    with pytest.raises(ValueError, match="acima do limite de 8 MiB"):
+        Settings.load(path)
+
+
+def test_load_aceita_configuracao_no_limite_exato(tmp_path):
+    path = tmp_path / "autorip.json"
+    prefix = b'{"dpi_x": 300}'
+    path.write_bytes(prefix + b" " * (config.MAX_CONFIG_BYTES - len(prefix)))
+    assert Settings.load(path).dpi_x == 300
+
+
 def test_save_e_atomico_e_privado_em_posix(tmp_path):
     path = tmp_path / "autorip.json"
     settings = Settings()

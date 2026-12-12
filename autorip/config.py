@@ -20,6 +20,11 @@ from .paths import sync_directory
 # é mantido. v2 (0.8.67): recuo do branco igual ao do FlexiPrint.
 PREVIOUS_DEFAULTS = {2: {"white_choke_mm": 0.10}}
 
+# A configuração é local e pode conter segredos, mas não deve permitir que um
+# arquivo acidentalmente gigantesco consuma memória durante a inicialização.
+# O limite é aplicado aos bytes armazenados, antes da decodificação JSON.
+MAX_CONFIG_BYTES = 8 * 1024 * 1024
+
 # Nível 2-bit do PRT para cada tamanho de gota do branco (None = meio-tom padrão).
 WHITE_DROP_LEVELS = {"large": None, "medium": 2, "small": 1}
 
@@ -341,9 +346,12 @@ class Settings:
     def load(path, base=None):
         settings = Settings()
         if os.path.exists(path):
-            with open(path, encoding="utf-8") as source:
-                data = json.load(source, object_pairs_hook=_reject_duplicate_keys,
-                                 parse_constant=_reject_non_finite)
+            with open(path, "rb") as source:
+                raw = source.read(MAX_CONFIG_BYTES + 1)
+            if len(raw) > MAX_CONFIG_BYTES:
+                raise ValueError("Configuracao invalida: arquivo acima do limite de 8 MiB.")
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys,
+                              parse_constant=_reject_non_finite)
             if not isinstance(data, dict):
                 raise ValueError("O arquivo de configuracao precisa conter um objeto JSON.")
             for key, value in data.items():
