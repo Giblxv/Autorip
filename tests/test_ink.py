@@ -91,6 +91,46 @@ def test_cache_coalesce_contagens_concorrentes(tmp_path, monkeypatch):
     assert all(result == results[0] for result in results)
 
 
+def test_cache_invalida_edicao_in_place_com_mesmo_tamanho_e_mtime(tmp_path, monkeypatch):
+    path = tmp_path / "mesmo-inode.PRT"
+    path.write_bytes(b"primeiro")
+    calls = []
+
+    def count(current):
+        calls.append(current)
+        return {"n_rows": 1, "n_dots": 1, "levels": [[len(path.read_bytes()), 0, 0]]}
+
+    monkeypatch.setattr(ink, "count_drops", count)
+    ink.cached_count(str(path))
+    mtime_ns = path.stat().st_mtime_ns
+    path.write_bytes(b"segundo")
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+
+    ink.cached_count(str(path))
+    assert len(calls) == 2
+
+
+def test_cache_invalida_alvo_de_symlink_alterado(tmp_path, monkeypatch):
+    target = tmp_path / "alvo.PRT"
+    link = tmp_path / "atalho.PRT"
+    target.write_bytes(b"primeiro")
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlink não está disponível")
+    calls = []
+
+    def count(current):
+        calls.append(current)
+        return {"n_rows": 1, "n_dots": 1, "levels": [[len(target.read_bytes()), 0, 0]]}
+
+    monkeypatch.setattr(ink, "count_drops", count)
+    ink.cached_count(str(link))
+    target.write_bytes(b"segundo")
+    ink.cached_count(str(link))
+    assert len(calls) == 2
+
+
 def test_volumes_validados():
     with pytest.raises(ValueError):
         Settings(ink_drop_small_pl=-1.0).validate()

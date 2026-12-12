@@ -8,6 +8,7 @@ blocos e nunca é alterado; o resultado fica em cache pela identidade do arquivo
 from __future__ import annotations
 
 import os
+import stat
 import threading
 
 import numpy as np
@@ -28,6 +29,22 @@ _LEVELS = np.array([[sum(1 for shift in (6, 4, 2, 0) if (value >> shift) & 3 == 
 _cache: dict = {}
 _cache_lock = threading.Lock()
 _count_lock = threading.Lock()
+
+
+def _cache_key(path):
+    """Identidade do arquivo efetivamente lido por ``count_drops``.
+
+    ``cached_count`` abre o caminho normalmente, portanto um symlink lê o
+    alvo. Usar apenas ``lstat`` deixaria a contagem antiga válida quando o
+    conteúdo do alvo mudasse sem que o próprio symlink mudasse. O ctime
+    também é necessário para invalidar uma edição in-place que preserve
+    tamanho e mtime deliberadamente.
+    """
+    info = os.stat(path, follow_symlinks=True)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("O PRT precisa ser um arquivo regular.")
+    return (os.path.realpath(path), info.st_dev, info.st_ino, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
 
 
 def count_drops(path):
@@ -59,8 +76,7 @@ def count_drops(path):
 
 
 def cached_count(path):
-    info = os.stat(path, follow_symlinks=False)
-    key = (os.path.realpath(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    key = _cache_key(path)
     with _cache_lock:
         if key in _cache:
             return _cache[key]
