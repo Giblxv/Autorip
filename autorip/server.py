@@ -2113,6 +2113,7 @@ class App:
     # ---- miniaturas ----
     def _thumb(self, jid, path, output_name=None, settings=None, size=220, prepared=None):
         im = prepared
+        bg = rgb = watermark = alpha = None
         try:
             settings = settings or self.s
             thumbs = os.path.join(self.home, "thumbs"); os.makedirs(thumbs, exist_ok=True)
@@ -2133,10 +2134,12 @@ class App:
                 # A orientação da marca não era aplicada; preserve essa regra.
                 bounds = (im.width // 2, im.height // 2)
                 cache = getattr(self, "_watermark_cache", None)
-                w = (cache.get(wm, bounds, _load_thumbnail) if cache is not None
-                     else _load_thumbnail(wm, bounds, orient=False))
-                a = w.getchannel("A").point(lambda v: int(v * settings.watermark_opacity)); w.putalpha(a)
-                bg.alpha_composite(w, ((im.width - w.width) // 2, (im.height - w.height) // 2))
+                watermark = (cache.get(wm, bounds, _load_thumbnail) if cache is not None
+                             else _load_thumbnail(wm, bounds, orient=False))
+                alpha = watermark.getchannel("A").point(lambda v: int(v * settings.watermark_opacity))
+                watermark.putalpha(alpha)
+                bg.alpha_composite(watermark, ((im.width - watermark.width) // 2,
+                                               (im.height - watermark.height) // 2))
             rgb = bg.convert("RGB")
             thumb_name = safe_filename(output_name or os.path.splitext(os.path.basename(path))[0])
             encoded = _encode_thumbnail(rgb)
@@ -2146,6 +2149,9 @@ class App:
         except Exception:
             return ""
         finally:
+            for image in (alpha, watermark, rgb, bg):
+                if image is not None:
+                    image.close()
             if im is not None:
                 im.close()
 
