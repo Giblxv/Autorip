@@ -141,7 +141,7 @@ def test_sair_limpa_o_campo_de_senha():
     from pathlib import Path
     html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
     body = html.split("function lockPanel(){", 1)[1].split("\n", 1)[0]
-    assert 'for(const id of ["pw","pw2","pwOld"])' in body and 'field.value=""' in body
+    assert 'for(const id of ["pw","pw2","pwOld","pwCur","pwNew","newAcctPw"])' in body and 'field.value=""' in body
 
 
 def test_observacao_acompanha_o_prt_ate_os_impressos(idle_app, sample_png):

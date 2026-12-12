@@ -224,3 +224,39 @@ def test_cartao_do_trabalho_mostra_a_conta():
     from pathlib import Path
     html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
     assert 'who.className="job-operator"' in html and '"👤 "+j.operator' in html
+
+
+def test_trocar_a_propria_senha_exige_a_atual(panel, app):  # noqa: F811
+    """Ciclo 63: a própria senha só muda com a atual; a sessão aberta continua valendo."""
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    token = d["token"]
+    assert post(panel, "/api/account/password", {"new": "nova-senha"})[0] == 401          # sem login
+    status, d = post(panel, "/api/account/password", {"current": "errada!!", "new": "nova-senha"}, token)
+    assert status == 403                                   # 401 trancaria o painel de quem errou a senha
+    assert post(panel, "/api/account/password", {"current": "12345678", "new": "curta"}, token)[0] == 400
+    status, d = post(panel, "/api/account/password", {"current": "12345678", "new": "nova-senha"}, token)
+    assert status == 200 and d["account"] == "Gabriel"
+    assert app.accounts.verify("Gabriel", "12345678") is None and app.accounts.verify("Gabriel", "nova-senha")
+    assert request(panel, "/api/settings", headers={"X-Token": token})[0] == 200
+
+
+def test_redefinir_senha_esquecida_de_outra_conta(panel, app):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    token = d["token"]
+    post(panel, "/api/account/create", {"name": "Thomas", "password": "esqueci1"}, token)
+    status, d = post(panel, "/api/account/password", {"name": "thomas", "new": "senha-nova"}, token)
+    assert status == 200 and d["account"] == "Thomas"
+    status, d = post(panel, "/api/account/login", {"name": "Thomas", "password": "senha-nova"})
+    assert status == 200
+    assert request(panel, "/api/settings", headers={"X-Token": token})[0] == 401   # Gabriel saiu ao Thomas entrar
+    assert post(panel, "/api/account/password", {"name": "Ninguem", "new": "senha-nova"}, d["token"])[0] == 400
+
+
+def test_set_password_grava_no_arquivo(tmp_path):
+    path = tmp_path / "accounts.json"
+    accounts = Accounts(str(path))
+    accounts.create("Jhonatan", "12345678")
+    accounts.set_password("jhonatan", "abcdefgh")
+    raw = path.read_text(encoding="utf-8")
+    assert "abcdefgh" not in raw
+    assert Accounts(str(path)).verify("Jhonatan", "abcdefgh") == "Jhonatan"

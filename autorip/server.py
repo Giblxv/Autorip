@@ -2555,6 +2555,23 @@ class H(BaseHTTPRequestHandler):
                 APP.tokens.clear()
             APP.log(f"Conta: {previous} saiu" if previous else "Conta: sessão encerrada")
             return self._send(200, {"ok": True})
+        if path == "/api/account/password":
+            if not self._auth(): return self._send(401, {"error": "login"})
+            data = self._json(max_bytes=8192)
+            current = accounts.current()
+            target = data.get("name") or current
+            if not isinstance(target, str) or not target:
+                raise ValueError("Informe a conta.")
+            if current and target.strip().casefold() == current.casefold():
+                # A própria senha: confirma a atual (sessão aberta num celular esquecido não basta).
+                if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
+                ok = accounts.verify(current, data.get("current", "")) is not None
+                self._record_login(ok)
+                if not ok:
+                    return self._send(403, {"error": "senha atual incorreta"})   # 401 trancaria o painel
+            name = accounts.set_password(target, data.get("new"))
+            APP.log(f"Conta: senha de {name} trocada" + (f" por {current}" if current and current != name else ""))
+            return self._send(200, {"ok": True, "account": name})
         if path == "/api/account/remove":
             if not self._auth(): return self._send(401, {"error": "login"})
             accounts.remove(self._json(max_bytes=2048).get("name"))
