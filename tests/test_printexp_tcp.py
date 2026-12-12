@@ -138,6 +138,18 @@ def test_envio_interrompido_avisa_para_nao_reenviar(prt):
         tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: Broken())
 
 
+def test_falha_ao_sinalizar_fim_do_envio_nao_e_reportada_como_sucesso(prt):
+    class CannotHalfClose:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def sendall(self, _): pass
+        def shutdown(self, _): raise ConnectionResetError()
+
+    with pytest.raises(tcp.SendError, match="fim do envio.*Não reenvie"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: CannotHalfClose())
+
+
 def test_receptor_tcp_reinicia_apos_receber_parte_do_prt(tmp_path):
     path = tmp_path / "grande.PRT"
     path.write_bytes(b"P" * (32 * 1024 * 1024))

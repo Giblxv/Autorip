@@ -75,8 +75,11 @@ def send_file(path, host, port, *, connect=socket.create_connection, reply_secon
                             "fechou ou recusou os dados. Não reenvie sem conferir a fila do PrintExp.") from exc
         try:
             sock.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
+        except OSError as exc:
+            raise SendError(
+                f"O PRT foi enviado ({sent} de {size} bytes), mas o fim do envio não pôde ser sinalizado "
+                f"({exc.__class__.__name__}). Não reenvie sem conferir a fila do PrintExp."
+            ) from exc
         reply_deadline = time.monotonic() + reply_seconds
         try:
             while len(reply) < MAX_REPLY_BYTES:
