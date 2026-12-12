@@ -69,13 +69,39 @@ def test_bgremove_publica_png_sem_sobrescrever_e_aplica_alpha(tmp_path, monkeypa
     model = tmp_path/'local.onnx'
     model.write_bytes(b'session mock')
     sessions = []
+    prepared_images = []
     def new_session(name, **kwargs):
         sessions.append((name,kwargs));return 'local'
+    def remove(image, session):
+        prepared_images.append(image)
+        return image
     monkeypatch.setitem(sys.modules,'rembg',SimpleNamespace(
-        new_session=new_session, remove=lambda im,session:im))
+        new_session=new_session, remove=remove))
     output = remove_background(str(source), str(target), str(model), alpha_cut=100)
     assert target.read_bytes() == b'original'
+    assert len(prepared_images) == 1
+    with pytest.raises(ValueError, match='closed image'):
+        prepared_images[0].getpixel((0, 0))
     with Image.open(output) as image:
         assert image.mode == 'RGBA' and image.getchannel('A').getextrema() == (0,0)
     assert sessions == [('u2net_custom',{'model_path':str(model)})]
     assert not list(tmp_path.glob('*.part'))
+
+
+def test_bgremove_fecha_imagem_preparada_quando_inferencia_falha(tmp_path, monkeypatch):
+    source, model = tmp_path/'source.png', tmp_path/'local.onnx'
+    Image.new('RGB', (2, 2), 'white').save(source)
+    model.write_bytes(b'model')
+    prepared_images = []
+
+    def remove(image, session):
+        prepared_images.append(image)
+        raise RuntimeError('falha simulada da inferência')
+
+    monkeypatch.setitem(sys.modules, 'rembg', SimpleNamespace(
+        new_session=lambda *args, **kwargs: object(), remove=remove))
+    with pytest.raises(RuntimeError, match='falha simulada'):
+        remove_background(str(source), str(tmp_path/'out.png'), str(model))
+    assert len(prepared_images) == 1
+    with pytest.raises(ValueError, match='closed image'):
+        prepared_images[0].getpixel((0, 0))
