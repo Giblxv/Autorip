@@ -76,6 +76,36 @@ def test_limite_de_memoria_v2_negativo_tenta_fallback_v1(monkeypatch):
     assert resources.available_memory() == 5 * 1024**3
 
 
+def test_memoria_v2_respeita_o_cgroup_atual_e_seus_ancestrais(monkeypatch):
+    files = {
+        "/proc/meminfo": "MemAvailable: 33554432 kB",
+        "/proc/self/cgroup": "0::/kubepods.slice/pod-1/container-1",
+        "/sys/fs/cgroup/kubepods.slice/pod-1/container-1/memory.max": str(12 * 1024**3),
+        "/sys/fs/cgroup/kubepods.slice/pod-1/container-1/memory.current": str(2 * 1024**3),
+        "/sys/fs/cgroup/kubepods.slice/pod-1/memory.max": str(6 * 1024**3),
+        "/sys/fs/cgroup/kubepods.slice/pod-1/memory.current": str(5 * 1024**3),
+        "/sys/fs/cgroup/memory.max": "max",
+        "/sys/fs/cgroup/memory.current": "0",
+    }
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_read", lambda path: files.get(path, ""))
+
+    assert resources.available_memory() == 1024**3
+
+
+def test_memoria_v1_respeita_o_caminho_do_processo(monkeypatch):
+    files = {
+        "/proc/meminfo": "MemAvailable: 33554432 kB",
+        "/proc/self/cgroup": "5:cpu,memory:/docker/worker-1",
+        "/sys/fs/cgroup/memory/docker/worker-1/memory.limit_in_bytes": str(4 * 1024**3),
+        "/sys/fs/cgroup/memory/docker/worker-1/memory.usage_in_bytes": str(3 * 1024**3),
+    }
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_read", lambda path: files.get(path, ""))
+
+    assert resources.available_memory() == 1024**3
+
+
 def test_medicao_indisponivel_usa_orcamento_conservador(monkeypatch):
     monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="unknown"))
     monkeypatch.setattr(resources.os, "sysconf", lambda _: (_ for _ in ()).throw(OSError()), raising=False)

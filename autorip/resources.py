@@ -1,6 +1,7 @@
 """Recursos disponíveis ao processo, sem dependências opcionais."""
 import math
 import os
+import posixpath
 import sys
 from pathlib import Path
 
@@ -45,6 +46,39 @@ def cpu_quota():
     return max(1, (quota + period - 1) // period) if quota > 0 and period > 0 else None
 
 
+def _cgroup_memory_pairs():
+    """Retorna arquivos de memória do cgroup atual até a raiz da hierarquia."""
+    pairs = []
+    for line in _read("/proc/self/cgroup").splitlines():
+        try:
+            _hierarchy, controllers, cgroup = line.split(":", 2)
+        except ValueError:
+            continue
+        if not cgroup.startswith("/") or ".." in cgroup.split("/"):
+            continue
+        if controllers == "":
+            mount, maximum, current = "/sys/fs/cgroup", "memory.max", "memory.current"
+        elif "memory" in controllers.split(","):
+            mount = "/sys/fs/cgroup/memory"
+            maximum, current = "memory.limit_in_bytes", "memory.usage_in_bytes"
+        else:
+            continue
+        directory = posixpath.normpath(posixpath.join(mount, cgroup.lstrip("/")))
+        root = posixpath.normpath(mount)
+        while directory == root or directory.startswith(root + "/"):
+            pairs.append((posixpath.join(directory, maximum), posixpath.join(directory, current)))
+            if directory == root:
+                break
+            directory = posixpath.dirname(directory)
+    # Compatibilidade com ambientes que não expõem /proc/self/cgroup ou que
+    # montam os controladores diretamente na raiz esperada.
+    pairs.extend((maximum, current) for maximum, current in (
+        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+    ))
+    return list(dict.fromkeys(pairs))
+
+
 def available_memory():
     """RAM disponível em bytes, incluindo limite do container, se conhecido."""
     limits = []
@@ -70,17 +104,13 @@ def available_memory():
                 except (ValueError, IndexError):
                     pass
                 break
-        for maximum, current in (
-            ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
-            ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
-        ):
+        for maximum, current in _cgroup_memory_pairs():
             try:
                 maximum_bytes = int(_read(maximum))
                 current_bytes = int(_read(current))
                 # cgroup v1 usa um valor próximo de LONG_MAX para "sem limite".
                 if 0 <= maximum_bytes < 2**60 and 0 <= current_bytes:
                     limits.append(max(0, maximum_bytes - current_bytes))
-                    break
             except ValueError:
                 continue
     if not limits:
