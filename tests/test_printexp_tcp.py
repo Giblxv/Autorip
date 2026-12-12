@@ -138,6 +138,34 @@ def test_envio_interrompido_avisa_para_nao_reenviar(prt):
         tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: Broken())
 
 
+def test_envio_parcial_informa_bytes_aceitos_antes_da_falha(prt):
+    class Partial:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def send(self, data):
+            if data[0] == 0:
+                return 3
+            raise ConnectionResetError()
+
+    with pytest.raises(tcp.SendError, match=r"O envio parou em 3 de"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: Partial())
+
+
+@pytest.mark.parametrize("value", [True, 0, float("nan"), float("inf")])
+def test_prazo_do_envio_e_validado(value, prt):
+    with pytest.raises(ValueError):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: None,
+                      send_seconds=value)
+
+
+@pytest.mark.parametrize("value", [True, -1, float("nan"), float("inf")])
+def test_prazo_da_resposta_e_validado(value, prt):
+    with pytest.raises(ValueError):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: None,
+                      reply_seconds=value)
+
+
 def test_falha_ao_sinalizar_fim_do_envio_nao_e_reportada_como_sucesso(prt):
     class CannotHalfClose:
         def __enter__(self): return self
