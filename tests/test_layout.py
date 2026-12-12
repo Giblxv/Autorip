@@ -41,6 +41,25 @@ def test_auto_pack_rejeita_item_largo_demais(tmp_path):
         auto_pack([make_item(info, 57)], sheet_width_cm=57, margin_cm=1)
 
 
+@pytest.mark.parametrize("field", ["width_cm", "height_cm", "x_cm", "y_cm"])
+@pytest.mark.parametrize("value", ["inválido", True, None])
+def test_auto_pack_rejeita_dimensoes_e_posicoes_nao_numericas(field, value):
+    from autorip.layout import LayoutItem
+    item = LayoutItem("a", "arte", "", 10, 10, 2, 3)
+    setattr(item, field, value)
+    with pytest.raises(ValueError, match="dimensões e posições"):
+        auto_pack([item], sheet_width_cm=10, margin_cm=0)
+
+
+def test_normalizacao_converte_numeros_validos_e_nao_muta_item_original():
+    from autorip.layout import LayoutItem
+    item = LayoutItem("a", "arte", "", 10, 10, "2.5", "3", "1", "4")
+    normalized = item.normalized()
+    assert (normalized.width_cm, normalized.height_cm, normalized.x_cm, normalized.y_cm) == (
+        2.5, 3.0, 1.0, 4.0)
+    assert item.width_cm == "2.5"
+
+
 @pytest.mark.parametrize("fmt", ["PNG", "TIFF"])
 def test_inspecao_nao_decodifica_pixels_e_preserva_formato(tmp_path, monkeypatch, fmt):
     from PIL import ImageFile

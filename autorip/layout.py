@@ -52,6 +52,18 @@ class LayoutItem:
     selected: bool = False
 
     def normalized(self) -> "LayoutItem":
+        fields = ("width_cm", "height_cm", "x_cm", "y_cm")
+        values = {}
+        try:
+            for field in fields:
+                raw = getattr(self, field)
+                if isinstance(raw, bool):
+                    raise ValueError
+                values[field] = float(raw)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("As dimensões e posições precisam ser números finitos.") from exc
+        if not all(math.isfinite(value) for value in values.values()):
+            raise ValueError("As dimensões e posições precisam ser números finitos.")
         try:
             raw_rotation = float(self.rotation)
         except (TypeError, ValueError, OverflowError) as exc:
@@ -60,11 +72,9 @@ class LayoutItem:
                 or raw_rotation % 90):
             raise ValueError("A rotação precisa ser 0, 90, 180 ou 270 graus.")
         rotation = int(raw_rotation) % 360
-        if not all(math.isfinite(float(v)) for v in (self.width_cm, self.height_cm, self.x_cm, self.y_cm)):
-            raise ValueError("As dimensões e posições precisam ser números finitos.")
-        if self.width_cm <= 0 or self.height_cm <= 0:
+        if values["width_cm"] <= 0 or values["height_cm"] <= 0:
             raise ValueError("A imagem precisa ter dimensões positivas na folha.")
-        return LayoutItem(**{**asdict(self), "rotation": rotation})
+        return LayoutItem(**{**asdict(self), **values, "rotation": rotation})
 
     def as_dict(self):
         return asdict(self)
