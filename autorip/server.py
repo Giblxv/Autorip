@@ -126,6 +126,13 @@ class SessionTokens:
     def clear(self):
         self._last_used.clear()
 
+    def keep_only(self, token):
+        """Descarta todas as sessões menos ``token``; devolve quantas saíram."""
+        kept = {token: self._last_used[token]} if token in self._last_used else {}
+        removed = len(self._last_used) - len(kept)
+        self._last_used = kept
+        return removed
+
     def __len__(self):
         return len(self._last_used)
 
@@ -2582,6 +2589,18 @@ class H(BaseHTTPRequestHandler):
                 APP.tokens.clear()
             APP.log(f"Conta: {previous} saiu" if previous else "Conta: sessão encerrada")
             return self._send(200, {"ok": True})
+        if path == "/api/account/disconnect-others":
+            # Celular perdido ou emprestado: derruba os outros aparelhos sem
+            # deslogar quem clicou (nem trocar a conta do computador).
+            if not self._auth(): return self._send(401, {"error": "login"})
+            self._json(max_bytes=1024)
+            incoming = self.headers.get("X-Token", "")
+            removed = accounts.revoke_others(incoming)
+            with APP.lock:
+                removed += APP.tokens.keep_only(incoming)
+            who = accounts.current()
+            APP.log(f"Conta: {who or 'painel'} desconectou {removed} outro(s) aparelho(s)")
+            return self._send(200, {"ok": True, "removed": removed})
         if path == "/api/account/password":
             if not self._auth(): return self._send(401, {"error": "login"})
             data = self._json(max_bytes=8192)
