@@ -100,3 +100,20 @@ def test_cli_nao_publica_prt_se_a_origem_mudar_durante_o_rip(tmp_path, sample_pn
     marker = cli._read_manual_journal(journal, os.path.normcase(os.path.realpath(sample_png)))
     assert marker["phase"] == "error"
     assert "output_sha256" not in marker
+
+
+@pytest.mark.parametrize("arguments, message", [
+    (["--watch", "--once"], "mutuamente exclusivos"),
+    (["--gui", "--watch"], "--gui não pode ser combinado"),
+    (["--gui", "arte.png"], "--gui não pode ser combinado"),
+    (["--watch", "arte.png"], "arquivos posicionais"),
+    (["--once", "--width-cm", "20"], "só podem ser usados"),
+    (["--force"], "exigem arquivos posicionais"),
+    (["--icc", "perfil.icc"], "exigem arquivos posicionais"),
+])
+def test_cli_rejeita_opcoes_ignoradas_ou_conflitantes(monkeypatch, capsys, arguments, message):
+    monkeypatch.setattr(sys, "argv", ["autorip", *arguments])
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err

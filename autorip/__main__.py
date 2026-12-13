@@ -187,6 +187,19 @@ def main():
     ap.add_argument("--force", action="store_true", help="reprocessa arquivos posicionais mesmo com journal de sucesso")
     ap.add_argument("files", nargs="*", help="arquivos para processar manualmente")
     a = ap.parse_args()
+    if a.watch and a.once:
+        ap.error("--watch e --once são modos mutuamente exclusivos.")
+    if a.gui and (a.watch or a.once):
+        ap.error("--gui não pode ser combinado com --watch ou --once.")
+    if a.gui and a.files:
+        ap.error("--gui não pode ser combinado com arquivos posicionais.")
+    if (a.watch or a.once) and a.files:
+        ap.error("Não informe arquivos posicionais junto com --watch ou --once.")
+    if (a.watch or a.once) and (a.width_cm is not None or a.force):
+        ap.error("--width-cm e --force só podem ser usados com arquivos posicionais.")
+    opens_gui = a.gui or (not a.files and not a.watch and not a.once)
+    if opens_gui and (a.icc or a.width_cm is not None or a.no_white or a.force):
+        ap.error("Opções de processamento (--icc, --width-cm, --no-white e --force) exigem arquivos posicionais.")
     if a.gui or (not a.files and not a.watch and not a.once):
         from .server import main as gui
         return gui()
