@@ -14,8 +14,14 @@ Instale Flutter stable em um Mac com Xcode e CocoaPods. A partir desta pasta, ro
 flutter pub get
 flutter analyze
 flutter test
+flutter test --coverage
 flutter run -d <dispositivo-ios>
 ```
+
+O comando de cobertura grava `coverage/lcov.info`. O workflow de validação do
+cliente iOS executa essa variante dos testes nos runners Linux e macOS, mostra
+o percentual de linhas no resumo da execução e conserva o arquivo LCOV como
+artefato por 14 dias para inspeção.
 
 Para criar uma build iOS de distribuição, use `flutter build ipa --release` no macOS e configure uma equipe de assinatura Apple no projeto Xcode. Este ambiente Linux permite validar o código Dart, mas não contém Xcode nem pode assinar ou gerar um IPA.
 
