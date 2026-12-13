@@ -83,7 +83,13 @@ class ServerAddress {
       return isLoopback || isUniqueLocal || isLinkLocal;
     }
 
-    final normalizedHost = host.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+    // UTS #46 treats these Unicode characters as DNS label separators too.
+    // Without mapping them, a public IDN such as ``example。com`` looks like
+    // a single-label local hostname and could bypass the HTTP restriction.
+    final normalizedHost = host
+        .toLowerCase()
+        .replaceAll(RegExp(r'[。．｡]'), '.')
+        .replaceFirst(RegExp(r'\.$'), '');
     return normalizedHost == 'localhost' ||
         normalizedHost.endsWith('.local') ||
         !normalizedHost.contains('.');

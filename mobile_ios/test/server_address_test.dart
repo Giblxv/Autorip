@@ -34,6 +34,21 @@ void main() {
       );
     });
 
+    test('treats IDNA Unicode full stops as DNS label separators', () {
+      for (final separator in <String>['。', '．', '｡']) {
+        final publicAddress = 'http://example${separator}com:8765';
+        expect(
+          ServerAddress.validationError(publicAddress),
+          contains('HTTPS'),
+          reason: publicAddress,
+        );
+        expect(ServerAddress.tryParse(publicAddress), isNull);
+      }
+
+      // A local .local name remains usable when written with an IDNA separator.
+      expect(ServerAddress.tryParse('http://autorip。local:8765'), isNotNull);
+    });
+
     test('rejects credentials, query, fragment and unsupported schemes', () {
       for (final value in <String>[
         'http://user:pass@192.168.1.50:8765',
