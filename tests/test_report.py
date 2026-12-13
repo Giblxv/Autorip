@@ -193,6 +193,25 @@ def test_limite_total_que_corta_utf8_nao_perde_registro_previo(tmp_path, monkeyp
     assert result[1][2] == "antes.png"
 
 
+def test_limite_total_nao_aceita_prefixo_de_registro_completo_em_campos(tmp_path, monkeypatch):
+    folder = tmp_path / "relatorios"
+    folder.mkdir()
+    path = folder / "2026-12.csv"
+    header = ";".join(report.HEADER) + "\n"
+    valid = "2026-12-08 10:00:00;RIP;antes.png;antes.PRT;30,00;20,00;3,00;ok\n"
+    # O prefixo já tem oito campos, mas não contém o terminador do registro.
+    # Sem a guarda, ele seria exportado como se fosse uma linha completa.
+    partial = "2026-12-08 10:01:00;RIP;parcial.png;parcial.PRT;30,00;20,00;3,00;ok"
+    raw = (header + valid + partial).encode("utf-8")
+    path.write_bytes(raw)
+    monkeypatch.setattr(report, "CSV_MAX_READ_BYTES", len(raw) - 1)
+
+    result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
+
+    assert result[1:] == [["2026-12-08 10:00:00", "RIP", "antes.png", "antes.PRT",
+                           "30,00", "20,00", "3,00", "ok"]]
+
+
 def test_producao_gera_linhas(app, sample_png):
     from conftest import wait_for_job
     job = app.enqueue(sample_png, move_to_done=False)

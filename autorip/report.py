@@ -75,9 +75,19 @@ def _decode_report(raw):
         return raw[:exc.start].decode("utf-8")
 
 
-def _report_rows(text):
-    """Lê registros independentes e ignora só a linha CSV danificada."""
-    for line in text.splitlines():
+def _report_rows(text, *, allow_unterminated=True):
+    """Lê registros independentes e ignora só a linha CSV danificada.
+
+    Quando a leitura foi limitada por ``CSV_MAX_READ_BYTES``, a última linha
+    pode ser apenas o prefixo de um registro. Um prefixo que já contenha todos
+    os separadores ainda pareceria um registro válido ao ``csv.reader``; por
+    isso ele só é aceito quando sabemos que o arquivo não foi truncado.
+    """
+    lines = text.splitlines()
+    if (not allow_unterminated and lines
+            and text and not text.endswith(("\n", "\r"))):
+        lines.pop()
+    for line in lines:
         try:
             row = next(csv.reader([line], delimiter=";", strict=True), None)
         except csv.Error:
@@ -103,11 +113,12 @@ def day_csv(home, day):
             # Read one bounded prefix. If decoding fails, keep the valid prefix so
             # complete earlier records remain available to the daily export.
             raw = source.read(CSV_MAX_READ_BYTES)
+            truncated = bool(len(raw) == CSV_MAX_READ_BYTES and source.read(1))
             text = _decode_report(raw)
             previous_limit = csv.field_size_limit()
             csv.field_size_limit(CSV_MAX_FIELD_SIZE)
             try:
-                reader = iter(_report_rows(text))
+                reader = iter(_report_rows(text, allow_unterminated=not truncated))
                 first = next(reader, None)
                 # Só o cabeçalho gerado pelo AutoRIP é metadado. Se um arquivo
                 # legado ou parcialmente corrompido não o tiver, preserve a
