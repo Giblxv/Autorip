@@ -1,0 +1,37 @@
+name: Validar GitHub Actions
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/**'
+      - '.github/actionlint-matcher.json'
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - '.github/actionlint-matcher.json'
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    name: Lint dos workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Baixar actionlint 1.7.12
+        id: get_actionlint
+        run: bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12 "$RUNNER_TEMP/actionlint"
+        shell: bash
+
+      - name: Validar workflows
+        run: |
+          echo "::add-matcher::.github/actionlint-matcher.json"
+          "$RUNNER_TEMP/actionlint/actionlint" -color
+        shell: bash
