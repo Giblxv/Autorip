@@ -91,8 +91,10 @@ def track_geometry(window, home, initial):
         minimized["value"] = True
 
     def restored():
+        was_minimized = minimized["value"]
         minimized["value"] = False
-        state["maximized"] = False
+        if not was_minimized:
+            state["maximized"] = False
 
     def save():
         from .paths import write_json_atomic
