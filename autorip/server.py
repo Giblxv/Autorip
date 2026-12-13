@@ -33,6 +33,7 @@ MAX_UPLOAD_BYTES = None
 MAX_MANUAL_PENDING_BYTES = None
 MIN_FREE_DISK_BYTES = 128 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_BRAND_LOGO_BYTES = MAX_IMAGE_UPLOAD_BYTES
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_JSON_DEPTH = 64
 MAX_PENDING_JOBS = 100
@@ -466,10 +467,17 @@ def _ui_asset(path):
     return result
 
 
-def _read_binary_file(path):
-    """Lê um asset e libera o descritor antes de enviar o corpo HTTP."""
+def _read_binary_file(path, maximum=None):
+    """Lê um asset e libera o descritor antes de enviar o corpo HTTP.
+
+    Quando há um orçamento, lê no máximo um byte além dele para evitar que um
+    arquivo legado ou alterado fora do painel cause uma alocação sem limite.
+    """
     with open(path, "rb") as source:
-        return source.read()
+        data = source.read() if maximum is None else source.read(maximum + 1)
+    if maximum is not None and len(data) > maximum:
+        return None
+    return data
 
 
 def home_dir():
@@ -3138,7 +3146,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(404, {})
             f = os.path.join(brand_dir, "logo.png")
             if not os.path.islink(f) and os.path.isfile(f) and os.path.realpath(f) == os.path.join(brand_dir, "logo.png"):
-                return self._send(200, _read_binary_file(f), "image/png")
+                data = _read_binary_file(f, MAX_BRAND_LOGO_BYTES)
+                return self._send(200, data, "image/png") if data is not None else self._send(404, {})
             return self._send(404, {})
         if u.path == "/api/settings":
             return self._send(200, self._settings_public()) if self._auth() else self._send(401, {"error": "login"})

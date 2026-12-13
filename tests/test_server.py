@@ -849,6 +849,17 @@ def test_endpoint_logo_nao_serve_caminho_arbitrario(panel, app, tmp_path):
     assert status == 404 and b"conteudo local" not in body
 
 
+def test_endpoint_logo_nao_carrega_arquivo_maior_que_o_orcamento(panel, app, monkeypatch):
+    brand = Path(app.home) / "brand"
+    brand.mkdir()
+    (brand / "logo.png").write_bytes(b"12345")
+    monkeypatch.setattr(server_module, "MAX_BRAND_LOGO_BYTES", 4)
+
+    status, body, _ = request(panel, "/api/brand-logo")
+
+    assert status == 404 and b"12345" not in body
+
+
 def test_leitura_de_asset_fecha_arquivo_mesmo_com_falha(monkeypatch, tmp_path):
     opened = []
 
