@@ -32,6 +32,19 @@ def test_sem_evento_espera_o_intervalo(tmp_path):
         wake.close()
 
 
+def test_cooldown_nao_ultrapassa_timeout_curto(monkeypatch):
+    wake = watcher.FolderWake()
+    sleeps = []
+    monkeypatch.setattr(watcher.time, "monotonic", lambda: 100.1)
+    monkeypatch.setattr(watcher.time, "sleep", sleeps.append)
+    wake._last = 100.0
+    try:
+        assert wake.wait(0.01) is False
+        assert sleeps == [0.01]
+    finally:
+        wake.close()
+
+
 def test_sem_watchdog_volta_ao_polling(tmp_path, monkeypatch):
     real_import = builtins.__import__
 

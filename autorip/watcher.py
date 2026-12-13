@@ -183,6 +183,9 @@ class FolderWake:
         # Rajadas de eventos (cópia em andamento) não viram varredura contínua.
         pause = self.MIN_INTERVAL - (time.monotonic() - self._last)
         if pause > 0:
+            # O throttle não pode transformar um timeout curto em uma espera
+            # maior que a solicitada (em especial durante o encerramento).
+            pause = min(pause, max(0.0, timeout))
             time.sleep(pause)
         fired = self._event.wait(max(0.0, timeout - max(0.0, pause)))
         self._event.clear()
