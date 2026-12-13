@@ -7,6 +7,7 @@ aviso no log e nunca interrompem a produção.
 from __future__ import annotations
 
 import csv
+from contextlib import contextmanager
 from datetime import date
 import io
 import itertools
@@ -23,6 +24,37 @@ CSV_MAX_FIELD_SIZE = 64 * 1024
 # A monthly file can grow indefinitely; bound each daily export's disk and memory work.
 CSV_MAX_READ_BYTES = 64 * 1024 * 1024
 _lock = threading.Lock()
+
+
+@contextmanager
+def _process_lock(path):
+    """Serializa acesso ao relatório entre processos do servidor e do agente."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    handle = open(path, "a+b")
+    try:
+        handle.seek(0)
+        if os.path.getsize(path) == 0:
+            handle.write(b"0")
+            handle.flush()
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
 
 
 def _folder(home):
@@ -51,7 +83,7 @@ def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=Non
            _number(width_cm), _number(height_cm), _number(seconds), _text(note))
     folder = _folder(home)
     path = os.path.join(folder, time.strftime("%Y-%m", stamp) + ".csv")
-    with _lock:
+    with _lock, _process_lock(path + ".lock"):
         os.makedirs(folder, exist_ok=True)
         new = not os.path.exists(path)
         with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as target:
@@ -109,7 +141,7 @@ def day_csv(home, day):
     writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
     writer.writerow(HEADER)
     try:
-        with _lock, open(path, "rb") as source:
+        with _lock, _process_lock(path + ".lock"), open(path, "rb") as source:
             # Read one bounded prefix. If decoding fails, keep the valid prefix so
             # complete earlier records remain available to the daily export.
             raw = source.read(CSV_MAX_READ_BYTES)

@@ -1,7 +1,9 @@
 """Relatório de produção em CSV (um arquivo por mês, filtrado por dia)."""
+import multiprocessing
 import csv
 import io
 import os
+import threading
 import time
 
 import pytest
@@ -13,6 +15,12 @@ from test_job_queue import drain, idle_app  # noqa: F401 - fixture
 
 def rows(text):
     return list(csv.reader(io.StringIO(text.lstrip("﻿")), delimiter=";"))
+
+
+def _hold_report_lock(path, ready, release):
+    with report._process_lock(path):
+        ready.send(True)
+        release.recv()
 
 
 def test_registra_e_filtra_por_dia(tmp_path):
@@ -31,6 +39,39 @@ def test_registra_e_filtra_por_dia(tmp_path):
         assert source.read().count("Data e hora") == 1            # cabeçalho uma vez só
     with pytest.raises(ValueError):
         report.day_csv(str(tmp_path), "../../etc")
+
+
+def test_relatorio_serializa_processos_distintos(tmp_path):
+    lock_path = str(tmp_path / "relatorios" / "2026-12.csv.lock")
+    context = multiprocessing.get_context("spawn")
+    ready_receiver, ready_sender = context.Pipe(duplex=False)
+    release_receiver, release_sender = context.Pipe(duplex=False)
+    process = context.Process(
+        target=_hold_report_lock, args=(lock_path, ready_sender, release_receiver)
+    )
+    process.start()
+    assert ready_receiver.poll(5), "o processo filho não adquiriu o lock"
+
+    finished = threading.Event()
+    stamp = time.mktime((2026, 12, 8, 10, 0, 0, 0, 0, -1))
+    writer = threading.Thread(
+        target=lambda: (report.record(str(tmp_path), "RIP", "processo.png", now=stamp), finished.set()),
+        daemon=True,
+    )
+    writer.start()
+    try:
+        assert not finished.wait(0.2)
+        assert process.is_alive()
+        release_sender.send(True)
+        writer.join(5)
+        assert finished.is_set()
+    finally:
+        if process.is_alive():
+            release_sender.send(True)
+        process.join(5)
+        if process.is_alive():
+            process.terminate()
+            process.join()
 
 
 @pytest.mark.parametrize("day", ["2026-13-01", "2026-04-31", "2025-02-29"])
