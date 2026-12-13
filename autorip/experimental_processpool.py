@@ -76,6 +76,9 @@ def process_files(
     workers = max_workers if max_workers is not None else min(len(payloads), cpus)
     if type(workers) is not int or workers < 1:
         raise ValueError("max_workers precisa ser um inteiro positivo.")
+    # Processos além do número de tarefas não podem aumentar a vazão; apenas
+    # consomem memória e tempo de inicialização, especialmente com spawn.
+    workers = min(workers, len(payloads))
     context = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=workers, mp_context=context,
                              initializer=_configure_worker,

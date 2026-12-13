@@ -5,6 +5,7 @@ from pathlib import Path
 
 from autorip.config import Settings
 from autorip.experimental_gpu import distance_transform_edt, status, erode, dilate
+from autorip import experimental_processpool
 from autorip.experimental_processpool import process_files
 
 
@@ -62,6 +63,28 @@ def test_processpool_processes_independent_art(tmp_path):
     assert output.is_file()
     assert results[0]["output_path"] == str(output)
     assert results[0]["n_dots"] > 0
+
+
+def test_processpool_limita_workers_ao_numero_de_tarefas(tmp_path, monkeypatch):
+    workers_seen = []
+
+    class FakeExecutor:
+        def __init__(self, max_workers, **kwargs):
+            workers_seen.append(max_workers)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def map(self, function, payloads):
+            return []
+
+    monkeypatch.setattr(experimental_processpool, "ProcessPoolExecutor", FakeExecutor)
+    monkeypatch.setattr(experimental_processpool.engine, "_available_cpu_count", lambda: 8)
+    process_files(["um.png", "dois.png"], Settings(), tmp_path / "out", max_workers=50)
+    assert workers_seen == [2]
 
 
 def test_processpool_nao_sobrescreve_stems_iguais_ou_saida_existente(tmp_path):
