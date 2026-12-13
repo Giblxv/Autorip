@@ -50,6 +50,10 @@ def _metadata_dimensions(value):
 class PrintCatalog:
     def __init__(self):
         self._cache = {}
+        # Um PRT ainda sendo copiado pode falhar no cabeçalho por vários
+        # ciclos de polling. A assinatura evita reabrir o mesmo conteúdo
+        # inválido, mas qualquer troca/crescimento permite nova tentativa.
+        self._invalid = {}
         self._lock = threading.Lock()
 
     def list_prints(self, folder, margins, thumbnail_folder, read_metadata):
@@ -62,22 +66,27 @@ class PrintCatalog:
             entries = os.scandir(folder)
         except (FileNotFoundError, NotADirectoryError):
             self._cache = {}
+            self._invalid = {}
             return []
         with entries:
             for entry in entries:
                 if not entry.name.lower().endswith(".prt"):
                     continue
+                key = None
                 try:
                     info = entry.stat(follow_symlinks=False)
                     if not stat.S_ISREG(info.st_mode):
                         continue
                     key = (_signature(info), _optional_signature(entry.path + ".meta.json"))
+                    if self._invalid.get(entry.path) == key:
+                        continue
                     cached = previous.get(entry.path)
                     if cached is not None and cached[0] == key:
                         header, metadata = cached[1]
                     else:
                         header = read_header(entry.path)
                         metadata = _metadata_dimensions(read_metadata(entry.path))
+                    self._invalid.pop(entry.path, None)
                     if len(current) < MAX_CACHED_PRINTS:
                         current[entry.path] = (key, (header, metadata))
                     rows = header["n_rows"] - int(sum(margins) * header["dpi_y"])
@@ -95,7 +104,13 @@ class PrintCatalog:
                     result.append((info.st_mtime_ns, entry.name.casefold(), entry.name, item))
                 except (OSError, ValueError, TypeError, KeyError, OverflowError):
                     # Um arquivo que sumiu ou está inválido não bloqueia os demais.
+                    # Não repita a mesma leitura cara até o produtor publicar
+                    # novos bytes (a assinatura muda em uma troca atômica).
+                    if key is not None:
+                        self._invalid[entry.path] = key
                     continue
+        if len(self._invalid) > MAX_CACHED_PRINTS:
+            self._invalid = dict(list(self._invalid.items())[-MAX_CACHED_PRINTS:])
         self._cache = current
         result.sort(key=lambda row: row[:3])
         return [row[3] for row in result]

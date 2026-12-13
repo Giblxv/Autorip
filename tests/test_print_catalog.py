@@ -79,6 +79,32 @@ def test_prt_substituido_ou_truncado_e_revalidado(app):
     assert app.list_prints()==[]
 
 
+def test_prt_invalido_nao_e_reaberto_ate_a_assinatura_mudar(app, monkeypatch):
+    path = Path(app.s.output_folder) / "incompleto.PRT"
+    path.write_bytes(b"cabecalho incompleto")
+    calls = []
+    original = prints.read_header
+
+    def read(path_value):
+        calls.append(path_value)
+        return original(path_value)
+
+    monkeypatch.setattr(prints, "read_header", read)
+    assert app.list_prints() == []
+    assert app.list_prints() == []
+    assert calls == [str(path)]
+
+    path.write_bytes(b"cabecalho incompleto e mais dados")
+    assert app.list_prints() == []
+    assert calls == [str(path), str(path)]
+
+    staged = output(app, "incompleto-novo.PRT", 8)
+    os.replace(staged, path)
+    listed = app.list_prints()
+    assert [item["name"] for item in listed] == ["incompleto.PRT"]
+    assert len(calls) == 3
+
+
 def test_margens_alteradas_recalculam_fallback_sem_reler_prt(app):
     output(app)
     app.s.margin_top_in=app.s.margin_bottom_in=0
