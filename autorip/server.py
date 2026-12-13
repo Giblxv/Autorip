@@ -59,6 +59,21 @@ PRINTED_SCAN_SECONDS = 30.0
 SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key")
 
 
+class AutoRIPHTTPServer(ThreadingHTTPServer):
+    """Listener do painel que não prende o processo a clientes interrompidos.
+
+    O encerramento do painel pode ser solicitado enquanto um navegador ainda
+    envia um upload ou mantém uma conexão aberta. ``ThreadingHTTPServer``
+    aguarda threads não-daemon em ``server_close`` por padrão; isso faria o
+    fechamento da janela depender do timeout do cliente. O worker e o journal
+    já protegem as operações de produção, então as threads HTTP podem ser
+    descartadas com o processo durante o shutdown.
+    """
+
+    daemon_threads = True
+    block_on_close = False
+
+
 MAX_SESSIONS = 256
 SESSION_IDLE_SECONDS = 30 * 24 * 3600
 MAX_LOGIN_TRACKED_IPS = 1024
@@ -3583,7 +3598,7 @@ def serve(port=8765, open_browser=True, status_callback=None):
     bind_host = _bind_host()
     srv = None
     for p in range(port, port + 20):
-        try: srv = ThreadingHTTPServer((bind_host, p), H); break
+        try: srv = AutoRIPHTTPServer((bind_host, p), H); break
         except OSError: continue
     if srv is None:
         for lock in APP._watch_locks: lock.release()

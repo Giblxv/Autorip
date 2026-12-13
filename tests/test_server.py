@@ -91,6 +91,11 @@ def test_shutdown_server_acorda_monitor_antes_de_parar_servidor(monkeypatch):
     assert calls == ["shutdown"]
 
 
+def test_servidor_principal_nao_aguarda_threads_http_no_encerramento():
+    assert server_module.AutoRIPHTTPServer.daemon_threads is True
+    assert server_module.AutoRIPHTTPServer.block_on_close is False
+
+
 def test_shutdown_interrompe_polling_das_integracoes(monkeypatch):
     worker = object.__new__(server_module.App)
     worker._integration_stop_event = threading.Event()
