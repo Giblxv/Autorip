@@ -105,6 +105,18 @@ def test_prt_invalido_nao_e_reaberto_ate_a_assinatura_mudar(app, monkeypatch):
     assert len(calls) == 3
 
 
+def test_cache_de_prt_invalido_remove_caminho_de_arquivo_excluido(app):
+    path = Path(app.s.output_folder) / "incompleto.PRT"
+    path.write_bytes(b"cabecalho incompleto")
+
+    assert app.list_prints() == []
+    assert str(path) in app.print_catalog._invalid
+
+    path.unlink()
+    assert app.list_prints() == []
+    assert str(path) not in app.print_catalog._invalid
+
+
 def test_margens_alteradas_recalculam_fallback_sem_reler_prt(app):
     output(app)
     app.s.margin_top_in=app.s.margin_bottom_in=0

@@ -62,6 +62,7 @@ class PrintCatalog:
 
     def _scan(self, folder, margins, thumbnail_folder, read_metadata):
         previous, current, result = self._cache, {}, []
+        seen_prt_paths = set()
         try:
             entries = os.scandir(folder)
         except (FileNotFoundError, NotADirectoryError):
@@ -72,6 +73,7 @@ class PrintCatalog:
             for entry in entries:
                 if not entry.name.lower().endswith(".prt"):
                     continue
+                seen_prt_paths.add(entry.path)
                 key = None
                 try:
                     info = entry.stat(follow_symlinks=False)
@@ -109,6 +111,10 @@ class PrintCatalog:
                     if key is not None:
                         self._invalid[entry.path] = key
                     continue
+        # Arquivos inválidos podem ser removidos enquanto a pasta é usada. Não
+        # retenha seus caminhos no cache até atingir o limite global.
+        self._invalid = {path: key for path, key in self._invalid.items()
+                         if path in seen_prt_paths}
         if len(self._invalid) > MAX_CACHED_PRINTS:
             self._invalid = dict(list(self._invalid.items())[-MAX_CACHED_PRINTS:])
         self._cache = current
