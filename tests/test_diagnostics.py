@@ -124,6 +124,7 @@ def test_pasta_inacessivel_nao_quebra(app, monkeypatch):
 def test_diagnostico_redige_caminhos_urls_e_observacoes_do_log(app):
     app.log(r"ERRO C:\Users\Gabriel\arte.png: https://hooks.exemplo.com/segredo/123")
     app.log("Observação em cliente-final.png: telefone 5511999999999")
+    app.log("Falha ao notificar operador pessoa.final+dtf@exemplo.com")
 
     diagnostic = app.diagnostics()
     text = "\n".join(diagnostic["log"])
@@ -133,4 +134,13 @@ def test_diagnostico_redige_caminhos_urls_e_observacoes_do_log(app):
     assert "https://hooks.exemplo.com/… (URL oculta)" in text
     assert "telefone 5511999999999" not in text
     assert "Observação em cliente-final.png: (observação oculta)" in text
+    assert "pessoa.final+dtf@exemplo.com" not in text
+    assert "(e-mail oculto)" in text
     assert r"C:\Users\Gabriel" in "\n".join(app.log_lines)
+
+
+def test_redator_de_diagnostico_preserva_texto_sem_email_e_mascara_dominios_validos():
+    assert server._redact_diagnostic_log("contato pessoa@example.com recebido") == \
+        "contato (e-mail oculto) recebido"
+    assert server._redact_diagnostic_log("literal @ sem domínio e a@localhost") == \
+        "literal @ sem domínio e a@localhost"

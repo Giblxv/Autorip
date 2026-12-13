@@ -66,6 +66,7 @@ MAX_NOTE_LENGTH = 120
 _DIAGNOSTIC_POSIX_PATH = re.compile(r"(?<![\w])/(?:[^\s/]+/)+[^\s,;:()<>\"]*")
 _DIAGNOSTIC_WINDOWS_PATH = re.compile(r"(?<![\w])[A-Za-z]:[\\/](?:[^\s\\/:]+[\\/])*[^\s,;:()<>\"]*")
 _DIAGNOSTIC_URL = re.compile(r"https?://[^\s,;<>\"]+")
+_DIAGNOSTIC_EMAIL = re.compile(r"(?<![\w.+-])[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+")
 # O parser da biblioteca limita cada linha, mas não o bloco inteiro. Um teto
 # agregado evita que muitas linhas válidas consumam memória antes da rota.
 MAX_REQUEST_HEADER_FIELDS = 64
@@ -172,6 +173,7 @@ def _redact_diagnostic_log(line):
     text = _DIAGNOSTIC_URL.sub(hide_url, text)
     text = _DIAGNOSTIC_WINDOWS_PATH.sub("(caminho oculto)", text)
     text = _DIAGNOSTIC_POSIX_PATH.sub("(caminho oculto)", text)
+    text = _DIAGNOSTIC_EMAIL.sub("(e-mail oculto)", text)
     text = re.sub(r"(Observação em [^:]+):.*", r"\1: (observação oculta)", text)
     for index, url in enumerate(urls):
         parsed = urlparse(url)
