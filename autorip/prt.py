@@ -94,6 +94,8 @@ def unpack2(b: np.ndarray, n_dots: int) -> np.ndarray:
     b = np.asarray(b)
     if b.ndim != 2 or not np.issubdtype(b.dtype, np.integer):
         raise ValueError("dados compactados precisam ser uma matriz 2-D de inteiros.")
+    if np.any(b < 0) or np.any(b > 255):
+        raise ValueError("cada byte compactado precisa estar entre 0 e 255.")
     if type(n_dots) is not int or n_dots <= 0 or n_dots > b.shape[1] * 4:
         raise ValueError("n_dots nao cabe nos bytes fornecidos.")
     d = np.stack([(b >> 6) & 3, (b >> 4) & 3, (b >> 2) & 3, b & 3], axis=-1)

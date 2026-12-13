@@ -18,6 +18,12 @@ def test_pack_roundtrip():
     assert np.array_equal(unpack2(pack2(a, pb), 5669), a)
 
 
+@pytest.mark.parametrize("value", [-1, 256, 65535])
+def test_unpack_rejeita_valores_fora_do_intervalo_de_byte(value):
+    with pytest.raises(ValueError, match="entre 0 e 255"):
+        unpack2(np.array([[value]], dtype=np.int64), 1)
+
+
 @pytest.mark.parametrize("out", [
     np.empty((6, 2), dtype=np.uint8),
     np.empty((7, 2), dtype=np.uint16),
