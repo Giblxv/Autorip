@@ -1346,15 +1346,36 @@ class App:
                 pass
 
     def _queue_eta(self, jobs, waiting):
-        """Com self.lock: segundos para esvaziar a fila (trabalho atual + média dos últimos RIPs × espera)."""
-        samples = list(self.__dict__.get("_rip_seconds") or ())
+        """Com self.lock: segundos para esvaziar a fila; ignora amostras/ETAs inválidos."""
+        if type(waiting) is not int or waiting < 0:
+            return None
+
+        def seconds(value):
+            if isinstance(value, bool):
+                return None
+            try:
+                value = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return value if math.isfinite(value) and value > 0 else None
+
+        samples = [value for sample in (self.__dict__.get("_rip_seconds") or ())
+                   if (value := seconds(sample)) is not None]
         if len(samples) < MIN_RIP_TIME_SAMPLES:
             return None
         samples.sort()
-        middle = samples[len(samples) // 2] if len(samples) % 2 else (samples[len(samples) // 2 - 1] + samples[len(samples) // 2]) / 2
-        current = sum(job.get("eta", middle) for job in jobs if job.get("status") == "processando")
-        total = current + middle * waiting
-        return int(round(total)) if total > 0 else None
+        middle = (samples[len(samples) // 2] if len(samples) % 2
+                  else samples[len(samples) // 2 - 1] / 2 + samples[len(samples) // 2] / 2)
+        try:
+            current = math.fsum(
+                eta if eta is not None else middle
+                for job in jobs if job.get("status") == "processando"
+                for eta in (seconds(job.get("eta", middle)),)
+            )
+            total = math.fsum((current, middle * waiting))
+        except OverflowError:
+            return None
+        return int(round(total)) if math.isfinite(total) and total > 0 else None
 
     def disk_warning(self, now=None):
         """Aviso no painel antes de um RIP falhar por falta de espaço (cache curto: pasta de rede pode ser lenta)."""
