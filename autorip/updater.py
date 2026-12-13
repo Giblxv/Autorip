@@ -216,9 +216,17 @@ def stage_latest(home, current_version, *, offline=False, force=False, log=lambd
             with open(state_file, encoding="utf-8") as source:
                 previous = json.load(source)
             if isinstance(previous, dict) and "checked_at" in previous:
-                age = time.time() - float(previous["checked_at"])
-                if 0 <= age < CHECK_INTERVAL_SECONDS:
-                    return None
+                # Uma preparação concluída pode sobreviver ao encerramento antes
+                # de ``install_staged``. Não deixe o intervalo de consulta
+                # esconder um instalador já verificado durante o reinício.
+                if previous.get("pending"):
+                    if (_version(previous.get("version")) > _version(current_version)
+                            and _verified_staged_path(previous, home) is not None):
+                        return previous
+                else:
+                    age = time.time() - float(previous["checked_at"])
+                    if 0 <= age < CHECK_INTERVAL_SECONDS:
+                        return None
         except (OSError, ValueError, TypeError, OverflowError):
             pass
     checked = {"checked_at": time.time(), "current": str(current_version)}
@@ -272,8 +280,21 @@ def stage_latest(home, current_version, *, offline=False, force=False, log=lambd
 
 def install_staged(state, home, *, log=lambda _message: None):
     """Inicia o instalador já verificado; o processo atual deve encerrar depois."""
-    if not isinstance(state, dict):
+    verified = _verified_staged_path(state, home)
+    if verified is None:
         return False
+    path = verified
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen([path, "/VERYSILENT", "/NORESTART"], close_fds=True,
+                     creationflags=flags, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+
+def _verified_staged_path(state, home):
+    """Retorna o instalador pendente apenas se caminho, tipo e hash conferirem."""
+    if not isinstance(state, dict):
+        return None
     path = state.get("pending")
     expected = state.get("sha256")
     version = state.get("version")
@@ -282,7 +303,7 @@ def install_staged(state, home, *, log=lambda _message: None):
             or os.path.basename(os.path.dirname(path)) != "updates"
             or not isinstance(expected, str)
             or re.fullmatch(r"[0-9a-fA-F]{64}", expected) is None):
-        return False
+        return None
     # O nome e o diretório-pai são insuficientes: um estado alterado poderia
     # apontar para qualquer outro diretório chamado ``updates``. Aceite apenas
     # o filho direto de <home>/updates desta instalação.
@@ -292,24 +313,19 @@ def install_staged(state, home, *, log=lambda _message: None):
         actual_dir = os.path.realpath(os.path.dirname(path))
         if (os.path.commonpath((home_dir, expected_dir)) != home_dir
                 or os.path.normcase(actual_dir) != os.path.normcase(expected_dir)):
-            return False
+            return None
     except (OSError, TypeError, ValueError):
-        return False
+        return None
     try:
         file_info = os.stat(path, follow_symlinks=False)
     except OSError:
-        return False
+        return None
     if not stat.S_ISREG(file_info.st_mode):
-        return False
+        return None
     digest = hashlib.sha256()
     with open(path, "rb") as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     if digest.hexdigest() != expected:
-        log("Atualização pendente descartada: SHA-256 não confere.")
-        return False
-    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen([path, "/VERYSILENT", "/NORESTART"], close_fds=True,
-                     creationflags=flags, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return True
+        return None
+    return path

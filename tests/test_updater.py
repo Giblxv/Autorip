@@ -183,6 +183,35 @@ def test_cache_recente_valido_mantem_intervalo_de_consultas(tmp_path, monkeypatc
     assert updater.stage_latest(str(tmp_path), "0.8.4") is None
 
 
+def test_stage_retorna_instalador_pendente_verificado_apos_reinicio(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater.time, "time", lambda: 1000)
+    path = tmp_path / "updates" / "AutoRIP_Setup-v1.2.3.exe"
+    path.parent.mkdir()
+    path.write_bytes(b"installer")
+    state = {"checked_at": 999, "pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
+    (tmp_path / "update_state.json").write_text(json.dumps(state))
+    monkeypatch.setattr(updater, "_latest_release",
+                        lambda: pytest.fail("estado pendente verificado deve ser retomado"))
+    assert updater.stage_latest(str(tmp_path), "0.8.4") == state
+
+
+def test_stage_estado_pendente_invalido_nao_e_retido_pelo_cache(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater.time, "time", lambda: 1000)
+    state = {"checked_at": 999,
+             "pending": str(tmp_path / "updates" / "outro.exe"),
+             "version": "v1.2.3", "sha256": "a" * 64}
+    (tmp_path / "update_state.json").write_text(json.dumps(state))
+    calls = []
+    monkeypatch.setattr(updater, "_latest_release", lambda: calls.append(True) or None)
+    assert updater.stage_latest(str(tmp_path), "0.8.4") is None
+    assert calls == [True]
+
+
 @pytest.mark.parametrize("tag", ["0.8.7", "v1.2.3", "v1.2.3-rc.1", "1.2.3+build.4"])
 def test_tag_semver_segura_e_aceita(tag):
     assert updater._safe_release_tag(tag)
