@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isLocalHost, parseServerUrl } from '../src/server-url.js';
+import { isLocalHost, parseServerUrl, recentServerLabel } from '../src/server-url.js';
 
 test('normaliza endereços locais HTTP para o painel', () => {
   const url = parseServerUrl('  http://192.168.1.50:8765/  ');
@@ -46,4 +46,10 @@ test('rejeita credenciais, query, fragmento e schemes não HTTP', () => {
   ]) {
     assert.throws(() => parseServerUrl(value), value);
   }
+});
+
+test('nome acessível dos endereços recentes anuncia a ação e o destino', () => {
+  assert.equal(recentServerLabel('  http://192.168.1.50:8765/  '),
+    'Conectar ao servidor http://192.168.1.50:8765/');
+  assert.equal(recentServerLabel(null), 'Conectar ao servidor');
 });

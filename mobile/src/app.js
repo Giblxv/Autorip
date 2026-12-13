@@ -1,4 +1,4 @@
-import { LOCAL_HTTP_ERROR, parseServerUrl } from './server-url.js';
+import { LOCAL_HTTP_ERROR, parseServerUrl, recentServerLabel } from './server-url.js';
 
 const input = document.querySelector('#url');
 const error = document.querySelector('#error');
@@ -28,6 +28,7 @@ function render() {
     const li = document.createElement('li');
     const button = document.createElement('button');
     button.textContent = value;
+    button.setAttribute('aria-label', recentServerLabel(value));
     button.onclick = () => { input.value = value; connect(value); };
     li.appendChild(button);
     list.appendChild(li);

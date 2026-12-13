@@ -60,4 +60,9 @@ export function parseServerUrl(value) {
   return url;
 }
 
+export function recentServerLabel(value) {
+  const destination = String(value ?? '').trim();
+  return destination ? `Conectar ao servidor ${destination}` : 'Conectar ao servidor';
+}
+
 export { LOCAL_HTTP_ERROR };
