@@ -121,3 +121,16 @@ def test_preview_rotacionado_ocupa_caixa_reservada_no_empacotamento(rotation):
     assert min(y for _, y in corners) == pytest.approx(1)
     assert max(x for x, _ in corners) == pytest.approx(1 + expected_width)
     assert max(y for _, y in corners) == pytest.approx(1 + expected_height)
+
+
+def test_svg_expoe_identidade_e_rotulo_acessivel_de_cada_item():
+    import xml.etree.ElementTree as ET
+    from autorip.layout import LayoutItem
+    item = LayoutItem('item<&1', 'arte & teste.png', '', 10, 10, 5, 3)
+    root = ET.fromstring(layout_to_svg([item]))
+    group = root.find('{http://www.w3.org/2000/svg}g')
+    assert root.attrib['role'] == 'img'
+    assert root.attrib['aria-label'] == 'Pré-visualização da folha'
+    assert group.attrib['data-item-id'] == 'item<&1'
+    assert group.attrib['role'] == 'group'
+    assert group.attrib['aria-label'] == 'arte & teste.png'
