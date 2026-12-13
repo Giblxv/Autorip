@@ -103,18 +103,33 @@ def channel_names(settings, n_channels):
     return [names.get(index, f"Canal {index + 1}") for index in range(n_channels)]
 
 
+def _validated_levels(counts, names):
+    """Valida a forma do histograma antes de produzir uma estimativa."""
+    levels = counts.get("levels") if isinstance(counts, dict) else None
+    if not isinstance(levels, list) or not levels:
+        raise ValueError("contagem de gotas invalida: canais ausentes.")
+    if not isinstance(names, (list, tuple)) or len(names) != len(levels):
+        raise ValueError("contagem de gotas invalida: nomes e canais divergentes.")
+    for channel in levels:
+        if (not isinstance(channel, list) or len(channel) != 3
+                or any(type(value) is not int or value < 0 for value in channel)):
+            raise ValueError("contagem de gotas invalida: cada canal precisa de tres niveis inteiros.")
+    return levels
+
+
 def estimate(counts, names, drop_pl=(0.0, 0.0, 0.0), margins_cm=0.0, ink_price_per_liter=0.0,
              film_price_per_m2=0.0):
     """Resumo por canal (só os que têm tinta) e filme usado."""
+    levels = _validated_levels(counts, names)
     area_dots = counts["n_rows"] * counts["n_dots"]
-    used = [any(levels[i] for levels in counts["levels"]) for i in range(3)]
+    used = [any(channel[level] for channel in levels) for level in range(3)]
     configured = any(volume > 0 for volume in drop_pl)
     # Só converte para mL quando todo tamanho de gota usado no PRT tem volume: um nível em 0
     # subestimaria o consumo sem avisar.
     has_volume = configured and all(drop_pl[i] > 0 for i in range(3) if used[i])
     channels = []
     total_ml = 0.0
-    for name, (small, medium, large) in zip(names, counts["levels"]):
+    for name, (small, medium, large) in zip(names, levels):
         drops = small + medium + large
         if not drops:
             continue

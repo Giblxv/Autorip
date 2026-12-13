@@ -44,6 +44,17 @@ def test_estimativa_em_ml_e_filme():
     assert volume["total_ml"] == pytest.approx((1000 * 2 + 500 * 4 + 1000 * 6) / 1e9, abs=1e-3)
 
 
+@pytest.mark.parametrize("counts,names", [
+    ({"levels": []}, []),
+    ({"levels": [[1, 0]]}, ["K"]),
+    ({"levels": [[1, -1, 0]]}, ["K"]),
+    ({"levels": [[1, 0, 0]]}, ["K", "C"]),
+])
+def test_estimativa_rejeita_histograma_inconsistente(counts, names):
+    with pytest.raises(ValueError, match="contagem de gotas invalida"):
+        ink.estimate(counts, names)
+
+
 def test_nomes_dos_canais():
     settings = Settings(channel_order=["C", "M", "Y", "K"], white_planes=[4])
     assert ink.channel_names(settings, 6) == ["C", "M", "Y", "K", "Branco", "Canal 6"]
