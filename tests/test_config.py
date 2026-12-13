@@ -28,6 +28,20 @@ def test_endpoints_de_integracao_exigem_tls_fora_de_loopback():
         Settings(anthropic_base="https://api.anthropic.com.attacker.invalid").validate()
 
 
+@pytest.mark.parametrize("field", ["trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key"])
+@pytest.mark.parametrize("control", ["\x01", "\x1b", "\x7f"])
+def test_credenciais_de_integracao_rejeitam_caracteres_de_controle(field, control):
+    with pytest.raises(ValueError, match=field):
+        Settings(**{field: "credencial" + control + "injetada"}).validate()
+
+
+def test_credenciais_de_integracao_aceitam_texto_legitimo():
+    settings = Settings(trello_key="key-123", trello_token="token-abc",
+                        notion_token="secret_xyz", jira_token="jira-456",
+                        anthropic_key="sk-ant-example")
+    assert settings.validate() is settings
+
+
 def test_pastas_de_trabalho_nao_podem_ser_iguais_ou_sobrepostas(tmp_path):
     same = str(tmp_path / "work")
     with pytest.raises(ValueError, match="hot_folder e done_folder"):

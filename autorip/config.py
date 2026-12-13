@@ -273,6 +273,12 @@ class Settings:
             if not isinstance(value, str) or "\x00" in value:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser texto valido.")
 
+        # Tokens são enviados em headers e parâmetros de autenticação; caracteres
+        # de controle podem quebrar o protocolo ou alterar a interpretação remota.
+        for name in ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key"):
+            if any(ord(char) < 32 or ord(char) == 127 for char in getattr(self, name)):
+                raise ValueError(f"Configuracao invalida: {name} nao pode conter caracteres de controle.")
+
         folders = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder")
         canonical = {}
         for name in folders:
