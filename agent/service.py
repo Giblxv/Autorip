@@ -180,6 +180,27 @@ class AgentService:
             result.append({"address": address, "interface": interface})
         return result
 
+    def _configure_file_logging(self, log_path):
+        """Tenta habilitar o log em disco sem tornar isso pré-requisito do agente."""
+        target = os.path.abspath(os.fspath(log_path))
+        if (self.file_handler is not None
+                and self.file_handler.baseFilename == target
+                and self.file_handler.stream is not None):
+            return
+        try:
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            handler = logging.FileHandler(target, encoding="utf-8")
+        except OSError as exc:
+            self.message(f"Arquivo de log indisponível; operação continuará sem log em disco: {exc}")
+            return
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        previous = self.file_handler
+        self.log.addHandler(handler)
+        self.file_handler = handler
+        if previous is not None:
+            self.log.removeHandler(previous)
+            previous.close()
+
     def _history(self,values):
         try:
             path=Path(values["state_db"]).expanduser().resolve()
@@ -206,12 +227,7 @@ class AgentService:
                     actual={key:str(value) if isinstance(value,Path) else value for key,value in asdict(config).items()}
                     actual["printexp_exe"]=str(config.printexp_exe) if config.printexp_exe else ""
                     with self.lock:self.update(values={**self.values,**actual})
-                    if self.file_handler is None or self.file_handler.baseFilename!=str(config.log_file):
-                        if self.file_handler:
-                            self.log.removeHandler(self.file_handler);self.file_handler.close()
-                        self.file_handler=logging.FileHandler(config.log_file,encoding="utf-8")
-                        self.file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-                        self.log.addHandler(self.file_handler)
+                    self._configure_file_logging(config.log_file)
                     if command=="test":
                         if core.portalocker is None:raise RuntimeError("portalocker não está instalado.")
                         try:

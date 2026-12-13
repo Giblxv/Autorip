@@ -278,3 +278,29 @@ def test_tela_recebe_modo_e_pastas_efetivamente_carregados(config_file):
         service.save({"poll_seconds":1})
         assert json.loads(config_file.read_text())["open_hotkey"]=="^a"
     finally:shutdown(service)
+
+
+def test_falha_no_log_em_disco_nao_impede_monitoramento(config_file, monkeypatch):
+    calls = []
+    started = threading.Event()
+
+    def runner(config, log, stop_event, on_jobs, on_started):
+        calls.append(config)
+        on_started()
+        started.set()
+
+    service = AgentService(config_file, runner=runner)
+    monkeypatch.setattr(
+        "agent.service.logging.FileHandler",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("disco indisponível")),
+    )
+    try:
+        service.start()
+        assert started.wait(3)
+        wait(lambda: service.snapshot()["status"] == "parado")
+        snapshot = service.snapshot()
+        assert len(calls) == 1
+        assert snapshot["error"] == ""
+        assert any("operação continuará sem log em disco" in line for line in snapshot["logs"])
+    finally:
+        shutdown(service)
