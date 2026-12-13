@@ -33,6 +33,18 @@ def test_registra_e_filtra_por_dia(tmp_path):
         report.day_csv(str(tmp_path), "../../etc")
 
 
+@pytest.mark.parametrize("day", ["2026-13-01", "2026-04-31", "2025-02-29"])
+def test_data_com_formato_valido_mas_inexistente_e_rejeitada(tmp_path, day):
+    with pytest.raises(ValueError, match="data real"):
+        report.day_csv(str(tmp_path), day)
+    with pytest.raises(ValueError, match="data real"):
+        report.day_summary(str(tmp_path), day)
+
+
+def test_data_bissexta_valida_e_aceita(tmp_path):
+    assert rows(report.day_csv(str(tmp_path), "2024-02-29")) == [list(report.HEADER)]
+
+
 @pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf")])
 def test_valores_numericos_nao_finitos_sao_campos_vazios_no_csv(tmp_path, invalid):
     stamp = time.mktime((2026, 12, 8, 10, 0, 0, 0, 0, -1))
@@ -207,6 +219,7 @@ def test_endpoint(panel, app):  # noqa: F811
     assert body.decode("utf-8").lstrip("﻿").startswith("Data e hora")
     assert headers["Content-Disposition"] == 'attachment; filename="autorip-2026-12-08.csv"'
     assert request(panel, "/api/report?day=ontem", headers={"X-Token": "r"})[0] == 400
+    assert request(panel, "/api/report?day=2026-02-30", headers={"X-Token": "r"})[0] == 400
     # sem ?day= vale o dia do computador do AutoRIP, e o nome do arquivo diz qual foi
     import time
     status, _, headers = request(panel, "/api/report", headers={"X-Token": "r"})
@@ -376,6 +389,7 @@ def test_endpoint_resumo(panel, app):  # noqa: F811
     data = json.loads(body)
     assert status == 200 and data["day"] == time.strftime("%Y-%m-%d") and data["rips"] >= 0
     assert request(panel, "/api/report/summary?day=x", headers={"X-Token": "s"})[0] == 400
+    assert request(panel, "/api/report/summary?day=2026-02-30", headers={"X-Token": "s"})[0] == 400
 
 
 def test_erro_e_cancelado_entram_no_relatorio(idle_app, sample_png):  # noqa: F811

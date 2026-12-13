@@ -7,6 +7,7 @@ aviso no log e nunca interrompem a produção.
 from __future__ import annotations
 
 import csv
+from datetime import date
 import io
 import itertools
 import math
@@ -89,6 +90,10 @@ def day_csv(home, day):
     """CSV (texto) só com as linhas do dia ``AAAA-MM-DD``; vazio além do cabeçalho se nada houve."""
     if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
         raise ValueError("Informe o dia como AAAA-MM-DD.")
+    try:
+        date.fromisoformat(day)
+    except ValueError as exc:
+        raise ValueError("Informe uma data real no formato AAAA-MM-DD.") from exc
     path = os.path.join(_folder(home), day[:7] + ".csv")
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
