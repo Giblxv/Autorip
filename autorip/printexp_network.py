@@ -134,6 +134,7 @@ class ReceiverAdvertisement:
         self._network = self._info = self._fingerprint = None
         self._last_error = None
         self._stop = threading.Event()
+        self._state_lock = threading.Lock()
         self._thread = None
         self._name = (re.sub(r'[^A-Za-z0-9-]', '-', socket.gethostname())[:40].strip('-') or 'PrintExp')
 
@@ -144,9 +145,10 @@ class ReceiverAdvertisement:
         self._last_error = message
 
     def _close_network(self):
-        network, info = self._network, self._info
-        self._network = self._info = None
-        self.active = False
+        with self._state_lock:
+            network, info = self._network, self._info
+            self._network = self._info = self._fingerprint = None
+            self.active = False
         if network is None:
             return
         try:
@@ -171,6 +173,8 @@ class ReceiverAdvertisement:
             # Recreate sockets too: an announcement update alone can leave
             # Zeroconf listening on an address removed by DHCP.
             self._close_network()
+            if self._stop.is_set():
+                return
             if not interfaces:
                 raise OSError('Nenhum IPv4 privado disponível neste computador.')
             addresses = sorted({address for address, _ in interfaces})
@@ -183,8 +187,19 @@ class ReceiverAdvertisement:
             except BaseException:
                 network.close()
                 raise
-            self._network, self._info, self._fingerprint = network, info, interfaces
-            self.active = True
+            with self._state_lock:
+                if self._stop.is_set():
+                    discard = True
+                else:
+                    self._network, self._info, self._fingerprint = network, info, interfaces
+                    self.active = True
+                    discard = False
+            if discard:
+                try:
+                    network.unregister_service(info)
+                finally:
+                    network.close()
+                return
             self._last_error = None
             if self.log:
                 self.log.info('Descoberta IPv4 atualizada: %s (porta %s).', ', '.join(addresses), self.port)
