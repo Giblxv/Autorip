@@ -16,7 +16,10 @@ def status():
         import cupy as cp
         result["cupy"] = True
         try:
-            result["cuda"] = cp.cuda.runtime.getDeviceCount() > 0
+            device_count = cp.cuda.runtime.getDeviceCount()
+            result["cuda"] = device_count > 0
+            if not result["cuda"]:
+                result["reason"] = "CuPy presente, nenhum dispositivo CUDA acessível."
         except Exception as exc:
             result["reason"] = f"CuPy presente, CUDA indisponível: {exc}"
     except Exception as exc:

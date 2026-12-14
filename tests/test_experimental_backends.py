@@ -2,6 +2,8 @@ import numpy as np
 from PIL import Image
 import pytest
 from pathlib import Path
+import sys
+import types
 
 from autorip.config import Settings
 from autorip.experimental_gpu import distance_transform_edt, status, erode, dilate
@@ -19,6 +21,21 @@ def test_gpu_backend_is_optional_and_cpu_input_is_not_mutated():
         with pytest.raises(RuntimeError, match="Backend CuPy/CUDA indisponível"):
             erode(mask, 0.01)
     assert np.array_equal(mask, original)
+
+
+def test_status_explica_quando_cupy_nao_encontra_gpu(monkeypatch):
+    fake_cupy = types.SimpleNamespace(
+        cuda=types.SimpleNamespace(
+            runtime=types.SimpleNamespace(getDeviceCount=lambda: 0)
+        )
+    )
+    monkeypatch.setitem(sys.modules, "cupy", fake_cupy)
+
+    result = status()
+
+    assert result["cupy"] is True
+    assert result["cuda"] is False
+    assert result["reason"] == "CuPy presente, nenhum dispositivo CUDA acessível."
 
 
 @pytest.mark.parametrize(
