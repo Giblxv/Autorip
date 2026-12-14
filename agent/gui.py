@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ctypes
-from datetime import datetime,timezone
 import json
 import os
 import queue
@@ -15,7 +14,7 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from . import print_agent as core
 from .service import AgentService
-from .window_layout import initial_window_size
+from .window_layout import display_time, initial_window_size
 
 TITLE="AutoRIP · Agente PrintExp"
 P={"paper":"#0d071a","surface":"#180e2e","raised":"#241545","text":"#fffdf7",
@@ -26,14 +25,6 @@ STATES={"detectado":"Detectado","aguardando_autorizacao":"Aguardando autorizaç�
 
 def resources():
     return Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1]))
-
-
-def display_time(value):
-    try:
-        parsed=datetime.fromisoformat(value)
-        if parsed.tzinfo is None:parsed=parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone().strftime("%d/%m %H:%M:%S")
-    except (ValueError,TypeError):return str(value or "")
 
 
 class AgentWindow:
