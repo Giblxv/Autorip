@@ -46,6 +46,11 @@ TOKEN_QUERY = 0x0008
 TOKEN_INTEGRITY_LEVEL = 25
 
 
+def _reject_non_finite(value):
+    """Rejeita extensões NaN/Infinity que não fazem parte do JSON padrão."""
+    raise ValueError(f"Constante JSON nao finita: {value}")
+
+
 class UIPICompatibilityError(RuntimeError):
     """Raised when the agent cannot safely automate a higher-integrity process."""
 
@@ -140,7 +145,7 @@ class Config:
     @classmethod
     def load(cls, path: Path, dry_run: bool = False) -> "Config":
         with path.open(encoding="utf-8") as source:
-            raw = json.load(source)
+            raw = json.load(source, parse_constant=_reject_non_finite)
         if not isinstance(raw, dict):
             raise ValueError("A configuração do agente deve ser um objeto JSON.")
 

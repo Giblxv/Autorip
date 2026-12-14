@@ -122,6 +122,22 @@ def test_config_defaults_to_safe_mode(tmp_path, monkeypatch):
     assert all(folder.exists() for folder in folders)
 
 
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_config_rejeita_constantes_json_nao_finitas(tmp_path, constant):
+    folders = [tmp_path / name for name in ("out", "printed", "error")]
+    path = tmp_path / "print-agent.json"
+    path.write_text(json.dumps({
+        "program_dir": str(tmp_path),
+        "agent_exe": str(tmp_path / "PrintExpAgent.exe"),
+        "output_folder": str(folders[0]),
+        "printed_folder": str(folders[1]),
+        "error_folder": str(folders[2]),
+        "custom_option": None,
+    }).replace("null", constant), encoding="utf-8")
+    with pytest.raises(ValueError, match="Constante JSON nao finita"):
+        Config.load(path)
+
+
 @pytest.mark.parametrize(
     ("agent_level", "target_level"),
     [(0x2000, 0x2000), (0x3000, 0x2000), (None, 0x4000), (0x2000, None)],

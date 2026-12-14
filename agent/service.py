@@ -107,7 +107,7 @@ class AgentService:
             try:
                 if hasattr(os,"fchmod"):os.fchmod(fd,0o600)
                 with os.fdopen(fd,"w",encoding="utf-8") as target:
-                    json.dump(values,target,ensure_ascii=False,indent=2);target.flush();os.fsync(target.fileno())
+                    json.dump(values,target,ensure_ascii=False,indent=2,allow_nan=False);target.flush();os.fsync(target.fileno())
                 core.Config.load(temporary)
                 os.replace(temporary,self.path)
             finally:
