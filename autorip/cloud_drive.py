@@ -88,7 +88,15 @@ def cached_roots():
         stamp, roots = _cache
         if stamp and now - stamp < CACHE_SECONDS:
             return list(roots)
-    roots = tuple(find_roots())
+    try:
+        roots = tuple(find_roots())
+    except (OSError, ValueError):
+        # A pasta montada pode desaparecer ou ficar temporariamente
+        # inacessível enquanto o painel consulta o estado. A descoberta é
+        # apenas uma sugestão: não deixe uma falha transitória derrubar o
+        # endpoint nem apague uma detecção válida já conhecida.
+        with _cache_lock:
+            return list(_cache[1])
     # A descoberta pode demorar em volumes montados. O TTL deve começar
     # depois dela, não no início da operação.
     completed_at = time.monotonic()
