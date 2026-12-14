@@ -40,6 +40,33 @@ def test_quota_cpu_v2_invalida_tenta_fallback_v1(monkeypatch):
     assert resources.cpu_quota() == 2
 
 
+def test_quota_cpu_v2_aninhada_respeita_o_limite_do_ancestral(monkeypatch):
+    files = {
+        "/proc/self/cgroup": "0::/kubepods.slice/pod-1/container-1",
+        "/sys/fs/cgroup/kubepods.slice/pod-1/container-1/cpu.max": "800000 100000",
+        "/sys/fs/cgroup/kubepods.slice/pod-1/cpu.max": "250000 100000",
+        "/sys/fs/cgroup/cpu.max": "max 100000",
+    }
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_read", lambda path: files.get(path, ""))
+    assert resources.cpu_quota() == 3
+
+
+def test_quota_cpu_v1_aninhada_respeita_o_limite_do_ancestral(monkeypatch):
+    files = {
+        "/proc/self/cgroup": "5:cpu,cpuacct:/docker/worker-1",
+        "/sys/fs/cgroup/cpu/docker/worker-1/cpu.cfs_quota_us": "800000",
+        "/sys/fs/cgroup/cpu/docker/worker-1/cpu.cfs_period_us": "100000",
+        "/sys/fs/cgroup/cpu/docker/cpu.cfs_quota_us": "150000",
+        "/sys/fs/cgroup/cpu/docker/cpu.cfs_period_us": "100000",
+        "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1",
+        "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000",
+    }
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_read", lambda path: files.get(path, ""))
+    assert resources.cpu_quota() == 2
+
+
 def test_quota_cgroup_v2_arredonda_sem_perder_precisao_inteira():
     # Float rounds this value down to 2**53; ceiling then silently loses one CPU.
     assert resources._cpu_quota_value("9007199254740993 1") == 9007199254740993

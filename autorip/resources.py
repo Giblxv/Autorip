@@ -33,17 +33,56 @@ def cpu_quota():
     """Quota cgroup v2/v1 em CPUs; None quando não há limite conhecido."""
     if sys.platform != "linux":
         return None
-    quota = _cpu_quota_value(_read("/sys/fs/cgroup/cpu.max"))
-    if quota is not None:
-        return quota
-    try:
-        quota, period = (int(value) for value in (
-            _read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"),
-            _read("/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
-        ))
-    except ValueError:
-        return None
-    return max(1, (quota + period - 1) // period) if quota > 0 and period > 0 else None
+    limits = []
+    for quota_path, period_path, unified in _cgroup_cpu_paths():
+        if unified:
+            quota = _cpu_quota_value(_read(quota_path))
+        else:
+            try:
+                quota_value, period = int(_read(quota_path)), int(_read(period_path))
+            except ValueError:
+                continue
+            quota = (max(1, (quota_value + period - 1) // period)
+                     if quota_value > 0 and period > 0 else None)
+        if quota is not None:
+            limits.append(quota)
+    return min(limits) if limits else None
+
+
+def _cgroup_cpu_paths():
+    """Retorna arquivos de quota CPU do cgroup atual até os ancestrais."""
+    paths = []
+    for line in _read("/proc/self/cgroup").splitlines():
+        try:
+            _hierarchy, controllers, cgroup = line.split(":", 2)
+        except ValueError:
+            continue
+        if not cgroup.startswith("/") or ".." in cgroup.split("/"):
+            continue
+        if controllers == "":
+            mount, unified = "/sys/fs/cgroup", True
+        elif "cpu" in controllers.split(","):
+            mount, unified = "/sys/fs/cgroup/cpu", False
+        else:
+            continue
+        directory = posixpath.normpath(posixpath.join(mount, cgroup.lstrip("/")))
+        root = posixpath.normpath(mount)
+        while directory == root or directory.startswith(root + "/"):
+            if unified:
+                paths.append((posixpath.join(directory, "cpu.max"), None, True))
+            else:
+                paths.append((posixpath.join(directory, "cpu.cfs_quota_us"),
+                              posixpath.join(directory, "cpu.cfs_period_us"), False))
+            if directory == root:
+                break
+            directory = posixpath.dirname(directory)
+    # Fallback para ambientes sem /proc/self/cgroup ou com montagem não padrão.
+    paths.extend((quota, period, unified) for quota, period, unified in (
+        ("/sys/fs/cgroup/cpu.max", None, True),
+        ("/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+         "/sys/fs/cgroup/cpu/cpu.cfs_period_us", False),
+    ))
+    return list(dict.fromkeys(paths))
 
 
 def _cgroup_memory_pairs():
