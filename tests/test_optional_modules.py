@@ -36,6 +36,22 @@ def test_nesting_rejeita_medidas_e_quantidades_invalidas(items):
         nest(items, 20, 20)
 
 
+@pytest.mark.parametrize("items", [
+    [("grande", 10**1000, 1, 1)],
+    [("grande", 1e100, 1, 1)],
+])
+def test_nesting_rejeita_medidas_fora_da_faixa_decimal_com_erro_de_validacao(items):
+    with pytest.raises(ValueError):
+        nest(items, 20, 20)
+
+
+def test_nesting_rejeita_inteiros_enormes_em_largura_da_folha_e_espacamento():
+    with pytest.raises(ValueError, match="Largura da folha"):
+        nest([], 10**1000, 20)
+    with pytest.raises(ValueError, match="espacamento"):
+        nest([], 20, 20, gap_cm=10**1000)
+
+
 def test_bgremove_exige_modelo_local_antes_de_importar_rembg(tmp_path):
     with pytest.raises(ValueError, match='model_path'):
         remove_background('origem', 'destino')
