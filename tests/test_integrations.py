@@ -274,6 +274,18 @@ def test_trello_recibo_corrompido_suspende_download_sem_apagar_registro(tmp_path
     assert ledger.read_text(encoding="utf-8") == '{"corrompido": true}'
 
 
+def test_trello_recibo_acima_do_limite_e_preservado_sem_carregar_json(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    ledger = home / "trello_seen.json"
+    ledger.write_bytes(b" " * (integrations.MAX_TRELLO_SEEN_BYTES + 1))
+
+    with pytest.raises(ValueError, match="excede o limite de 8 MiB"):
+        integrations._load_trello_seen(str(home))
+
+    assert ledger.stat().st_size == integrations.MAX_TRELLO_SEEN_BYTES + 1
+
+
 def test_trello_falha_ao_persistir_nao_marca_id_como_confirmado(
         tmp_path, sample_png, monkeypatch):
     import shutil

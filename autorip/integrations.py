@@ -16,6 +16,7 @@ from .paths import publish_unique_file, safe_filename, sync_directory
 IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 MAX_API_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024
+MAX_TRELLO_SEEN_BYTES = 8 * 1024 * 1024
 # A outbox é lida inteira para reconciliar os destinos confirmados. Limites
 # explícitos evitam que um arquivo corrompido ou uma fila sem drenagem consuma
 # memória e bloqueie o worker de integrações indefinidamente.
@@ -65,10 +66,13 @@ def _trello_seen_path(home):
 def _load_trello_seen(home):
     """Preserva registros invalidos para inspeção, sem repetir downloads em silencio."""
     try:
-        with open(_trello_seen_path(home), encoding="utf-8") as source:
-            stored = json.load(source)
+        with open(_trello_seen_path(home), "rb") as source:
+            raw = source.read(MAX_TRELLO_SEEN_BYTES + 1)
     except FileNotFoundError:
         return []
+    if len(raw) > MAX_TRELLO_SEEN_BYTES:
+        raise ValueError("Registro de anexos Trello excede o limite de 8 MiB; downloads suspensos para evitar duplicacao.")
+    stored = json.loads(raw.decode("utf-8"))
     if (not isinstance(stored, list) or len(stored) > _TRELLO_SEEN_LIMIT
             or any(type(identifier) is not str or not 1 <= len(identifier) <= 128
                    for identifier in stored)
