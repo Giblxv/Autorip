@@ -60,6 +60,17 @@ test('rejeita credenciais, query, fragmento e schemes não HTTP', () => {
   }
 });
 
+test('rejeita porta zero, que não identifica um listener do painel', () => {
+  for (const value of [
+    'http://192.168.1.50:0',
+    'https://rip.example.com:0',
+    'http://[::1]:0',
+  ]) {
+    assert.throws(() => parseServerUrl(value), { message: 'invalid-url' }, value);
+  }
+  assert.doesNotThrow(() => parseServerUrl('http://192.168.1.50:8765'));
+});
+
 test('nome acessível dos endereços recentes anuncia a ação e o destino', () => {
   assert.equal(recentServerLabel('  http://192.168.1.50:8765/  '),
     'Conectar ao servidor http://192.168.1.50:8765/');

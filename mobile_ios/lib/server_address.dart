@@ -38,6 +38,7 @@ class ServerAddress {
         !uri.hasScheme ||
         !uri.hasAuthority ||
         uri.host.isEmpty ||
+        (uri.hasPort && (uri.port < 1 || uri.port > 65535)) ||
         !{'http', 'https'}.contains(uri.scheme.toLowerCase()) ||
         uri.authority.contains('@') ||
         uri.hasQuery ||

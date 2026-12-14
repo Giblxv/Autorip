@@ -61,6 +61,17 @@ void main() {
       }
     });
 
+    test('rejects port zero because it cannot address a panel listener', () {
+      for (final value in <String>[
+        'http://192.168.1.50:0',
+        'https://rip.example.com:0',
+        'http://[::1]:0',
+      ]) {
+        expect(ServerAddress.tryParse(value), isNull, reason: value);
+      }
+      expect(ServerAddress.tryParse('http://192.168.1.50:8765'), isNotNull);
+    });
+
     test('allows only same-origin panel navigation', () {
       final address = ServerAddress.tryParse('http://autorip.local:8765')!;
 

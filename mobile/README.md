@@ -26,7 +26,7 @@ npm run android:debug
 
 O artefato de teste fica em `android/app/build/outputs/apk/debug/app-debug.apk`. O app aceita conexão manual ou leitura do QR de endereço exibido no painel AutoRIP. Ao abrir pela primeira vez, informe o endereço do servidor; o app guarda até cinco endereços recentes localmente e não contém credenciais.
 
-Por segurança, o app aceita HTTP sem criptografia somente para `localhost`, nomes locais (`.local` ou sem ponto), loopback e redes IPv4/IPv6 privadas ou de link-local. Um servidor público deve ser informado com HTTPS; QR codes e endereços manuais que violem essa regra são rejeitados antes de serem salvos ou abertos.
+Por segurança, o app aceita HTTP sem criptografia somente para `localhost`, nomes locais (`.local` ou sem ponto), loopback e redes IPv4/IPv6 privadas ou de link-local. A porta precisa estar entre 1 e 65535; a porta 0 (reservada para listeners efêmeros) é rejeitada. Um servidor público deve ser informado com HTTPS; QR codes e endereços manuais que violem essas regras são rejeitados antes de serem salvos ou abertos.
 
 `npm run build` gera módulos em `public/bundle/`. O leitor de QR e o runtime Capacitor são carregados apenas ao tocar em **Escanear QR**; a abertura para conexão manual não precisa desses módulos. Os comandos `cap:sync` e `android:*` recompilam o JavaScript antes de sincronizar o Android. Não edite os módulos gerados manualmente.
 

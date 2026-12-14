@@ -62,6 +62,9 @@ export function parseServerUrl(value) {
   if (!['http:', 'https:'].includes(scheme) || !url.hostname || url.username || url.password || url.search || url.hash) {
     throw new Error('invalid-url');
   }
+  // URL normaliza a porta padrão, mas preserva uma porta explícita :0.
+  // Porta zero é reservada para listeners efêmeros e não pode alcançar o painel.
+  if (/(?:^|:\/\/)[^/?#]*:0+(?:[/?#]|$)/.test(text)) throw new Error('invalid-url');
   if (scheme === 'http:' && !isLocalHost(url.hostname)) throw new Error('insecure-remote');
   return url;
 }
