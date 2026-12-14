@@ -59,6 +59,17 @@ def test_bgremove_exige_modelo_local_antes_de_importar_rembg(tmp_path):
         remove_background('origem', 'destino', str(tmp_path/'ausente.onnx'))
 
 
+def test_bgremove_rejeita_modelo_vazio_antes_de_importar_rembg(tmp_path, monkeypatch):
+    model = tmp_path / 'vazio.onnx'
+    model.write_bytes(b'')
+    monkeypatch.setitem(sys.modules, 'rembg', SimpleNamespace(
+        new_session=lambda *args, **kwargs: pytest.fail('o modelo não deveria ser carregado'),
+        remove=lambda *args, **kwargs: pytest.fail('a arte não deveria ser carregada')))
+
+    with pytest.raises(ValueError, match='modelo ONNX local está vazio'):
+        remove_background('origem', 'destino', str(model))
+
+
 def test_bgremove_rejeita_origem_ausente_ou_link_antes_de_carregar_modelo(tmp_path, monkeypatch):
     model = tmp_path / 'local.onnx'
     model.write_bytes(b'session mock')

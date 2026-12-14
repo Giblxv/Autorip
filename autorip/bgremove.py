@@ -26,6 +26,8 @@ def remove_background(src: str, dst: str, model_path: str = None, alpha_cut: int
         raise ValueError("Informe model_path com um modelo ONNX local; downloads automaticos sao desativados.")
     if not os.path.isfile(model_path):
         raise FileNotFoundError(model_path)
+    if os.path.getsize(model_path) == 0:
+        raise ValueError("O modelo ONNX local está vazio.")
     if type(alpha_cut) is not int or not 0 <= alpha_cut <= 255:
         raise ValueError("alpha_cut precisa ser inteiro entre 0 e 255.")
     _require_regular_source(src)

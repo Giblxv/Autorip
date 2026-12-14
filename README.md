@@ -129,7 +129,8 @@ com `nest_sheets` e com as chamadas antigas a `nest`; ela ainda usa `rectpack`.
 `autorip.bgremove` é uma biblioteca auxiliar sem ligação ao painel ou à composição
 PRT. Instale `requirements-optional.txt` somente para essas funções opcionais.
 A remoção de fundo exige `model_path` apontando para um modelo ONNX local
-compatível; o AutoRIP não baixa modelos automaticamente. As imagens temporárias
+compatível e não vazio; o AutoRIP não baixa modelos automaticamente e recusa
+arquivos de modelo vazios antes de inicializar o runtime. As imagens temporárias
 usadas na inferência são fechadas mesmo quando ela falha.
 
 ## Histórico recente
