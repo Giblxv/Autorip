@@ -41,6 +41,26 @@ def test_auto_pack_rejeita_item_largo_demais(tmp_path):
         auto_pack([make_item(info, 57)], sheet_width_cm=57, margin_cm=1)
 
 
+def test_opcoes_textuais_sao_normalizadas_antes_do_empacotamento_e_svg():
+    from autorip.layout import LayoutItem
+    item = LayoutItem("a", "arte", "", 10, 10, 2, 3)
+    packed = auto_pack([item], sheet_width_cm="10", margin_cm="1", gap_cm="0")
+    svg = layout_to_svg(iter(packed), sheet_width_cm="10", margin_cm="1", gap_cm="0")
+    assert 'viewBox="0 0 10 5"' in svg
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"sheet_width_cm": None}, {"sheet_width_cm": True},
+    {"margin_cm": None}, {"margin_cm": True},
+    {"gap_cm": None}, {"gap_cm": True},
+])
+def test_opcoes_da_folha_rejeitam_tipo_ambiguo_com_value_error(kwargs):
+    from autorip.layout import LayoutItem
+    item = LayoutItem("a", "arte", "", 10, 10, 2, 3)
+    with pytest.raises(ValueError):
+        auto_pack([item], **kwargs)
+
+
 @pytest.mark.parametrize("field", ["width_cm", "height_cm", "x_cm", "y_cm"])
 @pytest.mark.parametrize("value", ["inválido", True, None])
 def test_auto_pack_rejeita_dimensoes_e_posicoes_nao_numericas(field, value):

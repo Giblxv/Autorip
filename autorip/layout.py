@@ -19,6 +19,34 @@ DEFAULT_MARGIN_CM = 0.20
 DEFAULT_GAP_CM = 0.20
 
 
+def _number(value, label, *, minimum=None, strict_minimum=False):
+    """Converte uma opção numérica sem aceitar bool, infinito ou texto vazio."""
+    if isinstance(value, bool):
+        raise ValueError(f"{label} precisa ser um número.")
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{label} precisa ser um número finito.") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{label} precisa ser um número finito.")
+    if minimum is not None and (value <= minimum if strict_minimum else value < minimum):
+        qualifier = "maior" if strict_minimum else "maior ou igual"
+        raise ValueError(f"{label} precisa ser {qualifier} a {minimum:g}.")
+    return value
+
+
+def _sheet_options(sheet_width_cm, margin_cm, gap_cm):
+    """Normaliza opções compartilhadas pelo empacotador e pelo preview."""
+    width = _number(sheet_width_cm, "A largura da folha", minimum=0, strict_minimum=True)
+    margin = _number(margin_cm, "A margem", minimum=0)
+    gap = _number(gap_cm, "O espaçamento", minimum=0)
+    if width > MAX_SHEET_WIDTH_CM:
+        raise ValueError(f"A largura da folha deve ficar entre 0 e {MAX_SHEET_WIDTH_CM:g} cm.")
+    if margin * 2 >= width:
+        raise ValueError("A margem da folha é inválida.")
+    return width, margin, gap
+
+
 @dataclass
 class ImageInfo:
     path: str
@@ -118,6 +146,8 @@ def proportional_size(info: ImageInfo, width_cm: float | None = None,
                       height_cm: float | None = None,
                       max_width_cm: float = MAX_SHEET_WIDTH_CM) -> tuple[float, float]:
     """Calcula tamanho proporcional, priorizando largura quando informada."""
+    max_width_cm = _number(max_width_cm, "A largura máxima da folha", minimum=0,
+                           strict_minimum=True)
     if max_width_cm <= 0 or not math.isfinite(max_width_cm):
         raise ValueError("A largura máxima da folha precisa ser positiva.")
     ratio = info.height_cm / info.width_cm if info.width_cm > 0 else info.height_px / info.width_px
@@ -153,12 +183,7 @@ def _dimensions(item: LayoutItem):
 
 def validate_items(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEET_WIDTH_CM,
                    margin_cm: float = DEFAULT_MARGIN_CM):
-    sheet_width_cm = float(sheet_width_cm)
-    margin_cm = float(margin_cm)
-    if not math.isfinite(sheet_width_cm) or sheet_width_cm <= 0 or sheet_width_cm > MAX_SHEET_WIDTH_CM:
-        raise ValueError(f"A largura da folha deve ficar entre 0 e {MAX_SHEET_WIDTH_CM:g} cm.")
-    if not math.isfinite(margin_cm) or margin_cm < 0 or margin_cm * 2 >= sheet_width_cm:
-        raise ValueError("A margem da folha é inválida.")
+    sheet_width_cm, margin_cm, _ = _sheet_options(sheet_width_cm, margin_cm, 0)
     normalized = [item.normalized() for item in items]
     for item in normalized:
         width, _ = _dimensions(item)
@@ -170,9 +195,7 @@ def validate_items(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEE
 def auto_pack(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEET_WIDTH_CM,
               margin_cm: float = DEFAULT_MARGIN_CM, gap_cm: float = DEFAULT_GAP_CM) -> list[LayoutItem]:
     """Empacota por faixas, preservando dimensões e evitando sobreposição."""
-    gap_cm = float(gap_cm)
-    if not math.isfinite(gap_cm) or gap_cm < 0:
-        raise ValueError("O espaçamento precisa ser zero ou positivo.")
+    sheet_width_cm, margin_cm, gap_cm = _sheet_options(sheet_width_cm, margin_cm, gap_cm)
     ordered = validate_items(items, sheet_width_cm, margin_cm)
     x = margin_cm
     y = margin_cm
@@ -195,6 +218,8 @@ def auto_pack(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEET_WID
 
 def sheet_height(items: Iterable[LayoutItem], margin_cm: float = DEFAULT_MARGIN_CM,
                  gap_cm: float = DEFAULT_GAP_CM) -> float:
+    margin_cm = _number(margin_cm, "A margem", minimum=0)
+    _number(gap_cm, "O espaçamento", minimum=0)
     max_bottom = float(margin_cm)
     for item in items:
         _, height = _dimensions(item)
@@ -210,6 +235,7 @@ def layout_to_svg(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEET
     o SVG use as mesmas cópias normalizadas (inclusive rotações numéricas)
     que passaram pela validação.
     """
+    sheet_width_cm, margin_cm, gap_cm = _sheet_options(sheet_width_cm, margin_cm, gap_cm)
     items = validate_items(list(items), sheet_width_cm, margin_cm)
     height = max(sheet_height(items, margin_cm, gap_cm), margin_cm * 2)
     def esc(value):
