@@ -128,7 +128,7 @@ def request_json(url, body, headers, timeout, opener):
         raise ValueError("Resposta da API acima do limite de 4 MiB.")
     try:
         data=json.loads(raw)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         raise ValueError("O provedor retornou uma resposta inválida.") from None
     if not isinstance(data, dict):
         raise ValueError("O provedor retornou uma resposta inválida.")

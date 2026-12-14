@@ -181,6 +181,17 @@ def test_timeout_durante_leitura_da_resposta_tem_diagnostico_proprio():
     assert response.closed
 
 
+def test_json_remoto_com_aninhamento_excessivo_vira_resposta_invalida():
+    class DeepResponse(io.BytesIO):
+        headers = {}
+
+    response = DeepResponse(b"{" * 2000 + b"0" + b"}" * 2000)
+    opener = SimpleNamespace(open=lambda *args, **kwargs: response)
+    with pytest.raises(ValueError, match="resposta inválida"):
+        ai_accounts.ask(accounts()[0], "system", "prompt", 10, opener)
+    assert response.closed
+
+
 def test_chave_anthropic_anterior_tambem_participa_da_rotacao(monkeypatch):
     opener = Opener({"content": [{"type": "text", "text": "Sugestão"}]})
     monkeypatch.setattr(agent.urllib.request, "build_opener", lambda *args: opener)
