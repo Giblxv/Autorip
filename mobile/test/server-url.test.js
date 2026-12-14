@@ -20,6 +20,8 @@ test('aceita loopback, rede privada e IPv6 local', () => {
     'http://[::1]:8765',
     'http://[fd00::10]:8765',
     'http://[fe80::10]:8765',
+    'http://[::ffff:c0a8:102]:8765',
+    'http://[::ffff:7f00:1]:8765',
   ]) {
     assert.doesNotThrow(() => parseServerUrl(value), value);
   }
@@ -30,10 +32,20 @@ test('exige HTTPS para hosts públicos e redes compartilhadas', () => {
     'http://198.51.100.20:8765',
     'http://autorip.example.com:8765',
     'http://100.64.0.1:8765',
+    'http://[::ffff:c633:6414]:8765',
+    'http://[2001:4860:4860::8888]:8765',
   ]) {
     assert.throws(() => parseServerUrl(value), { message: 'insecure-remote' }, value);
   }
   assert.doesNotThrow(() => parseServerUrl('https://rip.example.com'));
+});
+
+test('reconhece IPv4-mapeado-em-IPv6 sem confiar em mapeamentos públicos', () => {
+  assert.equal(isLocalHost('::ffff:c0a8:102'), true);
+  assert.equal(isLocalHost('::ffff:7f00:1'), true);
+  assert.equal(isLocalHost('::ffff:c633:6414'), false);
+  assert.equal(isLocalHost('::ffff:6440:1'), false); // 100.64.0.1, compartilhado
+  assert.equal(isLocalHost('2001:4860:4860::8888'), false);
 });
 
 test('rejeita credenciais, query, fragmento e schemes não HTTP', () => {

@@ -35,6 +35,11 @@ function isPrivateIpv6(host) {
   const bytes = ipv6Bytes(host);
   if (!bytes) return false;
   const loopback = bytes.slice(0, 15).every(byte => byte === 0) && bytes[15] === 1;
+  // Sistemas podem expor um destino IPv4 como IPv4-mapeado-em-IPv6.
+  // Reutilize a allowlist IPv4: o prefixo mapeado também pode conter IP público.
+  const mappedIpv4 = bytes.slice(0, 10).every(byte => byte === 0) &&
+    bytes[10] === 0xff && bytes[11] === 0xff;
+  if (mappedIpv4 && isPrivateIpv4(bytes.slice(12).join('.'))) return true;
   const uniqueLocal = (bytes[0] & 0xfe) === 0xfc;
   const linkLocal = bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80;
   return loopback || uniqueLocal || linkLocal;
@@ -42,7 +47,8 @@ function isPrivateIpv6(host) {
 
 export function isLocalHost(host) {
   const normalized = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (normalized === 'localhost' || normalized.endsWith('.local') || !normalized.includes('.')) return true;
+  if (normalized === 'localhost' || normalized.endsWith('.local') ||
+      (!normalized.includes('.') && !normalized.includes(':'))) return true;
   return isPrivateIpv4(normalized) || isPrivateIpv6(normalized);
 }
 
