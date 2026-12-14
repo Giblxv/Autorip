@@ -3,12 +3,21 @@ import math
 import os
 import posixpath
 import sys
-from pathlib import Path
+
+
+# Os arquivos consultados em /proc e cgroup são pequenos arquivos de estado.
+# Uma montagem anômala não deve permitir que a detecção de recursos leia uma
+# quantidade arbitrária de dados durante a inicialização do RIP.
+MAX_RESOURCE_FILE_BYTES = 64 * 1024
 
 
 def _read(path):
     try:
-        return Path(path).read_text(encoding="ascii").strip()
+        with open(path, "rb") as source:
+            raw = source.read(MAX_RESOURCE_FILE_BYTES + 1)
+        if len(raw) > MAX_RESOURCE_FILE_BYTES:
+            return ""
+        return raw.decode("ascii").strip()
     except (OSError, UnicodeError):
         return ""
 

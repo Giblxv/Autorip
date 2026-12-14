@@ -9,6 +9,20 @@ from autorip import engine, resources
 from autorip.config import Settings
 
 
+def test_leitura_de_recurso_rejeita_arquivo_acima_do_limite(tmp_path):
+    path = tmp_path / "recurso"
+    path.write_bytes(b"x" * (resources.MAX_RESOURCE_FILE_BYTES + 1))
+
+    assert resources._read(path) == ""
+
+
+def test_leitura_de_recurso_preserva_ascii_valido(tmp_path):
+    path = tmp_path / "recurso"
+    path.write_bytes(b"  350000 100000\n")
+
+    assert resources._read(path) == "350000 100000"
+
+
 def test_recursos_linux_com_quota_e_ram_do_container(monkeypatch):
     files = {"/sys/fs/cgroup/cpu.max": "350000 100000",
              "/proc/meminfo": "MemAvailable: 33554432 kB",
