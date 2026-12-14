@@ -469,6 +469,38 @@ def test_req_reconhece_json_com_whitespace(monkeypatch):
     assert integrations._req("https://example.invalid/") == [{"id": "card"}]
 
 
+@pytest.mark.parametrize("value", ["١", "２", "²", "12.0", "-1", "1, 1"])
+def test_content_length_de_integracao_exige_decimal_ascii(value):
+    with pytest.raises(ValueError, match="Content-Length"):
+        integrations._content_length(value, integrations.MAX_API_RESPONSE_BYTES)
+
+
+def test_content_length_de_integracao_nao_converte_inteiro_gigante():
+    value = "9" * 10000
+    assert integrations._content_length(value, integrations.MAX_API_RESPONSE_BYTES) == integrations.MAX_API_RESPONSE_BYTES + 1
+
+
+def test_req_rejeita_content_length_malformado_antes_de_ler_corpo(monkeypatch):
+    import io
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": "１２３"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    class Opener:
+        def open(self, request, timeout):
+            return Response(b"{}")
+
+    monkeypatch.setattr(integrations.urllib.request, "build_opener", lambda *_args: Opener())
+    with pytest.raises(ValueError, match="Content-Length"):
+        integrations._req("https://example.invalid/")
+
+
 def test_trello_falha_de_publicacao_nao_registra_anexo_como_baixado(
         tmp_path, sample_png, monkeypatch):
     import shutil

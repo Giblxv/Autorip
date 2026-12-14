@@ -28,6 +28,19 @@ _TRELLO_SEEN_LIMIT = 10000  # evita crescimento infinito do registro de anexos
 OUTBOX_COUNT_CACHE_SECONDS = 5.0
 
 
+def _content_length(value, limit):
+    """Valida Content-Length como decimal ASCII sem converter inteiros gigantes."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
+        raise ValueError("Content-Length da integracao invalido.")
+    digits = value.lstrip("0") or "0"
+    limit_digits = str(limit)
+    if len(digits) > len(limit_digits):
+        return limit + 1
+    return int(digits)
+
+
 class TrelloMetrics:
     """Contadores locais do importador Trello, sem payload ou cardinalidade alta."""
 
@@ -99,7 +112,7 @@ def _req(url, data=None, headers=None, method=None, timeout=20):
     opener = urllib.request.build_opener(_NoRedirect())
     with opener.open(request, timeout=timeout) as response:
         length = response.headers.get("Content-Length")
-        if length and length.isdigit() and int(length) > MAX_API_RESPONSE_BYTES:
+        if (length := _content_length(length, MAX_API_RESPONSE_BYTES)) is not None and length > MAX_API_RESPONSE_BYTES:
             raise ValueError("Resposta da integracao excede o limite de 16 MiB.")
         raw = response.read(MAX_API_RESPONSE_BYTES + 1)
     if len(raw) > MAX_API_RESPONSE_BYTES:
@@ -257,7 +270,8 @@ def _download_attachment(url, path, headers, timeout=120, allow_loopback=False):
         if not _allowed_attachment_url(response.geturl(), allow_loopback=allow_loopback):
             raise ValueError("Redirecionamento do anexo para host nao permitido.")
         content_length = response.headers.get("Content-Length")
-        if content_length and content_length.isdigit() and int(content_length) > MAX_ATTACHMENT_BYTES:
+        if ((content_length := _content_length(content_length, MAX_ATTACHMENT_BYTES)) is not None
+                and content_length > MAX_ATTACHMENT_BYTES):
             raise ValueError("Anexo Trello excede 200 MiB.")
         total = 0
         with open(path, "wb") as target:
