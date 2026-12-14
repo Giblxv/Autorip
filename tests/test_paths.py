@@ -132,6 +132,33 @@ def test_move_entre_volumes_detecta_alteracao_de_ctime_mesmo_com_tamanho_e_mtime
     assert not list(folder.glob("*.part"))
 
 
+def test_move_cross_volume_preserva_origem_alterada_apos_publicacao(tmp_path, monkeypatch):
+    source = tmp_path / "origem.bin"
+    folder = tmp_path / "destino"
+    folder.mkdir()
+    source.write_bytes(b"conteudo original")
+    original_rename = paths._rename_unique
+    forced_cross_device = False
+
+    def publish_then_mutate(src, preferred):
+        nonlocal forced_cross_device
+        if os.path.abspath(src) == os.path.abspath(source):
+            forced_cross_device = True
+            raise OSError(errno.EXDEV, "cross-device")
+        destination = original_rename(src, preferred)
+        if forced_cross_device:
+            source.write_bytes(b"conteudo alterado")
+        return destination
+
+    monkeypatch.setattr(paths, "_rename_unique", publish_then_mutate)
+    with pytest.raises(RuntimeError, match="alterada durante o arquivamento"):
+        move_unique(source, folder)
+
+    assert source.read_bytes() == b"conteudo alterado"
+    assert not list(folder.glob("*.bin"))
+    assert not list(folder.glob("*.part"))
+
+
 def test_move_nao_substitui_arquivo_criado_durante_publicacao(monkeypatch, tmp_path):
     source = tmp_path / "origem.png"
     folder = tmp_path / "destino"

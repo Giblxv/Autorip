@@ -404,10 +404,23 @@ def move_unique(source, folder, name=None):
                 raise RuntimeError("A origem foi alterada durante o arquivamento.")
             shutil.copystat(source, temporary, follow_symlinks=False)
             destination = _rename_unique(temporary, preferred)
+            destination_stat = os.lstat(destination)
+            try:
+                current = os.stat(source, follow_symlinks=False)
+            except OSError:
+                _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
+                raise
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns,
+                    before.st_ctime_ns) != (
+                    current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns,
+                    current.st_ctime_ns):
+                _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
+                raise RuntimeError("A origem foi alterada durante o arquivamento.")
         finally:
             try: os.remove(temporary)
             except OSError: pass
-    destination_stat = os.lstat(destination)
+    else:
+        destination_stat = os.lstat(destination)
     try:
         os.remove(source)
     except OSError:
