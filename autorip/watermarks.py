@@ -53,35 +53,36 @@ class WatermarkCache:
             image.close()
 
     def get(self, path, bounds, loader):
-        identity = _identity(path)
-        key = (identity, tuple(bounds))
-        with self._lock:
-            cached = self._images.get(key)
-            if cached is not None:
-                previous, created = cached
-                if time.monotonic() - created < WATERMARK_CACHE_SECONDS:
-                    self._images.move_to_end(key)
-                    return previous.copy()
-                self._images.pop(key)
-                self._bytes -= previous.width * previous.height * 4
-                previous.close()
-            pending = self._pending.get(key)
-            if pending is None:
-                pending = _PendingDecode()
-                self._pending[key] = pending
-                owner = True
-                generation = self._generation
-            else:
-                owner = False
-        if not owner:
+        while True:
+            identity = _identity(path)
+            key = (identity, tuple(bounds))
+            with self._lock:
+                cached = self._images.get(key)
+                if cached is not None:
+                    previous, created = cached
+                    if time.monotonic() - created < WATERMARK_CACHE_SECONDS:
+                        self._images.move_to_end(key)
+                        return previous.copy()
+                    self._images.pop(key)
+                    self._bytes -= previous.width * previous.height * 4
+                    previous.close()
+                pending = self._pending.get(key)
+                if pending is None:
+                    pending = _PendingDecode()
+                    self._pending[key] = pending
+                    owner = True
+                    generation = self._generation
+                else:
+                    owner = False
+            if owner:
+                break
             pending.done.wait()
             if pending.error is not None:
                 raise pending.error
             # O proprietário pode ter recusado o cache porque o arquivo mudou
             # durante a leitura ou porque a miniatura excede o orçamento. Nesse
-            # caso, faça a consulta normal novamente em vez de compartilhar um
-            # Image que o consumidor concorrente poderia fechar.
-            return self.get(path, bounds, loader)
+            # caso, repita a consulta sem acumular chamadas recursivas e sem
+            # compartilhar um Image que o consumidor concorrente poderia fechar.
         # Preserve a abertura por caminho: TIFF RGBA pode usar um caminho de
         # decode diferente quando recebe um objeto de arquivo em vez do nome.
         try:

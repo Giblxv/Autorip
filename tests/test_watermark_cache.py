@@ -189,6 +189,28 @@ def test_marca_preparada_acima_do_orcamento_continua_funcionando(tmp_path,monkey
     assert len(calls)==2 and not cache._images and cache._bytes==0
 
 
+def test_waiters_repetem_iterativamente_quando_resultado_nao_cabe_no_cache(tmp_path,monkeypatch):
+    path=tmp_path/'mark.png';write_mark(path)
+    monkeypatch.setattr(watermarks,'MAX_WATERMARK_CACHE_BYTES',1)
+    cache=watermarks.WatermarkCache();started=threading.Event();release=threading.Event()
+    calls=[]
+
+    def load(source,bounds,**kwargs):
+        calls.append(True)
+        if len(calls)==1:
+            started.set();assert release.wait(timeout=10)
+        return server._load_thumbnail(source,bounds,**kwargs)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures=[pool.submit(cache.get,path,(16,16),load) for _ in range(8)]
+        assert started.wait(timeout=10)
+        release.set()
+        images=[future.result(timeout=10) for future in futures]
+    assert all(image.size==(16,12) for image in images)
+    assert not cache._images and cache._bytes==0
+    for image in images:image.close()
+
+
 def test_expiracao_independe_de_metadados_e_nao_estende_vida_em_hits(tmp_path,monkeypatch):
     path=tmp_path/'mark.png';write_mark(path)
     clock=[10.0];monkeypatch.setattr(watermarks,'time',SimpleNamespace(monotonic=lambda:clock[0]))
