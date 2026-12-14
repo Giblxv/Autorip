@@ -176,8 +176,14 @@ def ask(account, system, prompt, timeout, opener):
                           "agent_profile":model,"share_visibility":"private","locale":"pt-BR"},
                           {"x-manus-api-key":key},timeout,opener)
         url=data.get("task_url", "")
-        parsed=urllib.parse.urlsplit(url) if isinstance(url,str) else None
-        if not data.get("ok") or not parsed or parsed.scheme!="https" or parsed.hostname not in ("manus.im","manus.ai") or parsed.username or parsed.password:
+        try:
+            parsed = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+            port = parsed.port if parsed else None
+        except ValueError:
+            parsed, port = None, None
+        if (not data.get("ok") or not parsed or parsed.scheme != "https"
+                or parsed.hostname not in ("manus.im", "manus.ai")
+                or parsed.username or parsed.password or port is not None):
             raise RuntimeError("O Manus não confirmou a criação da tarefa.")
         return "Pesquisa criada no Manus. A tarefa é assíncrona; acompanhe o resultado na sua conta:\n"+url
     if provider=="gemini":

@@ -125,7 +125,14 @@ def test_manus_cria_tarefa_privada_assincrona_sem_afirmar_resultado_pronto():
     assert "assíncrona" in result and "https://manus.im/app/task-123" in result
 
 
-@pytest.mark.parametrize("url", ["http://manus.im/app/x", "https://evil.example/x", "https://secret@manus.im/x"])
+@pytest.mark.parametrize("url", [
+    "http://manus.im/app/x",
+    "https://evil.example/x",
+    "https://secret@manus.im/x",
+    "https://manus.im:8443/app/x",
+    "https://manus.im:not-a-port/app/x",
+    "https://[invalid/app/x",
+])
 def test_manus_rejeita_endereco_de_tarefa_inseguro(url):
     with pytest.raises(RuntimeError, match="não confirmou"):
         ai_accounts.ask(accounts("manus")[0], "s", "p", 10, Opener({"ok": True, "task_url": url}))
