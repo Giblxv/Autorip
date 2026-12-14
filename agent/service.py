@@ -13,9 +13,13 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Mapping
 
 from . import print_agent as core
+
+HISTORY_READ_ATTEMPTS = 3
+HISTORY_READ_TIMEOUT_SECONDS = 0.5
 
 
 def defaults(config_path: Path) -> dict:
@@ -202,13 +206,30 @@ class AgentService:
             previous.close()
 
     def _history(self,values):
+        """Lê o histórico mesmo durante um checkpoint/commit curto do WAL."""
         try:
             path=Path(values["state_db"]).expanduser().resolve()
             if not path.exists():self.update(jobs=[]);return
-            with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=.1)) as connection:
-                connection.row_factory=sqlite3.Row
-                rows=connection.execute("SELECT id,filename,state,attempts,error,updated_at FROM jobs ORDER BY updated_at DESC,id DESC LIMIT 200").fetchall()
-                self.update(jobs=[dict(row) for row in rows])
+            for attempt in range(HISTORY_READ_ATTEMPTS):
+                try:
+                    with closing(sqlite3.connect(
+                            path.as_uri()+"?mode=ro", uri=True,
+                            timeout=HISTORY_READ_TIMEOUT_SECONDS)) as connection:
+                        # O timeout da conexão cobre novas tentativas do busy
+                        # handler; deixar explícito também funciona com drivers
+                        # que redefinem o pragma ao abrir uma URI somente leitura.
+                        connection.execute(
+                            f"PRAGMA busy_timeout={int(HISTORY_READ_TIMEOUT_SECONDS * 1000)}")
+                        connection.row_factory=sqlite3.Row
+                        rows=connection.execute("SELECT id,filename,state,attempts,error,updated_at FROM jobs ORDER BY updated_at DESC,id DESC LIMIT 200").fetchall()
+                    self.update(jobs=[dict(row) for row in rows])
+                    return
+                except sqlite3.OperationalError as exc:
+                    message=str(exc).lower()
+                    transient = "locked" in message or "busy" in message
+                    if not transient or attempt + 1 >= HISTORY_READ_ATTEMPTS:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
         except (sqlite3.Error,ValueError,OSError,TypeError,KeyError):
             self.message("Histórico indisponível no momento; será atualizado ao iniciar.")
 

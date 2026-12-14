@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent import print_agent as core
+import agent.service as service_module
 from agent.service import AgentService,defaults
 
 
@@ -304,3 +305,42 @@ def test_falha_no_log_em_disco_nao_impede_monitoramento(config_file, monkeypatch
         assert any("operação continuará sem log em disco" in line for line in snapshot["logs"])
     finally:
         shutdown(service)
+
+
+def test_historico_tenta_bloqueio_transitorio_do_wal(tmp_path, monkeypatch):
+    database = tmp_path / "print-state.sqlite3"
+    database.write_bytes(b"placeholder")
+    attempts = []
+    sleeps = []
+    loaded = []
+
+    class Connection:
+        row_factory = None
+
+        def execute(self, statement):
+            if statement.startswith("SELECT") and len(attempts) == 1:
+                raise service_module.sqlite3.OperationalError("database is locked")
+            return self
+
+        def fetchall(self):
+            return [{"id": 1, "filename": "arte.PRT", "state": "concluido",
+                     "attempts": 1, "error": None, "updated_at": "agora"}]
+
+        def close(self):
+            pass
+
+    def connect(*_args, **_kwargs):
+        attempts.append(True)
+        return Connection()
+
+    worker = object.__new__(AgentService)
+    worker.update = lambda **values: loaded.append(values["jobs"])
+    worker.message = lambda message: pytest.fail(message)
+    monkeypatch.setattr(service_module.sqlite3, "connect", connect)
+    monkeypatch.setattr(service_module.time, "sleep", sleeps.append)
+
+    worker._history({"state_db": str(database)})
+
+    assert len(attempts) == 2
+    assert sleeps == [0.05]
+    assert loaded[0][0]["filename"] == "arte.PRT"
