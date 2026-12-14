@@ -17,9 +17,13 @@ from .engine import Rip
 from . import engine
 
 
-def _configure_worker(cpus):
+def _configure_worker(cpus, worker_count=1):
     # Não multiplique a paralelização entre processos por todas as CPUs de novo.
     engine.RENDER_WORKERS_MAX = cpus
+    # Cada processo vê a mesma RAM livre do host. Divida o orçamento do RIP
+    # entre os processos para que a soma dos workers não reserve N vezes a RAM.
+    memory_budget = engine._memory_budget
+    engine._memory_budget = lambda: memory_budget() // worker_count
 
 
 def _process_one(payload):
@@ -82,5 +86,5 @@ def process_files(
     context = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=workers, mp_context=context,
                              initializer=_configure_worker,
-                             initargs=(max(1, cpus // workers),)) as pool:
+                             initargs=(max(1, cpus // workers), workers)) as pool:
         return list(pool.map(_process_one, payloads))

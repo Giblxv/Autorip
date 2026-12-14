@@ -70,7 +70,7 @@ def test_processpool_limita_workers_ao_numero_de_tarefas(tmp_path, monkeypatch):
 
     class FakeExecutor:
         def __init__(self, max_workers, **kwargs):
-            workers_seen.append(max_workers)
+            workers_seen.append((max_workers, kwargs["initargs"]))
 
         def __enter__(self):
             return self
@@ -84,7 +84,17 @@ def test_processpool_limita_workers_ao_numero_de_tarefas(tmp_path, monkeypatch):
     monkeypatch.setattr(experimental_processpool, "ProcessPoolExecutor", FakeExecutor)
     monkeypatch.setattr(experimental_processpool.engine, "_available_cpu_count", lambda: 8)
     process_files(["um.png", "dois.png"], Settings(), tmp_path / "out", max_workers=50)
-    assert workers_seen == [2]
+    assert workers_seen == [(2, (4, 2))]
+
+
+def test_worker_divide_orcamento_de_ram_pelo_total_de_processos(monkeypatch):
+    monkeypatch.setattr(experimental_processpool.engine, "_memory_budget", lambda: 800)
+    monkeypatch.setattr(experimental_processpool.engine, "RENDER_WORKERS_MAX", None)
+
+    experimental_processpool._configure_worker(3, 4)
+
+    assert experimental_processpool.engine.RENDER_WORKERS_MAX == 3
+    assert experimental_processpool.engine._memory_budget() == 200
 
 
 def test_processpool_nao_sobrescreve_stems_iguais_ou_saida_existente(tmp_path):
