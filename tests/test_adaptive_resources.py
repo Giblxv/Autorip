@@ -20,6 +20,16 @@ def test_recursos_linux_com_quota_e_ram_do_container(monkeypatch):
     assert resources.available_memory() == 5 * 1024**3
 
 
+def test_memavailable_negativo_e_ignorado_em_favor_do_limite_cgroup(monkeypatch):
+    files = {"/proc/meminfo": "MemAvailable: -1 kB",
+             "/sys/fs/cgroup/memory.max": str(8 * 1024**3),
+             "/sys/fs/cgroup/memory.current": str(3 * 1024**3)}
+    monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_read", lambda path: files.get(path, ""))
+
+    assert resources.available_memory() == 5 * 1024**3
+
+
 def test_recursos_v1_e_limite_de_ram_ja_esgotado(monkeypatch):
     files = {"/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "150000",
              "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000",

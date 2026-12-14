@@ -179,7 +179,9 @@ def available_memory():
         for line in _read("/proc/meminfo").splitlines():
             if line.startswith("MemAvailable:"):
                 try:
-                    limits.append(int(line.split()[1]) * 1024)
+                    available_kib = int(line.split()[1])
+                    if available_kib >= 0:
+                        limits.append(available_kib * 1024)
                 except (ValueError, IndexError):
                     pass
                 break
