@@ -1,8 +1,9 @@
 """Atualizador opcional do AutoRIP baseado em releases do GitHub.
 
 O atualizador só aceita a API/release do repositório configurado, baixa o
-instalador e confirma seu SHA-256 antes de executá-lo. Em código-fonte ou modo
-offline ele não faz chamadas externas.
+instalador e confirma seu SHA-256. Ele nunca instala sozinho: o painel avisa
+que há versão nova e o instalador só roda quando o operador aceita
+(``install_staged``). Em código-fonte ou modo offline não faz chamadas externas.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ MAX_JSON_BYTES = 2 * 1024 * 1024
 # download abortar. O SHA-256 do manifesto continua obrigatório.
 MAX_INSTALLER_BYTES = 512 * 1024 * 1024
 CHECK_INTERVAL_SECONDS = 24 * 60 * 60
+RECHECK_SECONDS = 6 * 60 * 60          # com o programa aberto, procura de novo a cada 6 h
+RELEASE_PAGE = f"https://github.com/{REPOSITORY}/releases/tag/{{tag}}"
 _ALLOWED_DOWNLOAD_HOSTS = {
     "github.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com",
     "release-assets.githubusercontent.com",
@@ -194,12 +197,53 @@ def _write_state(home, value):
         raise
 
 
+def _read_state(home):
+    try:
+        with open(_state_path(home), encoding="utf-8") as source:
+            value = json.load(source)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _inside_updates(home, path):
+    """O instalador guardado só vale (e só é apagado) dentro de <home>/updates."""
+    folder = os.path.realpath(os.path.join(home, "updates"))
+    return os.path.dirname(os.path.realpath(path)) == folder
+
+
+def pending_update(home, current_version):
+    """Atualização já baixada e conferida, mais nova que a versão atual, ou None.
+
+    Se a versão pendente já está instalada (ou é mais velha), o instalador
+    guardado é apagado e o estado esquecido.
+    """
+    state = _read_state(home)
+    path, tag, digest = state.get("pending"), state.get("version"), state.get("sha256")
+    if not (isinstance(path, str) and isinstance(digest, str) and _safe_release_tag(tag)) or not _inside_updates(home, path):
+        return None
+    if _version(tag) <= _version(current_version):
+        try: os.remove(path)
+        except OSError: pass
+        for key in ("pending", "version", "sha256"):
+            state.pop(key, None)
+        try: _write_state(home, state)
+        except OSError: pass
+        return None
+    if not os.path.isfile(path):
+        return None
+    return {"pending": path, "version": tag, "sha256": digest, "notes_url": RELEASE_PAGE.format(tag=tag)}
+
+
 def stage_latest(home, current_version, *, offline=False, force=False, log=lambda _message: None):
     """Baixa e prepara o instalador; retorna estado ou None. Nunca executa sozinho."""
     if offline or not getattr(__import__("sys"), "frozen", False):
         return None
     state_file = _state_path(home)
+    staged = pending_update(home, current_version)
     if not force:
+        if staged:
+            return staged
         try:
             with open(state_file, encoding="utf-8") as source:
                 previous = json.load(source)
@@ -221,6 +265,11 @@ def stage_latest(home, current_version, *, offline=False, force=False, log=lambd
         if release["version"] <= _version(current_version):
             _write_state(home, checked)
             return None
+        if staged and _version(staged["version"]) == release["version"]:
+            # A mesma versão já está baixada e conferida: não baixa de novo.
+            checked.update({"pending": staged["pending"], "version": staged["version"], "sha256": staged["sha256"]})
+            _write_state(home, checked)
+            return staged
         update_dir = os.path.join(home, "updates")
         os.makedirs(update_dir, mode=0o700, exist_ok=True)
         manifest_path = os.path.join(update_dir, ".SHA256SUMS.txt.part")
@@ -242,8 +291,8 @@ def stage_latest(home, current_version, *, offline=False, force=False, log=lambd
         except OSError: pass
         checked.update({"pending": final_path, "version": release["tag"], "sha256": expected})
         _write_state(home, checked)
-        log(f"Atualização AutoRIP {release['tag']} preparada; reinicie para instalar.")
-        return checked
+        log(f"Atualização AutoRIP {release['tag']} baixada e conferida; o painel pede para instalar.")
+        return dict(checked, notes_url=RELEASE_PAGE.format(tag=release["tag"]))
     except Exception as exc:
         for path in (manifest_path, installer_path):
             try:
@@ -251,10 +300,13 @@ def stage_latest(home, current_version, *, offline=False, force=False, log=lambd
                     os.remove(path)
             except OSError: pass
         checked["error"] = type(exc).__name__
+        if staged:
+            # Falha de rede não apaga a atualização já baixada.
+            checked.update({"pending": staged["pending"], "version": staged["version"], "sha256": staged["sha256"]})
         try: _write_state(home, checked)
         except OSError: pass
-        log(f"Atualização automática indisponível ({type(exc).__name__}).")
-        return None
+        log(f"Procura de atualização indisponível ({type(exc).__name__}).")
+        return staged
 
 
 def install_staged(state, *, log=lambda _message: None):
@@ -270,6 +322,9 @@ def install_staged(state, *, log=lambda _message: None):
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     if digest.hexdigest() != expected:
+        # Arquivo alterado depois de conferido: apaga para a próxima procura baixar de novo.
+        try: os.remove(path)
+        except OSError: pass
         log("Atualização pendente descartada: SHA-256 não confere.")
         return False
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)

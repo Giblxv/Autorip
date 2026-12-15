@@ -1,4 +1,4 @@
-# AutoRIP 0.8.109 — automação de pré-impressão DTF / DTF UV
+# AutoRIP 0.8.110 — automação de pré-impressão DTF / DTF UV
 
 O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte cores, prepara a base branca e gera arquivos `.PRT` para fluxo com PrintExp. Ele não substitui o software/driver do fabricante e **o formato PRT deste projeto foi inferido de uma referência, não de uma especificação oficial**. Antes de produção, valide em uma impressora de teste: abertura no PrintExp, ordem de canais, dimensão, escala, branco, orientação e densidade. Comece com material de baixo custo; o arquivo pode não ser compatível com todo equipamento.
 
@@ -24,13 +24,13 @@ A base branca respeita o alfa/transparência e oferece controles de densidade, r
 2. Execute `build_windows.bat` para gerar o executável one-file `dist\AutoRIP\AutoRIP.exe` e, com o Inno Setup 6 instalado, o instalador único `Output\AutoRIP_Setup.exe`.
 3. Para preparar o pacote em um computador conectado e compilar depois sem internet, use `preparar_offline.bat` e, no computador de build, `build_windows_offline.bat`.
 
-Também existe o workflow **Build Windows** no GitHub Actions. Em uma tag `v*`, ele compila em Windows e publica uma release com `AutoRIP.exe`, `PrintExpAgent.exe`, `AutoRIP_Setup.exe` e `SHA256SUMS.txt`; a release atual está em [v0.8.108](https://github.com/Giblxv/Autorip/releases/tag/v0.8.108). O executável one-file é portátil, mas o instalador é a opção recomendada para instalação, atalhos e configuração inicial.
+Também existe o workflow **Build Windows** no GitHub Actions. Em uma tag `v*`, ele compila em Windows e publica uma release com `AutoRIP.exe`, `PrintExpAgent.exe`, `AutoRIP_Setup.exe` e `SHA256SUMS.txt`; a release atual está em [v0.8.109](https://github.com/Giblxv/Autorip/releases/tag/v0.8.109). O executável one-file é portátil, mas o instalador é a opção recomendada para instalação, atalhos e configuração inicial.
 
 O RIP, a conversão ICC, o meio-tom, as integrações e a geração do `.PRT` rodam localmente no computador usando a conexão de internet do próprio Windows quando necessário. O executável Windows abre por padrão o **painel completo em uma janela nativa do Windows** (WebView2, o motor do Edge incluído no Windows 10/11), sem aba de navegador: fila, configurações, planejamento da folha e animações. Fechar a janela encerra o AutoRIP, com confirmação; o botão **⏻ Encerrar** do painel também fecha a janela. Sem WebView2, o programa abre a janela simples de status. A janela simples continua disponível no atalho **AutoRIP (modo direto)** ou com `AutoRIP.exe --direct` (`--headless` é aceito como alias), e `AutoRIP.exe --web` abre o painel no navegador. A velocidade depende principalmente de CPU, memória, resolução, tamanho da arte e perfil ICC.
 
 O botão **⏻ Encerrar** do painel encerra o servidor local de forma segura. Quando não há produção ou integrações ativas, o painel também encerra automaticamente o servidor depois de aproximadamente 15 segundos sem receber o navegador; o processamento pendente e o modo automático mantêm o servidor ativo.
 
-O instalador é por usuário e não precisa de privilégios administrativos. A configuração inicial fica em `%APPDATA%\AutoRIP\autorip.json`; atualizações não sobrescrevem a configuração existente. Em executáveis Windows, a opção **Atualizar automaticamente pelo GitHub** vem ligada: o AutoRIP consulta no máximo uma vez por dia, aceita somente a release oficial, valida o SHA-256 e executa o instalador silencioso. Desative-a em Configurações se preferir atualizar manualmente; o modo offline nunca consulta a rede.
+O instalador é por usuário e não precisa de privilégios administrativos. A configuração inicial fica em `%APPDATA%\AutoRIP\autorip.json`; atualizações não sobrescrevem a configuração existente. Em executáveis Windows, a opção **Avisar quando sair versão nova no GitHub** vem ligada: o AutoRIP procura ao abrir e a cada 6 horas, aceita somente a release oficial, baixa e valida o SHA-256, e mostra no painel o aviso **Nova versão pronta para instalar**. Nada é instalado sem alguém clicar em **⬆ Atualizar agora**; a instalação é recusada enquanto houver RIP em andamento, e o AutoRIP fecha, instala e abre de novo sozinho. **🔄 Procurar atualização** (em Configurações) procura na hora. O modo offline nunca consulta a rede.
 
 ### Aplicativo móvel
 
@@ -126,6 +126,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
+- **0.8.110:** Aviso de atualização: o AutoRIP procura versão nova ao abrir e a cada 6 horas, baixa e confere o instalador e pede no painel para atualizar. Não instala mais sozinho; recusa instalar durante um RIP e abre de novo depois de instalar. [Notas](docs/releases/v0.8.110.md).
 - **0.8.109:** Polimento do painel: cabeçalho numa linha com uma ação principal colorida, botões do mesmo tamanho, Configurações mais calmas, avisos sem 🎉 e movimento discreto (trabalho novo entrando na fila, diálogos e avisos), respeitando "reduzir movimento". Tema Looney mantido; motor RIP inalterado. [Notas](docs/releases/v0.8.109.md).
 - **0.8.108:** Revisão de segurança das contas: senha atual não pode ser pulada com nome disfarçado, QR do celular vale 10 min até ser usado, `accounts.json` corrompido não derruba nem apaga as contas, falha ao gravar não deixa estado pela metade e o celular não perde o pareamento por queda de Wi-Fi. Motor RIP inalterado. [Notas](docs/releases/v0.8.108.md).
 - **0.8.107:** A linha de sessões mostra **quantos aparelhos estão conectados agora** (últimos 10 min), separado das sessões salvas, que crescem a cada abertura do PC. Motor RIP inalterado. [Notas](docs/releases/v0.8.107.md).
