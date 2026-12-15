@@ -1,5 +1,6 @@
 """Envio experimental do PRT ao receptor TCP do PrintExp (receptor simulado em 127.0.0.1)."""
 import json
+import os
 import socket
 import struct
 import threading
@@ -234,9 +235,12 @@ def test_detecta_mutacao_in_place_do_prt_com_tamanho_preservado(prt):
             if self.mutated:
                 return
             self.mutated = True
+            stamp = prt.stat()
             with prt.open("r+b") as handle:
                 handle.seek(0)
                 handle.write(b"\xff")
+            # Edição real posterior (o mtime do Windows anda em passos de até 15 ms).
+            os.utime(prt, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
 
     with pytest.raises(tcp.SendError, match="mudou durante o envio.*Não reenvie"):
         tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: MutatingSocket())

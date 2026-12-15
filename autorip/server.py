@@ -1767,11 +1767,13 @@ class App:
                 if not entry.name.lower().endswith(".prt"):
                     continue
                 try:
-                    info = entry.stat(follow_symlinks=False)
+                    # os.stat, não entry.stat(): no Windows DirEntry.stat()
+                    # devolve st_dev/st_ino zerados e nunca bateria abaixo.
+                    info = os.stat(entry.path, follow_symlinks=False)
                     if not stat.S_ISREG(info.st_mode) or info.st_mtime >= limit:
                         continue
-                    # DirEntry.stat() pode devolver um valor em cache. O agente
-                    # PrintExp pode trocar o PRT entre a varredura e esta
+                    # O agente PrintExp pode trocar o PRT entre a primeira
+                    # consulta e esta
                     # remoção; nunca remova pelo nome sem confirmar que ainda é
                     # o mesmo arquivo que envelheceu.
                     current = os.stat(entry.path, follow_symlinks=False)

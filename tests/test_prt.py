@@ -151,17 +151,25 @@ def test_read_rows_nao_mistura_cabecalho_e_corpo_de_arquivos_trocados(tmp_path, 
     original_memmap = np.memmap
     swapped = False
 
+    refused = False
+
     def replace_path_before_mapping(fileobj, *args, **kwargs):
-        nonlocal swapped
-        if not swapped:
-            os.replace(replacement, path)
-            swapped = True
+        nonlocal swapped, refused
+        if not swapped and not refused:
+            try:
+                os.replace(replacement, path)
+                swapped = True
+            except PermissionError:
+                # Windows não deixa substituir um arquivo aberto: a troca no
+                # meio da leitura é impossível lá, e a leitura segue íntegra.
+                assert os.name == "nt"
+                refused = True
         return original_memmap(fileobj, *args, **kwargs)
 
     monkeypatch.setattr(np, "memmap", replace_path_before_mapping)
     rows = read_rows(path, 0, 1)
 
-    assert swapped
+    assert swapped or refused
     assert np.all(rows[0] == 1)
 
 

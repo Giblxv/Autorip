@@ -147,7 +147,11 @@ def test_move_cross_volume_preserva_origem_alterada_apos_publicacao(tmp_path, mo
             raise OSError(errno.EXDEV, "cross-device")
         destination = original_rename(src, preferred)
         if forced_cross_device:
+            stamp = source.stat()
             source.write_bytes(b"conteudo alterado")
+            # Edição real posterior: no Windows o relógio do mtime anda em
+            # passos de até 15 ms e a escrita imediata pode manter o mesmo valor.
+            os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
         return destination
 
     monkeypatch.setattr(paths, "_rename_unique", publish_then_mutate)

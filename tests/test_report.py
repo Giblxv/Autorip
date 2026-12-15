@@ -209,7 +209,8 @@ def test_leitura_respeita_orcamento_total_e_preserva_linhas_completas(tmp_path, 
     valid = "2026-12-08 10:00:00;RIP;antes.png;antes.PRT;30,00;20,00;3,00;ok\n"
     later = "2026-12-08 10:01:00;RIP;depois.png;depois.PRT;30,00;20,00;3,00;ok\n"
     budget = len((header + valid).encode("utf-8"))
-    path.write_text(header + valid + later, encoding="utf-8")
+    # Bytes, não write_text: no Windows o modo texto grava \r\n e estoura o orçamento.
+    path.write_bytes((header + valid + later).encode("utf-8"))
     monkeypatch.setattr(report, "CSV_MAX_READ_BYTES", budget)
 
     result = rows(report.day_csv(str(tmp_path), "2026-12-08"))
@@ -225,7 +226,8 @@ def test_limite_total_que_corta_utf8_nao_perde_registro_previo(tmp_path, monkeyp
     valid = "2026-12-08 10:00:00;RIP;antes.png;antes.PRT;30,00;20,00;3,00;ok\n"
     later = "2026-12-08 10:01:00;RIP;arte-ç.png;depois.PRT;30,00;20,00;3,00;ok\n"
     budget = len((header + valid).encode("utf-8")) + 1
-    path.write_text(header + valid + later, encoding="utf-8")
+    # Bytes, não write_text: no Windows o modo texto grava \r\n e estoura o orçamento.
+    path.write_bytes((header + valid + later).encode("utf-8"))
     monkeypatch.setattr(report, "CSV_MAX_READ_BYTES", budget)
 
     result = rows(report.day_csv(str(tmp_path), "2026-12-08"))

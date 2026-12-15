@@ -34,6 +34,9 @@ def _printable(data):
 
 
 def _file_signature(stat):
+    """Identidade do arquivo. Só compare assinaturas tiradas pela mesma API:
+    no Windows (Python 3.12+) os.stat e os.fstat devolvem st_dev/st_ino em
+    formatos diferentes para o mesmo arquivo."""
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
@@ -66,7 +69,7 @@ def send_file(path, host, port, *, connect=socket.create_connection, reply_secon
             send_deadline = time.monotonic() + send_seconds
             with open(path, "rb") as handle:
                 before = os.fstat(handle.fileno())
-                if _file_signature(before) != initial_signature:
+                if _file_signature(os.stat(path)) != initial_signature:
                     raise SendError("O arquivo PRT mudou antes do envio começar; confira a fila do PrintExp "
                                     "antes de tentar novamente.")
                 while True:
@@ -94,7 +97,8 @@ def send_file(path, host, port, *, connect=socket.create_connection, reply_secon
                         offset += written
                         sent += written
                 after = os.fstat(handle.fileno())
-                if sent != size or _file_signature(before) != _file_signature(after):
+                if (sent != size or _file_signature(before) != _file_signature(after)
+                        or _file_signature(os.stat(path)) != initial_signature):
                     raise SendError(f"O arquivo PRT mudou durante o envio ({sent} de {size} bytes enviados). "
                                     "Não reenvie sem conferir a fila do PrintExp.")
         except OSError as exc:
