@@ -22,7 +22,7 @@ from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique
                     file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
-from .accounts import Accounts, clean_name as clean_account_name
+from .accounts import Accounts, AccountsReadOnly, clean_name as clean_account_name
 from PIL import ImageDraw, ImageOps
 from .imaging import Image
 import segno
@@ -432,6 +432,8 @@ class App:
         self.auto = self.s.auto_mode
         self.jobs, self.log_lines, self.tokens = [], [], SessionTokens()
         self.accounts = Accounts(os.path.join(self.home, "accounts.json"))
+        if self.accounts.load_error:
+            self.log_lines.append(time.strftime("%H:%M:%S ") + "ERRO: contas: " + self.accounts.load_error)
         self.q = queue.Queue()
         self.lock = threading.RLock()
         self.settings_lock = threading.RLock()
@@ -2544,7 +2546,7 @@ class H(BaseHTTPRequestHandler):
             if not self._is_loopback_client():
                 return self._send(403, {"error": "Disponível apenas no computador do AutoRIP."})
             self._json(max_bytes=1024)
-            token = accounts.issue()
+            token = accounts.issue(pc=True)
             if token is None:
                 return self._send(401, {"error": "login"})
             return self._send(200, {"token": token, "account": accounts.current()})
@@ -2557,7 +2559,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "conta ou senha incorreta"})
             with APP.lock:
                 APP.tokens.clear()          # quem entrou com a senha antiga do painel sai junto
-            token = accounts.login(name)
+            token = accounts.login(name, pc=self._is_loopback_client())
             APP.log(f"Conta: {name} entrou")
             return self._send(200, {"token": token, "account": name})
         if path == "/api/account/create":
@@ -2566,6 +2568,10 @@ class H(BaseHTTPRequestHandler):
             if not self._auth():
                 if not first:
                     return self._send(401, {"error": "Entre com uma conta para cadastrar outra."})
+                if accounts.load_error and not self._is_loopback_client():
+                    # accounts.json corrompido: "primeiro acesso" só no próprio computador,
+                    # para ninguém na rede tomar a estação enquanto as contas estão perdidas.
+                    return self._send(403, {"error": "As contas do AutoRIP precisam de atenção no computador do AutoRIP."})
                 if APP.has_pass():
                     # Instalação que já tinha senha do painel: a primeira conta exige essa senha.
                     if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
@@ -2580,7 +2586,7 @@ class H(BaseHTTPRequestHandler):
             if first:
                 with APP.lock:
                     APP.tokens.clear()
-                result["token"] = accounts.login(name)
+                result["token"] = accounts.login(name, pc=self._is_loopback_client())
             return self._send(200, result)
         if path == "/api/account/logout":
             if not self._auth(): return self._send(401, {"error": "login"})
@@ -2609,7 +2615,12 @@ class H(BaseHTTPRequestHandler):
             target = data.get("name") or current
             if not isinstance(target, str) or not target:
                 raise ValueError("Informe a conta.")
-            if current and target.strip().casefold() == current.casefold():
+            # Compara pelo nome cadastrado (mesma normalização de set_password): um
+            # caractere invisível ou espaço a mais não pode pular a senha atual.
+            target = accounts.canonical(target)
+            if target is None:
+                raise ValueError("Conta não encontrada.")
+            if current and target == current:
                 # A própria senha: confirma a atual (sessão aberta num celular esquecido não basta).
                 if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
                 ok = accounts.verify(current, data.get("current", "")) is not None
@@ -2689,7 +2700,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, dict(version=__version__, instance=INSTANCE_ID, has_pass=APP.has_pass(),
                                             brand="AutoRIP", has_logo=False, locked=True,
                                             has_accounts=APP.accounts.has_accounts(),
-                                            accounts=APP.accounts.names()))
+                                            accounts=APP.accounts.names(),
+                                            accounts_error=APP.accounts.load_error))
             with APP.lock:
                 jobs = [dict(job) for job in APP._retained_jobs(MAX_STATE_HISTORY)]
                 positions = {item[0]["id"]: index for index, item in enumerate(APP._waiting_items(), 1)}
@@ -2821,7 +2833,7 @@ class H(BaseHTTPRequestHandler):
             if not url:
                 return self._send(409, {"error": "Ative o acesso pela rede local neste diálogo e escolha o IPv4 do computador."})
             image = io.BytesIO()
-            pairing = APP.accounts.issue()
+            pairing = APP.accounts.issue(pending=True)
             # O celular que lê o QR entra direto na conta logada no PC; o texto
             # exibido no diálogo continua sem a sessão.
             target = f"{url}#pair={pairing}" if pairing else url
@@ -3012,7 +3024,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(202, job)
             if u.path.startswith("/api/account/"):
                 return self._account_post(u.path)
-            if u.path in ("/api/login", "/api/setpass") and APP.accounts.has_accounts():
+            if u.path in ("/api/login", "/api/setpass") and (APP.accounts.has_accounts() or APP.accounts.load_error):
                 # Com contas cadastradas, a senha única do painel deixa de abrir sessões.
                 return self._send(401, {"error": "Entre com a sua conta."})
             if u.path == "/api/login":
@@ -3108,6 +3120,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(507, {"error": str(e)})
         except OverflowError as e:
             return self._send(413, {"error": str(e)})
+        except AccountsReadOnly as e:
+            return self._send(503, {"error": str(e)})
         except ValueError as e:
             return self._send(400, {"error": str(e)})
         except Exception as e:

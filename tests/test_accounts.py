@@ -382,3 +382,193 @@ def test_texto_de_aparelhos_no_painel():
     html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
     assert "sessionText(d._active??d._sessions,d._sessions)" in html
     assert 'sessão salva":"sessões salvas"' in html
+
+
+# ---- revisão das contas (v0.8.108) ----
+
+@pytest.mark.parametrize("content", [b'{"accounts": 5}', b'{"accounts": "x"}',
+                                     b'[]', b'null', b'{"accounts": [', b'\xff\xfe lixo'])
+def test_accounts_json_estragado_nao_derruba_e_guarda_copia(tmp_path, content):
+    path = tmp_path / "accounts.json"
+    path.write_bytes(content)
+    accounts = Accounts(str(path))                           # não levanta exceção
+    assert accounts.names() == [] and accounts.load_error and not accounts.read_only
+    backups = list(tmp_path.glob("accounts.json.corrompido-*"))
+    assert len(backups) == 1 and backups[0].read_bytes() == content
+    accounts.create("Gabriel", "12345678")                   # recomeça; o original segue na cópia
+    assert accounts.load_error is None and Accounts(str(path)).names() == ["Gabriel"]
+
+
+def test_campo_com_tipo_errado_e_ignorado_sem_perder_contas(tmp_path):
+    path = tmp_path / "accounts.json"
+    accounts = Accounts(str(path))
+    accounts.create("Gabriel", "12345678")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["current"], data["sessions"] = ["Gabriel"], [1]       # antes: TypeError ao abrir o programa
+    path.write_text(json.dumps(data), encoding="utf-8")
+    reopened = Accounts(str(path))
+    assert reopened.names() == ["Gabriel"] and reopened.current() is None and reopened.load_error is None
+
+
+def test_accounts_json_ilegivel_fica_so_leitura(tmp_path, monkeypatch):
+    path = tmp_path / "accounts.json"
+    path.mkdir()                                              # abrir dá OSError (IsADirectory/Permission)
+    monkeypatch.setattr("autorip.accounts.time.sleep", lambda seconds: None)
+    accounts = Accounts(str(path))
+    assert accounts.read_only and "não pôde ser lido" in accounts.load_error
+    from autorip.accounts import AccountsReadOnly
+    with pytest.raises(AccountsReadOnly):
+        accounts.create("Gabriel", "12345678")
+    assert path.is_dir()                                      # nada gravado por cima
+
+
+def test_falha_ao_gravar_desfaz_a_mudanca_na_memoria(tmp_path, monkeypatch):
+    accounts = Accounts(str(tmp_path / "accounts.json"))
+    accounts.create("Gabriel", "12345678")
+    pc = accounts.login("Gabriel")
+    phone = accounts.issue()
+
+    def broken():
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(accounts, "_save", broken)
+    with pytest.raises(OSError):
+        accounts.logout()
+    with pytest.raises(OSError):
+        accounts.revoke_others(pc)
+    with pytest.raises(OSError):
+        accounts.set_password("Gabriel", "outra-senha")
+    with pytest.raises(OSError):
+        accounts.create("Thomas", "12345678")
+    # memória igual ao disco: nada "valeu até reiniciar"
+    assert accounts.current() == "Gabriel" and accounts.resolve(phone) == "Gabriel"
+    assert accounts.verify("Gabriel", "12345678") and accounts.names() == ["Gabriel"]
+
+
+def test_contas_corrompidas_primeiro_acesso_so_no_pc(panel, app, monkeypatch, tmp_path):  # noqa: F811
+    broken = tmp_path / "accounts.json"
+    broken.write_text("{quebrado", encoding="utf-8")
+    app.accounts = Accounts(str(broken))
+    status, body, _ = request(panel, "/api/state")
+    assert json.loads(body)["accounts_error"]
+    assert post(panel, "/api/login", {"password": "qualquer"})[0] == 401     # senha antiga não volta a valer
+    monkeypatch.setattr(server.H, "_is_loopback_client", lambda self: False)
+    assert post(panel, "/api/account/create", {"name": "Intruso", "password": "12345678"})[0] == 403
+    monkeypatch.setattr(server.H, "_is_loopback_client", lambda self: True)
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    assert status == 200 and d["token"]
+
+
+def test_contas_so_leitura_respondem_503(panel, app, monkeypatch, tmp_path):  # noqa: F811
+    folder = tmp_path / "accounts.json"
+    folder.mkdir()
+    monkeypatch.setattr("autorip.accounts.time.sleep", lambda seconds: None)
+    app.accounts = Accounts(str(folder))
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    assert status == 503 and "Feche e abra o AutoRIP" in d["error"]
+
+
+def test_nome_com_caractere_invisivel_nao_pula_a_senha_atual(panel, app):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    token = d["token"]
+    for disguised in ("Gabriel​", " gabriel ", "GABRIEL\t"):
+        status, _ = post(panel, "/api/account/password", {"name": disguised, "new": "senha-nova"}, token)
+        assert status == 403
+    assert app.accounts.verify("Gabriel", "12345678")
+    assert post(panel, "/api/account/password", {"name": "Ninguém", "new": "senha-nova"}, token)[0] == 400
+
+
+def test_qr_vale_dez_minutos_ate_ser_usado(tmp_path):
+    now = [1000.0]
+    accounts = Accounts(str(tmp_path / "accounts.json"), clock=lambda: now[0])
+    accounts.create("Gabriel", "12345678")
+    accounts.login("Gabriel")
+    forgotten, used = accounts.issue(pending=True), accounts.issue(pending=True)
+    now[0] += 5 * 60
+    assert accounts.resolve(used) == "Gabriel"               # escaneado a tempo: vira sessão normal
+    now[0] += 6 * 60
+    assert accounts.resolve(forgotten) is None               # foto velha do QR não entra
+    now[0] += 30 * 24 * 3600
+    assert accounts.resolve(used) == "Gabriel"               # o celular pareado continua logado
+    reopened = Accounts(str(tmp_path / "accounts.json"), clock=lambda: now[0])
+    assert reopened.resolve(used) == "Gabriel" and reopened.session_count() == 2
+
+
+def test_limite_de_sessoes_tira_a_menos_usada(tmp_path):
+    from autorip.accounts import MAX_SESSIONS
+    now = [1000.0]
+    accounts = Accounts(str(tmp_path / "accounts.json"), clock=lambda: now[0])
+    accounts.create("Gabriel", "12345678")
+    pc = accounts.login("Gabriel", pc=True)
+    for _ in range(MAX_SESSIONS):
+        now[0] += 1
+        accounts.resolve(pc)                                 # o painel do PC segue em uso
+        accounts.issue(pending=True)                         # QRs abertos e nunca escaneados
+    assert accounts.resolve(pc) == "Gabriel" and accounts.session_count() == MAX_SESSIONS
+
+
+def test_recarregar_o_pc_conta_como_um_aparelho(tmp_path):
+    accounts = Accounts(str(tmp_path / "accounts.json"))
+    accounts.create("Gabriel", "12345678")
+    accounts.login("Gabriel", pc=True)
+    accounts.issue(pc=True)                                  # recarga da página no PC
+    assert accounts.active_count() == 1
+    accounts.issue()                                         # um celular
+    assert accounts.active_count() == 2 and accounts.session_count() == 3
+
+
+def test_remover_conta_pelo_painel(panel, app):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    token = d["token"]
+    post(panel, "/api/account/create", {"name": "Thomas", "password": "12345678"}, token)
+    assert post(panel, "/api/account/remove", {"name": "Thomas"})[0] == 401
+    assert post(panel, "/api/account/remove", {"name": "Gabriel"}, token)[0] == 400   # a logada fica
+    assert request(panel, "/api/settings", headers={"X-Token": token})[0] == 200
+    status, d = post(panel, "/api/account/remove", {"name": "thomas"}, token)
+    assert status == 200 and d["accounts"] == ["Gabriel"]
+    assert post(panel, "/api/account/login", {"name": "Thomas", "password": "12345678"})[0] == 401
+    assert Accounts(app.accounts.path).names() == ["Gabriel"]
+
+
+def test_login_de_conta_tem_limite_de_tentativas(panel, app):  # noqa: F811
+    app.accounts.create("Gabriel", "12345678")
+    codes = [post(panel, "/api/account/login", {"name": "Gabriel", "password": "errada!!"})[0] for _ in range(5)]
+    assert codes == [401] * 5
+    status, d = post(panel, "/api/account/login", {"name": "Gabriel", "password": "12345678"})
+    assert status == 429 and "token" not in d                # nem a senha certa passa durante o bloqueio
+
+
+def test_entrar_e_sair_derrubam_sessoes_da_senha_antiga(panel, app):  # noqa: F811
+    app.accounts.create("Gabriel", "12345678")
+    with app.lock:
+        app.tokens.add("a" * 64)
+    status, d = post(panel, "/api/account/login", {"name": "Gabriel", "password": "12345678"})
+    assert request(panel, "/api/settings", headers={"X-Token": "a" * 64})[0] == 401
+    with app.lock:
+        app.tokens.add("b" * 64)
+    assert post(panel, "/api/account/logout", {}, d["token"])[0] == 200
+    assert request(panel, "/api/settings", headers={"X-Token": "b" * 64})[0] == 401
+
+
+def test_qr_sem_conta_nao_leva_sessao(panel, app, monkeypatch):  # noqa: F811
+    with app.lock:
+        app.tokens.add("c" * 64)
+    monkeypatch.setattr(server, "_mobile_connection_url", lambda: "http://192.168.0.10:8765/")
+    captured = {}
+    real = server.segno.make_qr
+
+    def spy(content, **kwargs):
+        captured["content"] = content
+        return real(content, **kwargs)
+
+    monkeypatch.setattr(server.segno, "make_qr", spy)
+    status, body, _ = request(panel, "/api/mobile/qr", headers={"X-Token": "c" * 64})
+    assert status == 200 and json.loads(body)["paired"] is False
+    assert "#pair=" not in captured["content"] and app.accounts.session_count() == 0
+
+
+def test_celular_nao_perde_o_pareamento_por_falha_de_rede():
+    from pathlib import Path
+    html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "(!r.ok&&r.status!==401&&!r.stale)){rememberSession(candidate)" in html
+    assert "accountsError=d.accounts_error||\"\"" in html

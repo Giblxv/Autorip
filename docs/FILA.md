@@ -140,6 +140,13 @@ o painel nos últimos 10 minutos) e, se houver mais, quantas sessões estão sal
 sessão nova a cada abertura do programa. Com mais de uma sessão aparece **📵 Desconectar outros aparelhos**: encerra a sessão de todos os outros (use se perdeu um
 celular) sem deslogar quem clicou nem trocar a conta do computador. O computador do AutoRIP volta sozinho ao
 reabrir o programa; os celulares pedem a senha de novo ou um novo QR.
+O QR do **Conectar celular** vale 10 minutos até ser escaneado: uma foto antiga dele não dá acesso. Depois de
+escaneado, o celular fica logado como os outros aparelhos.
+
+Se o arquivo de contas (`accounts.json`, na pasta de dados do AutoRIP) estiver corrompido, o AutoRIP abre mesmo
+assim, guarda uma cópia `accounts.json.corrompido-<data>` e avisa na tela de login e no Registro. Nesse caso a nova
+primeira conta só pode ser criada no próprio computador do AutoRIP. Se o arquivo estiver travado (antivírus,
+backup), as contas ficam só leitura até o programa ser reaberto, e nada é gravado por cima.
 
 ## Observação do trabalho
 
