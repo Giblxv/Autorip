@@ -83,6 +83,10 @@ def _marker_operator(marker):
         return ""
 
 
+class UpdateBusyError(RuntimeError):
+    """Atualização recusada porque um RIP está em andamento."""
+
+
 class SessionTokens:
     """Sessões do painel: no máximo MAX_SESSIONS e expiração por inatividade.
 
@@ -431,6 +435,9 @@ class App:
         self.mobile_access_lock = threading.RLock()
         self.auto = self.s.auto_mode
         self.jobs, self.log_lines, self.tokens = [], [], SessionTokens()
+        self.update_offer = None
+        self._update_checking = threading.Lock()
+        self._update_wake = threading.Event()
         self.accounts = Accounts(os.path.join(self.home, "accounts.json"))
         if self.accounts.load_error:
             self.log_lines.append(time.strftime("%H:%M:%S ") + "ERRO: contas: " + self.accounts.load_error)
@@ -491,15 +498,57 @@ class App:
         self.log(self._wake_message(self._wake.active, self.s.poll_seconds))
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
-        if getattr(sys, "frozen", False) and self.s.auto_update and not self.s.offline_mode:
-            threading.Thread(target=self._check_for_update, daemon=True).start()
+        if getattr(sys, "frozen", False):
+            threading.Thread(target=self._update_loop, daemon=True).start()
 
-    # ---- log / jobs ----
-    def _check_for_update(self):
-        state = updater.stage_latest(self.home, __version__, offline=self.s.offline_mode, log=self.log)
-        if not state or not updater.install_staged(state, log=self.log):
-            return
-        self.log(f"Atualização {state.get('version', '')} iniciada; o AutoRIP será reiniciado.")
+    # ---- atualização: procura sozinho, instala só quando o operador aceita ----
+    def _update_loop(self):
+        while True:
+            self.check_for_update()
+            self._update_wake.wait(updater.RECHECK_SECONDS)
+            self._update_wake.clear()
+
+    def check_for_update(self, force=True, manual=False):
+        """Procura e baixa a versão nova (conferida pelo SHA-256); nunca instala.
+
+        A procura automática respeita a opção auto_update; o botão do painel
+        (manual=True) procura mesmo com ela desligada. Modo offline sempre bloqueia.
+        """
+        if not self._update_checking.acquire(blocking=False):
+            return self.update_offer
+        try:
+            with self.settings_lock:
+                enabled, offline = self.s.auto_update, self.s.offline_mode
+            if offline or not (enabled or manual):
+                return self.update_offer
+            state = updater.stage_latest(self.home, __version__, offline=offline, force=force, log=self.log)
+            if state and state.get("version") and (not self.update_offer or self.update_offer.get("version") != state["version"]):
+                self.log(f"Atualização disponível: AutoRIP {state['version']}. Clique em Atualizar agora no painel.")
+            self.update_offer = state or None
+            return self.update_offer
+        finally:
+            self._update_checking.release()
+
+    def update_summary(self):
+        offer = self.update_offer
+        if not offer or not offer.get("version"):
+            return None
+        return {"version": offer["version"], "notes_url": offer.get("notes_url", "")}
+
+    def install_update(self):
+        """Roda o instalador conferido e encerra o AutoRIP para ele substituir os arquivos."""
+        offer = self.update_offer
+        if not offer:
+            raise FileNotFoundError("Nenhuma atualização pronta para instalar.")
+        with self.lock:
+            busy = sum(job.get("status") in ("processando", "pausando", "cancelando") for job in self.jobs)
+        if busy:
+            raise UpdateBusyError("Há um RIP em andamento. Espere terminar (ou pause a fila) e clique em Atualizar de novo.")
+        if not updater.install_staged(offer, log=self.log):
+            self.update_offer = None
+            raise RuntimeError("O instalador baixado não confere mais; ele será baixado de novo.")
+        self.log(f"Atualizando para o AutoRIP {offer['version']}; o programa fecha e abre de novo sozinho.")
+        return offer["version"]
         threading.Timer(1.5, os._exit, args=(0,)).start()
 
     def log(self, msg):
@@ -2741,7 +2790,8 @@ class H(BaseHTTPRequestHandler):
                                         queue_used=queue_used, queue_limit=MAX_PENDING_JOBS, queue_eta=queue_eta,
                                         queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
                                         ai_providers=getattr(APP,"ai_provider_summary",[]),
-                                        account=APP.accounts.current(), accounts=APP.accounts.names()),
+                                        account=APP.accounts.current(), accounts=APP.accounts.names(),
+                                        update=APP.update_summary()),
                           conditional=True)
         if u.path == "/api/prints":
             return self._send(200, APP.list_prints(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
@@ -2927,6 +2977,34 @@ class H(BaseHTTPRequestHandler):
                 os.makedirs(path, exist_ok=True)
                 open_in_file_manager(path)
                 return self._send(200, {"ok": True})
+            if u.path == "/api/update/install":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                self._json(max_bytes=1024)
+                try:
+                    version = APP.install_update()
+                except UpdateBusyError as exc:
+                    return self._send(409, {"error": str(exc)})
+                except FileNotFoundError as exc:
+                    return self._send(404, {"error": str(exc)})
+                except (OSError, RuntimeError) as exc:
+                    return self._send(500, {"error": str(exc)})
+                self._send(202, {"ok": True, "version": version,
+                                 "message": f"Instalando o AutoRIP {version}. O programa fecha e abre de novo sozinho."})
+                threading.Thread(target=shutdown_server, daemon=True).start()
+                return
+            if u.path == "/api/update/check":
+                if not self._auth(): return self._send(401, {"error": "login"})
+                self._json(max_bytes=1024)
+                if not getattr(sys, "frozen", False):
+                    return self._send(200, {"ok": True, "update": None,
+                                            "message": "Rodando pelo código-fonte: atualize com git pull."})
+                with APP.settings_lock:
+                    if APP.s.offline_mode:
+                        return self._send(200, {"ok": True, "update": APP.update_summary(),
+                                                "message": "Modo offline: a procura de atualização está desligada."})
+                threading.Thread(target=APP.check_for_update, kwargs={"force": True, "manual": True}, daemon=True).start()
+                return self._send(202, {"ok": True, "update": APP.update_summary(),
+                                        "message": "Procurando atualização…"})
             if u.path == "/api/shutdown":
                 if not self._auth(): return self._send(401, {"error": "login"})
                 self._send(202, {"ok": True, "message": "AutoRIP sera encerrado."})

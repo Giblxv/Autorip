@@ -67,7 +67,7 @@ def test_install_staged_executa_somente_hash_conferente(tmp_path, monkeypatch):
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: calls.append((args, kwargs)))
     state = {"pending": str(path), "sha256": hashlib.sha256(b"installer").hexdigest()}
     assert updater.install_staged(state) is True
-    assert calls and calls[0][0][0] == [str(path), "/VERYSILENT", "/NORESTART"]
+    assert calls and calls[0][0][0] == [str(path), "/VERYSILENT", "/NORESTART", "/RELAUNCH=1"]
 
 
 @pytest.mark.parametrize("previous", [[], None, "invalido", 42,

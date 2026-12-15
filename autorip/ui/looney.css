@@ -145,3 +145,10 @@ dialog[open]::backdrop{animation:backdropIn 240ms var(--ease) both}
 @keyframes noticeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){.job-enter,.job-changed,dialog[open],dialog[open]::backdrop,#notice:not(:empty){animation:none!important}}
 #off{font-size:14px!important;padding:6px 12px!important;border-width:2px!important;margin-right:4px!important;border-radius:10px!important}
+/* Aviso de atualização: faixa fixa abaixo do cabeçalho, só some quando instala ou o operador adia. */
+.update-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin:10px 20px 0;padding:10px 16px;border:2px solid var(--c);border-radius:12px;background:var(--raised);box-shadow:4px 4px 0 var(--k);font-weight:700}
+.update-bar[hidden]{display:none}
+.update-bar span{flex:1 1 240px}
+.update-bar a[hidden]{display:none}
+.update-bar:not([hidden]){animation:noticeIn var(--t-enter) var(--ease) both}
+@media(prefers-reduced-motion:reduce){.update-bar:not([hidden]){animation:none!important}}

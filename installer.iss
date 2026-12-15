@@ -1,6 +1,6 @@
 ; AutoRIP - instalador (Inno Setup 6). Compile com: ISCC installer.iss  (build_windows.bat ja faz isso)
 #define AppName "AutoRIP"
-#define AppVersion "0.8.109"
+#define AppVersion "0.8.110"
 #define AppExe "AutoRIP.exe"
 
 [Setup]
@@ -82,8 +82,11 @@ Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--di
 
 [Run]
 Filename: "{sys}\schtasks.exe"; Parameters: "/Create /TN ""AutoRIP PrintExp Agent"" /TR """"{app}\PrintExpAgent.exe"""" /SC ONLOGON /RL LIMITED /IT /F"; Tasks: agentautostart; Check: AgentExecutableExists; Flags: runhidden waituntilterminated
-Filename: "{app}\vendor\PrintExpSetup.exe"; Description: "Instalar o PrintExp"; Check: PrintExpSetupExists; Flags: postinstall waituntilterminated
+Filename: "{app}\vendor\PrintExpSetup.exe"; Description: "Instalar o PrintExp"; Check: PrintExpSetupExists; Flags: postinstall waituntilterminated skipifsilent
 Filename: "{app}\{#AppExe}"; Description: "{cm:RunApp}"; Flags: postinstall nowait skipifsilent
+; Atualização aceita no painel: o AutoRIP roda o instalador em silêncio com /RELAUNCH=1 e ele abre o programa de novo no fim.
+; Outras instalações silenciosas (CI, implantação) não abrem nada.
+Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: RelaunchRequested
 
 [Code]
 var
@@ -546,6 +549,11 @@ end;
 function AgentExecutableExists: Boolean;
 begin
   Result := FileExists(ExpandConstant('{app}\PrintExpAgent.exe'));
+end;
+
+function RelaunchRequested: Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:RELAUNCH|0}') = '1');
 end;
 
 function PrintExpSetupExists: Boolean;
