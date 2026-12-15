@@ -13,8 +13,13 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
+from collections.abc import Mapping
 
 from . import print_agent as core
+
+HISTORY_READ_ATTEMPTS = 3
+HISTORY_READ_TIMEOUT_SECONDS = 0.5
 
 
 def defaults(config_path: Path) -> dict:
@@ -53,6 +58,7 @@ class AgentService:
         self.status="parado";self.connection="Não verificado";self.error="";self.revision=0
         self.jobs=[];self.logs=deque(maxlen=200);self.addresses=[];self.network_busy=False
         self.closed=False;self.closing=False;self.file_handler=None
+        self._network_generation=0
         self.values=defaults(self.path)
         try:
             if self.path.exists():
@@ -101,7 +107,7 @@ class AgentService:
             try:
                 if hasattr(os,"fchmod"):os.fchmod(fd,0o600)
                 with os.fdopen(fd,"w",encoding="utf-8") as target:
-                    json.dump(values,target,ensure_ascii=False,indent=2);target.flush();os.fsync(target.fileno())
+                    json.dump(values,target,ensure_ascii=False,indent=2,allow_nan=False);target.flush();os.fsync(target.fileno())
                 core.Config.load(temporary)
                 os.replace(temporary,self.path)
             finally:
@@ -137,27 +143,93 @@ class AgentService:
     def close(self):
         with self.lock:
             if self.closing:return
-            self.closing=True;self.revision+=1;self.stop()
+            self.closing=True;self._network_generation+=1;self.network_busy=False;self.revision+=1;self.stop()
             self.commands.put(("close",None))
 
     def refresh_network(self):
         with self.lock:
             if self.network_busy or self.closing:return
+            self._network_generation+=1;generation=self._network_generation
             self.network_busy=True;self.revision+=1
         def read():
-            try:self.update(addresses=core.local_ipv4s())
-            except Exception:self.message("IPv4 indisponível. Confira o adaptador Wi-Fi/Ethernet.")
-            finally:self.update(network_busy=False)
+            addresses=None;failed=False
+            try:addresses=self._validated_addresses(core.local_ipv4s())
+            except Exception:failed=True
+            with self.lock:
+                if generation!=self._network_generation or self.closed:return
+                if self.closing:
+                    self.network_busy=False;self.revision+=1
+                    return
+                if not failed:
+                    self.addresses=addresses;self.revision+=1
+                else:
+                    self.logs.append("IPv4 indisponível. Confira o adaptador Wi-Fi/Ethernet.");self.revision+=1
+                self.network_busy=False;self.revision+=1
         threading.Thread(target=read,name="printexp-ipv4",daemon=True).start()
 
+    @staticmethod
+    def _validated_addresses(addresses):
+        """Aceita somente o formato pequeno e serializável consumido pela GUI."""
+        if not isinstance(addresses, list):
+            raise ValueError("A descoberta IPv4 retornou um formato inválido.")
+        result=[]
+        for item in addresses:
+            if not isinstance(item, Mapping):
+                raise ValueError("A descoberta IPv4 retornou um endereço inválido.")
+            address=item.get("address")
+            interface=item.get("interface")
+            if (not isinstance(address, str) or not address.strip()
+                    or not isinstance(interface, str) or not interface.strip()):
+                raise ValueError("A descoberta IPv4 retornou campos inválidos.")
+            result.append({"address": address, "interface": interface})
+        return result
+
+    def _configure_file_logging(self, log_path):
+        """Tenta habilitar o log em disco sem tornar isso pré-requisito do agente."""
+        target = os.path.abspath(os.fspath(log_path))
+        if (self.file_handler is not None
+                and self.file_handler.baseFilename == target
+                and self.file_handler.stream is not None):
+            return
+        try:
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            handler = logging.FileHandler(target, encoding="utf-8")
+        except OSError as exc:
+            self.message(f"Arquivo de log indisponível; operação continuará sem log em disco: {exc}")
+            return
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        previous = self.file_handler
+        self.log.addHandler(handler)
+        self.file_handler = handler
+        if previous is not None:
+            self.log.removeHandler(previous)
+            previous.close()
+
     def _history(self,values):
+        """Lê o histórico mesmo durante um checkpoint/commit curto do WAL."""
         try:
             path=Path(values["state_db"]).expanduser().resolve()
             if not path.exists():self.update(jobs=[]);return
-            with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=.1)) as connection:
-                connection.row_factory=sqlite3.Row
-                rows=connection.execute("SELECT id,filename,state,attempts,error,updated_at FROM jobs ORDER BY updated_at DESC,id DESC LIMIT 200").fetchall()
-                self.update(jobs=[dict(row) for row in rows])
+            for attempt in range(HISTORY_READ_ATTEMPTS):
+                try:
+                    with closing(sqlite3.connect(
+                            path.as_uri()+"?mode=ro", uri=True,
+                            timeout=HISTORY_READ_TIMEOUT_SECONDS)) as connection:
+                        # O timeout da conexão cobre novas tentativas do busy
+                        # handler; deixar explícito também funciona com drivers
+                        # que redefinem o pragma ao abrir uma URI somente leitura.
+                        connection.execute(
+                            f"PRAGMA busy_timeout={int(HISTORY_READ_TIMEOUT_SECONDS * 1000)}")
+                        connection.row_factory=sqlite3.Row
+                        rows=connection.execute("SELECT id,filename,state,attempts,error,updated_at FROM jobs ORDER BY updated_at DESC,id DESC LIMIT 200").fetchall()
+                    self.update(jobs=[dict(row) for row in rows])
+                    return
+                except sqlite3.OperationalError as exc:
+                    message=str(exc).lower()
+                    transient = "locked" in message or "busy" in message
+                    if not transient or attempt + 1 >= HISTORY_READ_ATTEMPTS:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
         except (sqlite3.Error,ValueError,OSError,TypeError,KeyError):
             self.message("Histórico indisponível no momento; será atualizado ao iniciar.")
 
@@ -176,12 +248,7 @@ class AgentService:
                     actual={key:str(value) if isinstance(value,Path) else value for key,value in asdict(config).items()}
                     actual["printexp_exe"]=str(config.printexp_exe) if config.printexp_exe else ""
                     with self.lock:self.update(values={**self.values,**actual})
-                    if self.file_handler is None or self.file_handler.baseFilename!=str(config.log_file):
-                        if self.file_handler:
-                            self.log.removeHandler(self.file_handler);self.file_handler.close()
-                        self.file_handler=logging.FileHandler(config.log_file,encoding="utf-8")
-                        self.file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-                        self.log.addHandler(self.file_handler)
+                    self._configure_file_logging(config.log_file)
                     if command=="test":
                         if core.portalocker is None:raise RuntimeError("portalocker não está instalado.")
                         try:

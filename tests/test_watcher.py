@@ -80,6 +80,38 @@ def test_lote_revalida_arte_alterada_durante_o_rip_anterior(sample_png, tmp_path
     assert (done / "02.png").is_file() and (output / "02.PRT").is_file()
 
 
+def test_nao_publica_prt_se_arte_mudar_durante_o_proprio_rip(sample_png, tmp_path):
+    hot, output, done, errors = (tmp_path / name for name in
+                                 ("mutating-hot", "mutating-out", "mutating-done", "mutating-errors"))
+    hot.mkdir()
+    shutil.copyfile(sample_png, hot / "durante.png")
+    settings = Settings(dpi_x=300, dpi_y=300, margin_top_in=0,
+                        margin_bottom_in=0, label_enabled=False,
+                        hot_folder=str(hot), output_folder=str(output),
+                        done_folder=str(done), error_folder=str(errors))
+    rip = Rip(settings)
+    original = rip.process
+    claimed = hot / ".autorip_processing" / "durante.png"
+
+    def mutate_before_publication(*args, **kwargs):
+        callback = kwargs["before_publish"]
+
+        def mutate_then_check(temporary_path, preview):
+            claimed.write_bytes(b"alterada durante o RIP")
+            callback(temporary_path, preview)
+
+        kwargs["before_publish"] = mutate_then_check
+        return original(*args, **kwargs)
+
+    rip.process = mutate_before_publication
+    messages = []
+    assert run_once(settings, rip, log=messages.append) == 0
+    assert (errors / "durante.png").read_bytes() == b"alterada durante o RIP"
+    assert not list(output.glob("*.PRT"))
+    assert not list(output.glob("*.part"))
+    assert any("mudou durante o RIP" in message for message in messages)
+
+
 def test_mudanca_de_hot_folder_mantem_recuperacao_antiga(app, sample_png, tmp_path):
     old_hot = app.s.hot_folder
     processing = os.path.join(old_hot, ".autorip_processing")

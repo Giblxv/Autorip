@@ -1,4 +1,5 @@
 import hashlib
+import os
 import sys
 
 import pytest
@@ -37,6 +38,16 @@ def test_manifest_hash_exige_sha256_valido():
     assert updater._manifest_hash(b"not-a-hash  AutoRIP_Setup.exe\n", "AutoRIP_Setup.exe") is None
 
 
+@pytest.mark.parametrize("value, expected", [
+    ("sha256:" + "A" * 64, "a" * 64),
+    ("sha256:" + "a" * 63, None),
+    ("md5:" + "a" * 32, None),
+    (None, None),
+])
+def test_digest_do_github_exige_sha256_hexadecimal(value, expected):
+    assert updater._asset_digest({"digest": value}) == expected
+
+
 def test_stage_nao_faz_rede_em_offline_ou_codigo_fonte(tmp_path, monkeypatch):
     monkeypatch.delattr(sys, "frozen", raising=False)
     assert updater.stage_latest(str(tmp_path), "0.8.4", offline=True) is None
@@ -44,12 +55,14 @@ def test_stage_nao_faz_rede_em_offline_ou_codigo_fonte(tmp_path, monkeypatch):
 
 
 def test_install_staged_rejeita_hash_incorreto(tmp_path, monkeypatch):
-    path = tmp_path / "AutoRIP_Setup.exe"
+    path = tmp_path / "updates" / "AutoRIP_Setup-v1.2.3.exe"
+    path.parent.mkdir()
     path.write_bytes(b"installer")
     calls = []
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
-    state = {"pending": str(path), "sha256": hashlib.sha256(b"outro").hexdigest()}
-    assert updater.install_staged(state) is False
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"outro").hexdigest()}
+    assert updater.install_staged(state, tmp_path) is False
     assert calls == []
 
 
@@ -61,13 +74,81 @@ def test_stage_registra_falha_de_rede_sem_lancar_erro_secundario(tmp_path, monke
 
 
 def test_install_staged_executa_somente_hash_conferente(tmp_path, monkeypatch):
-    path = tmp_path / "AutoRIP_Setup.exe"
+    path = tmp_path / "updates" / "AutoRIP_Setup-v1.2.3.exe"
+    path.parent.mkdir()
     path.write_bytes(b"installer")
     calls = []
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: calls.append((args, kwargs)))
-    state = {"pending": str(path), "sha256": hashlib.sha256(b"installer").hexdigest()}
-    assert updater.install_staged(state) is True
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
+    assert updater.install_staged(state, tmp_path) is True
     assert calls and calls[0][0][0] == [str(path), "/VERYSILENT", "/NORESTART", "/RELAUNCH=1"]
+
+
+@pytest.mark.parametrize("state_change", [
+    {"version": "v1.2.3", "pending": "{root}/other.exe"},
+    {"version": "../v1.2.3"},
+    {"version": "v1.2.3", "sha256": "not-a-sha256"},
+])
+def test_install_staged_rejeita_estado_de_artefato_adulterado(tmp_path, monkeypatch, state_change):
+    path = tmp_path / "updates" / "AutoRIP_Setup-v1.2.3.exe"
+    path.parent.mkdir()
+    path.write_bytes(b"installer")
+    calls = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
+    state.update({key: value.format(root=str(tmp_path)) if isinstance(value, str) else value
+                  for key, value in state_change.items()})
+    assert updater.install_staged(state, tmp_path) is False
+    assert calls == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink exige privilégio no Windows")
+def test_install_staged_rejeita_instalador_simbolico(tmp_path, monkeypatch):
+    target = tmp_path / "real.exe"
+    target.write_bytes(b"installer")
+    updates = tmp_path / "updates"
+    updates.mkdir()
+    path = updates / "AutoRIP_Setup-v1.2.3.exe"
+    path.symlink_to(target)
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("não deve executar link"))
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
+    assert updater.install_staged(state, tmp_path) is False
+
+
+def test_install_staged_rejeita_updates_fora_da_instalacao(tmp_path, monkeypatch):
+    home = tmp_path / "instalacao"
+    path = tmp_path / "externo" / "updates" / "AutoRIP_Setup-v1.2.3.exe"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"installer")
+    calls = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
+    assert updater.install_staged(state, home) is False
+    assert calls == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink exige privilégio no Windows")
+def test_install_staged_rejeita_updates_apontando_para_fora_da_instalacao(tmp_path, monkeypatch):
+    home = tmp_path / "instalacao"
+    external = tmp_path / "externo"
+    home.mkdir()
+    external.mkdir()
+    try:
+        (home / "updates").symlink_to(external, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink indisponível")
+    path = external / "AutoRIP_Setup-v1.2.3.exe"
+    path.write_bytes(b"installer")
+    calls = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
+    state = {"pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
+    assert updater.install_staged(state, home) is False
+    assert calls == []
 
 
 @pytest.mark.parametrize("previous", [[], None, "invalido", 42,
@@ -100,6 +181,39 @@ def test_cache_recente_valido_mantem_intervalo_de_consultas(tmp_path, monkeypatc
 
     monkeypatch.setattr(updater, "_latest_release", forbidden)
     assert updater.stage_latest(str(tmp_path), "0.8.4") is None
+
+
+def test_stage_retorna_instalador_pendente_verificado_apos_reinicio(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater.time, "time", lambda: 1000)
+    path = tmp_path / "updates" / "AutoRIP_Setup-v1.2.3.exe"
+    path.parent.mkdir()
+    path.write_bytes(b"installer")
+    state = {"checked_at": 999, "pending": str(path), "version": "v1.2.3",
+             "sha256": hashlib.sha256(b"installer").hexdigest()}
+    (tmp_path / "update_state.json").write_text(json.dumps(state))
+    monkeypatch.setattr(updater, "_latest_release",
+                        lambda: pytest.fail("estado pendente verificado deve ser retomado"))
+    # v0.8.110: o estado retomado vira a oferta do painel (com o link das notas), não é instalado.
+    offer = updater.stage_latest(str(tmp_path), "0.8.4")
+    assert {key: offer[key] for key in ("pending", "version", "sha256")} == {
+        key: state[key] for key in ("pending", "version", "sha256")}
+    assert offer["notes_url"].endswith("/releases/tag/v1.2.3")
+
+
+def test_stage_estado_pendente_invalido_nao_e_retido_pelo_cache(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater.time, "time", lambda: 1000)
+    state = {"checked_at": 999,
+             "pending": str(tmp_path / "updates" / "outro.exe"),
+             "version": "v1.2.3", "sha256": "a" * 64}
+    (tmp_path / "update_state.json").write_text(json.dumps(state))
+    calls = []
+    monkeypatch.setattr(updater, "_latest_release", lambda: calls.append(True) or None)
+    assert updater.stage_latest(str(tmp_path), "0.8.4") is None
+    assert calls == [True]
 
 
 @pytest.mark.parametrize("tag", ["0.8.7", "v1.2.3", "v1.2.3-rc.1", "1.2.3+build.4"])
@@ -160,7 +274,8 @@ def test_api_de_release_nao_aceita_instalador_de_outro_repositorio(monkeypatch):
         "prerelease": False,
         "assets": [
             {"name": "AutoRIP_Setup.exe", "browser_download_url":
-             "https://github.com/atacante/repo/releases/download/v0.8.7/AutoRIP_Setup.exe"},
+             "https://github.com/atacante/repo/releases/download/v0.8.7/AutoRIP_Setup.exe",
+             "digest": "sha256:" + "a" * 64},
             {"name": "SHA256SUMS.txt", "browser_download_url":
              "https://github.com/Giblxv/Autorip/releases/download/v0.8.7/SHA256SUMS.txt"},
         ],
@@ -175,6 +290,7 @@ def test_api_de_release_nao_aceita_instalador_de_outro_repositorio(monkeypatch):
 
     monkeypatch.setattr(updater.urllib.request, "build_opener", lambda *_args: FakeOpener())
     assert updater._latest_release() is None
+
 
 def test_stage_falha_de_rede_preserva_aplicacao_e_registra_erro(tmp_path, monkeypatch):
     import json
@@ -218,7 +334,8 @@ def _fake_release(tag, *, assets=True, **extra):
     data = {"tag_name": tag, "draft": False, "prerelease": False, "assets": []}
     if assets:
         data["assets"] = [
-            {"name": "AutoRIP_Setup.exe", "browser_download_url": base + "AutoRIP_Setup.exe"},
+            {"name": "AutoRIP_Setup.exe", "browser_download_url": base + "AutoRIP_Setup.exe",
+             "digest": "sha256:" + "a" * 64},
             {"name": "SHA256SUMS.txt", "browser_download_url": base + "SHA256SUMS.txt"},
         ]
     data.update(extra)
@@ -258,6 +375,19 @@ def test_lista_ignora_rascunho_e_prerelease_e_escolhe_maior_versao(monkeypatch):
 def test_lista_sem_release_valida_retorna_none(monkeypatch):
     _serve_releases(monkeypatch, [_fake_release("v0.8.46", assets=False), {"tag_name": "../x"}])
     assert updater._latest_release() is None
+
+
+def test_api_de_release_exige_digest_nativo_do_instalador(monkeypatch):
+    release = _fake_release("v0.8.7")
+    del release["assets"][0]["digest"]
+    _serve_releases(monkeypatch, [release])
+    assert updater._latest_release() is None
+
+
+def test_api_de_release_expoe_digest_nativo_no_candidato(monkeypatch):
+    _serve_releases(monkeypatch, [_fake_release("v0.8.7")])
+    release = updater._latest_release()
+    assert release["github_sha256"] == "a" * 64
 
 
 def test_limite_aceita_o_instalador_publicado_atualmente():

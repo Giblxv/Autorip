@@ -2,8 +2,10 @@
   "name": "autorip-mobile",
   "version": "0.2.2",
   "private": true,
+  "type": "module",
   "description": "Cliente Android do painel AutoRIP com endpoint interno configurável",
   "scripts": {
+    "test": "node --test test/*.test.js",
     "cap:sync": "npm run build && cap sync android",
     "android:debug": "npm run build && cap sync android && cd android && ./gradlew assembleDebug",
     "android:optimized": "npm run build && cap sync android && cd android && ./gradlew assembleOptimized",

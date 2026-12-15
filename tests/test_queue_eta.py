@@ -35,3 +35,23 @@ def test_estado_traz_a_estimativa(idle_app, sample_png):
     with idle_app.lock:
         waiting = len(idle_app._waiting_items())
         assert waiting == 2 and idle_app._queue_eta(list(idle_app.jobs), waiting) == 40
+
+
+def test_amostras_e_eta_invalidas_nao_quebram_o_painel(idle_app):
+    _samples(idle_app, [10, float("nan"), "erro", True, 12, 11])
+    with idle_app.lock:
+        assert idle_app._queue_eta([], 2) == 22
+        processing = [{"status": "processando", "eta": "inválido"}]
+        assert idle_app._queue_eta(processing, 0) == 11
+        assert idle_app._queue_eta([], -1) is None
+        assert idle_app._queue_eta([], True) is None
+
+
+def test_amostras_invalidas_insuficientes_e_overflow_nao_produzem_eta(idle_app):
+    _samples(idle_app, [0, -1, float("inf"), float("nan"), True])
+    with idle_app.lock:
+        assert idle_app._queue_eta([], 1) is None
+        _samples(idle_app, [10, 11, 12])
+        processing = [{"status": "processando", "eta": 1e308},
+                      {"status": "processando", "eta": 1e308}]
+        assert idle_app._queue_eta(processing, 0) is None

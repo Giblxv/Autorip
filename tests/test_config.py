@@ -4,6 +4,7 @@ import stat
 
 import pytest
 
+from autorip import config
 from autorip.config import Settings
 
 
@@ -25,6 +26,20 @@ def test_endpoints_de_integracao_exigem_tls_fora_de_loopback():
     Settings(webhook_url="http://127.0.0.1:9999/hook").validate()
     with pytest.raises(ValueError, match="allowlist"):
         Settings(anthropic_base="https://api.anthropic.com.attacker.invalid").validate()
+
+
+@pytest.mark.parametrize("field", ["trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key"])
+@pytest.mark.parametrize("control", ["\x01", "\x1b", "\x7f"])
+def test_credenciais_de_integracao_rejeitam_caracteres_de_controle(field, control):
+    with pytest.raises(ValueError, match=field):
+        Settings(**{field: "credencial" + control + "injetada"}).validate()
+
+
+def test_credenciais_de_integracao_aceitam_texto_legitimo():
+    settings = Settings(trello_key="key-123", trello_token="token-abc",
+                        notion_token="secret_xyz", jira_token="jira-456",
+                        anthropic_key="sk-ant-example")
+    assert settings.validate() is settings
 
 
 def test_pastas_de_trabalho_nao_podem_ser_iguais_ou_sobrepostas(tmp_path):
@@ -53,6 +68,38 @@ def test_load_ignora_chaves_json_que_nao_sao_campos_dataclass(tmp_path):
     assert not hasattr(settings, "evil")
 
 
+def test_load_rejeita_chaves_json_duplicadas_inclusive_aninhadas(tmp_path):
+    path = tmp_path / "autorip.json"
+    path.write_text('{"dpi_x": 300, "dpi_x": 720}', encoding="utf-8")
+    with pytest.raises(ValueError, match="chave JSON duplicada: dpi_x"):
+        Settings.load(path)
+
+    path.write_text('{"ai_accounts": [{"provider": "openai", "provider": "grok"}]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="chave JSON duplicada: provider"):
+        Settings.load(path)
+
+
+def test_load_rejeita_constantes_json_nao_finitas(tmp_path):
+    path = tmp_path / "autorip.json"
+    path.write_text('{"watermark_opacity": NaN}', encoding="utf-8")
+    with pytest.raises(ValueError, match="constante JSON nao finita: NaN"):
+        Settings.load(path)
+
+
+def test_load_rejeita_configuracao_acima_do_orcamento_de_leitura(tmp_path):
+    path = tmp_path / "autorip.json"
+    path.write_bytes(b"{}" + b" " * config.MAX_CONFIG_BYTES)
+    with pytest.raises(ValueError, match="acima do limite de 8 MiB"):
+        Settings.load(path)
+
+
+def test_load_aceita_configuracao_no_limite_exato(tmp_path):
+    path = tmp_path / "autorip.json"
+    prefix = b'{"dpi_x": 300}'
+    path.write_bytes(prefix + b" " * (config.MAX_CONFIG_BYTES - len(prefix)))
+    assert Settings.load(path).dpi_x == 300
+
+
 def test_save_e_atomico_e_privado_em_posix(tmp_path):
     path = tmp_path / "autorip.json"
     settings = Settings()
@@ -61,6 +108,17 @@ def test_save_e_atomico_e_privado_em_posix(tmp_path):
     if os.name != "nt":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_save_sincroniza_diretorio_depois_de_publicar(tmp_path, monkeypatch):
+    calls = []
+
+    def sync_after_replace(directory):
+        calls.append((directory, (tmp_path / "autorip.json").exists()))
+
+    monkeypatch.setattr(config, "sync_directory", sync_after_replace)
+    Settings().save(tmp_path / "autorip.json")
+    assert calls == [(str(tmp_path), True)]
 
 
 def test_canonicalize_folders_resolve_symlink_antes_de_parent(tmp_path):

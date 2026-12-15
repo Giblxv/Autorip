@@ -85,6 +85,25 @@ def test_trello_download_e_integracoes_de_saida_nao_expoem_tokens(app, sample_pn
         http.server_close()
 
 
+@pytest.mark.parametrize("url", [
+    "https://user:secret@trello.com/file.png",
+    "https://trello.com:porta/file.png",
+    "https://trello.com:99999/file.png",
+    "https://[trello.com/file.png",
+    "https://[2001:db8::1/file.png",
+])
+def test_url_de_anexo_malformada_ou_com_credenciais_e_rejeitada_sem_excecao(url):
+    assert integrations._allowed_attachment_url(url) is False
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://trello.com:443/file.png", True),
+    ("https://[2001:db8::1]:443/file.png", False),
+])
+def test_url_de_anexo_com_porta_valida_preserva_allowlist(url, expected):
+    assert integrations._allowed_attachment_url(url) is expected
+
+
 def test_outbox_retem_servico_falho_sem_reenviar_o_confirmado(tmp_path):
     counts = {"webhook": 0, "trello": 0}
 
@@ -133,6 +152,58 @@ def test_outbox_nao_descarta_aviso_se_todos_os_canais_forem_desativados(tmp_path
     assert len(integrations.outbox_load(str(tmp_path))) == 1
 
 
+def test_outbox_rejeita_arquivo_grande_antes_de_carregar_json(tmp_path):
+    path = tmp_path / "outbox.json"
+    with path.open("wb") as target:
+        target.truncate(integrations.MAX_OUTBOX_BYTES + 1)
+    with pytest.raises(ValueError, match="excede o limite"):
+        integrations.outbox_load(str(tmp_path))
+    assert path.stat().st_size == integrations.MAX_OUTBOX_BYTES + 1
+
+
+def test_outbox_rejeita_fila_acima_do_limite_sem_reescrever(tmp_path):
+    path = tmp_path / "outbox.json"
+    items = [{"id": str(index), "sent": [], "required": []}
+             for index in range(integrations.MAX_OUTBOX_ITEMS + 1)]
+    path.write_text(json.dumps(items), encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="outbox invalido"):
+        integrations.outbox_load(str(tmp_path))
+    assert path.read_bytes() == before
+
+
+def test_outbox_add_rejeita_nova_entrada_cheia_sem_alterar_arquivo(tmp_path):
+    items = [{"id": str(index), "sent": [], "required": []}
+             for index in range(integrations.MAX_OUTBOX_ITEMS)]
+    path = tmp_path / "outbox.json"
+    path.write_text(json.dumps(items), encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="atingiu o limite"):
+        integrations.outbox_add(str(tmp_path), {"name": "novo.png"}, {})
+    assert path.read_bytes() == before
+
+
+def test_outbox_repara_ids_duplicados_sem_perder_aviso_pendente(tmp_path, monkeypatch):
+    path = tmp_path / "outbox.json"
+    path.write_text(json.dumps([
+        {"id": "mesmo", "job": {"name": "confirmado.png"}, "info": {},
+         "required": ["webhook"], "sent": []},
+        {"id": "mesmo", "job": {"name": "pendente.png"}, "info": {},
+         "required": ["webhook"], "sent": []},
+    ]), encoding="utf-8")
+    settings = Settings(offline_mode=False, webhook_url="https://example.test/hook")
+
+    def notify(_settings, job, _info, _log, **_kwargs):
+        return {"webhook": job["name"] == "confirmado.png"}
+
+    monkeypatch.setattr(integrations, "notify_done", notify)
+    assert integrations.outbox_flush(settings, str(tmp_path), lambda _message: None) == 1
+    pending = integrations.outbox_load(str(tmp_path))
+    assert len(pending) == 1
+    assert pending[0]["job"]["name"] == "pendente.png"
+    assert pending[0]["id"] != "mesmo"
+
+
 def test_outbox_add_e_idempotente_por_job_id(tmp_path):
     job = {"id": "rip-123", "name": "a.png", "out": "a.PRT"}
     info = {"width_cm": 3, "height_cm": 2}
@@ -140,6 +211,17 @@ def test_outbox_add_e_idempotente_por_job_id(tmp_path):
     assert integrations.outbox_add(str(tmp_path), job, info) is False
     assert len(integrations.outbox_load(str(tmp_path))) == 1
     assert integrations.outbox_load(str(tmp_path))[0]["job_id"] == "rip-123"
+
+
+def test_outbox_sincroniza_diretorio_depois_de_publicar(tmp_path, monkeypatch):
+    calls = []
+
+    def sync_after_replace(directory):
+        calls.append((directory, os.path.exists(os.path.join(directory, "outbox.json"))))
+
+    monkeypatch.setattr(integrations, "sync_directory", sync_after_replace)
+    integrations.outbox_add(str(tmp_path), {"id": "persisted"}, {})
+    assert calls == [(str(tmp_path), True)]
 
 
 def test_trello_nao_duplica_anexo_apos_reinicio(tmp_path, sample_png, monkeypatch):
@@ -190,6 +272,18 @@ def test_trello_recibo_corrompido_suspende_download_sem_apagar_registro(tmp_path
     with pytest.raises(ValueError, match="Registro de anexos Trello invalido"):
         integrations.pull_trello(settings, set(), seen_home=str(home))
     assert ledger.read_text(encoding="utf-8") == '{"corrompido": true}'
+
+
+def test_trello_recibo_acima_do_limite_e_preservado_sem_carregar_json(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    ledger = home / "trello_seen.json"
+    ledger.write_bytes(b" " * (integrations.MAX_TRELLO_SEEN_BYTES + 1))
+
+    with pytest.raises(ValueError, match="excede o limite de 8 MiB"):
+        integrations._load_trello_seen(str(home))
+
+    assert ledger.stat().st_size == integrations.MAX_TRELLO_SEEN_BYTES + 1
 
 
 def test_trello_falha_ao_persistir_nao_marca_id_como_confirmado(
@@ -256,6 +350,155 @@ def test_trello_anexo_invalido_nao_bloqueia_proximo_do_mesmo_lote(
     assert len(attempts) == 2
     assert any("ValueError" in log for log in logs)
     assert all("private=nao-expor" not in log for log in logs)
+
+
+def test_trello_payload_malformado_nao_interrompe_anexo_valido(
+        tmp_path, sample_png, monkeypatch):
+    import shutil
+
+    hot = tmp_path / "hot"
+    hot.mkdir()
+    settings = Settings(offline_mode=False, hot_folder=str(hot), trello_key="K",
+                        trello_token="T", trello_in_list="L")
+    cards = [
+        "erro de proxy",
+        {"attachments": {"id": "nao-lista"}},
+        {"attachments": [None, {"id": 7, "name": "invalida.png", "url": "https://trello.com/x"},
+                           {"id": "bom", "name": "valida.png",
+                            "url": "https://trello.com/1/good.png"}]},
+    ]
+    monkeypatch.setattr(integrations, "_req", lambda *_args, **_kwargs: cards)
+    monkeypatch.setattr(integrations, "_download_attachment",
+                        lambda url, path, headers, **kwargs: shutil.copyfile(sample_png, path))
+    logs = []
+
+    assert integrations.pull_trello(settings, set(), logs.append) == 1
+    assert (hot / "valida.png").is_file()
+    assert not list(hot.glob(".trello.*.part"))
+    assert any("formato invalido" in line for line in logs)
+    assert any("campos invalidos" in line for line in logs)
+
+
+def test_trello_metrica_conta_uma_resposta_malformada_por_lote(
+        tmp_path, sample_png, monkeypatch):
+    import shutil
+
+    hot = tmp_path / "hot"
+    hot.mkdir()
+    settings = Settings(offline_mode=False, hot_folder=str(hot), trello_key="K",
+                        trello_token="T", trello_in_list="L")
+    cards = ["erro", {"attachments": {"id": "nao-lista"}},
+             {"attachments": [None, {"id": "bom", "name": "valida.png",
+                                      "url": "https://trello.com/1/good.png"}]}]
+    monkeypatch.setattr(integrations, "_req", lambda *_args, **_kwargs: cards)
+    monkeypatch.setattr(integrations, "_download_attachment",
+                        lambda url, path, headers, **kwargs: shutil.copyfile(sample_png, path))
+    metric = integrations.TrelloMetrics()
+    monkeypatch.setattr(integrations, "TRELLO_METRICS", metric)
+
+    assert integrations.pull_trello(settings, set(), lambda _message: None) == 1
+    assert metric.snapshot() == {"invalid_payloads": 1, "api_failures": 0,
+                                 "attachment_download_failures": 0}
+
+
+def test_trello_metrica_recupera_entre_resposta_invalida_e_valida(
+        tmp_path, monkeypatch):
+    hot = tmp_path / "hot"
+    hot.mkdir()
+    settings = Settings(offline_mode=False, hot_folder=str(hot), trello_key="K",
+                        trello_token="T", trello_in_list="L")
+    responses = iter([{"unexpected": True}, []])
+    monkeypatch.setattr(integrations, "_req", lambda *_args, **_kwargs: next(responses))
+    metric = integrations.TrelloMetrics()
+    monkeypatch.setattr(integrations, "TRELLO_METRICS", metric)
+
+    assert integrations.pull_trello(settings, set(), lambda _message: None) == 0
+    assert integrations.pull_trello(settings, set(), lambda _message: None) == 0
+    assert metric.snapshot() == {"invalid_payloads": 1, "api_failures": 0,
+                                 "attachment_download_failures": 0}
+
+
+def test_trello_metrica_separa_falha_http_da_api(tmp_path, monkeypatch):
+    settings = Settings(offline_mode=False, hot_folder=str(tmp_path),
+                        trello_key="K", trello_token="T", trello_in_list="L")
+    metric = integrations.TrelloMetrics()
+    monkeypatch.setattr(integrations, "TRELLO_METRICS", metric)
+
+    def fail(*_args, **_kwargs):
+        raise integrations.urllib.error.HTTPError(
+            "https://trello.com/1/lists/L/cards", 429, "rate limit", {}, None)
+
+    monkeypatch.setattr(integrations, "_req", fail)
+    with pytest.raises(integrations.urllib.error.HTTPError):
+        integrations.pull_trello(settings, set(), lambda _message: None)
+    assert metric.snapshot() == {"invalid_payloads": 0, "api_failures": 1,
+                                 "attachment_download_failures": 0}
+
+
+def test_trello_metrica_separa_falha_de_download(tmp_path, monkeypatch):
+    settings = Settings(offline_mode=False, hot_folder=str(tmp_path),
+                        trello_key="K", trello_token="T", trello_in_list="L")
+    metric = integrations.TrelloMetrics()
+    monkeypatch.setattr(integrations, "TRELLO_METRICS", metric)
+    cards = [{"name": "Pedido", "attachments": [{
+        "id": "bad", "name": "pedido.png", "url": "https://trello.com/1/file.png"}]}]
+    monkeypatch.setattr(integrations, "_req", lambda *_args, **_kwargs: cards)
+    monkeypatch.setattr(integrations, "_download_attachment",
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                            ValueError("arquivo invalido")))
+
+    assert integrations.pull_trello(settings, set(), lambda _message: None) == 0
+    assert metric.snapshot() == {"invalid_payloads": 0, "api_failures": 0,
+                                 "attachment_download_failures": 1}
+
+
+def test_req_reconhece_json_com_whitespace(monkeypatch):
+    import io
+
+    class Response(io.BytesIO):
+        headers = {}
+
+        def geturl(self):
+            return "https://example.invalid/"
+
+    class Opener:
+        def open(self, request, timeout):
+            return Response(b" \n [{\"id\": \"card\"}]")
+
+    monkeypatch.setattr(integrations.urllib.request, "build_opener", lambda *_args: Opener())
+    assert integrations._req("https://example.invalid/") == [{"id": "card"}]
+
+
+@pytest.mark.parametrize("value", ["١", "２", "²", "12.0", "-1", "1, 1"])
+def test_content_length_de_integracao_exige_decimal_ascii(value):
+    with pytest.raises(ValueError, match="Content-Length"):
+        integrations._content_length(value, integrations.MAX_API_RESPONSE_BYTES)
+
+
+def test_content_length_de_integracao_nao_converte_inteiro_gigante():
+    value = "9" * 10000
+    assert integrations._content_length(value, integrations.MAX_API_RESPONSE_BYTES) == integrations.MAX_API_RESPONSE_BYTES + 1
+
+
+def test_req_rejeita_content_length_malformado_antes_de_ler_corpo(monkeypatch):
+    import io
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": "１２３"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    class Opener:
+        def open(self, request, timeout):
+            return Response(b"{}")
+
+    monkeypatch.setattr(integrations.urllib.request, "build_opener", lambda *_args: Opener())
+    with pytest.raises(ValueError, match="Content-Length"):
+        integrations._req("https://example.invalid/")
 
 
 def test_trello_falha_de_publicacao_nao_registra_anexo_como_baixado(

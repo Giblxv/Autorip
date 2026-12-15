@@ -1,3 +1,5 @@
+import { LOCAL_HTTP_ERROR, parseServerUrl, recentServerLabel } from './server-url.js';
+
 const input = document.querySelector('#url');
 const error = document.querySelector('#error');
 const recent = document.querySelector('#recent');
@@ -26,24 +28,20 @@ function render() {
     const li = document.createElement('li');
     const button = document.createElement('button');
     button.textContent = value;
+    button.setAttribute('aria-label', recentServerLabel(value));
     button.onclick = () => { input.value = value; connect(value); };
     li.appendChild(button);
     list.appendChild(li);
   });
 }
-function parseServerUrl(value) {
-  const text = value.trim();
-  if (!text || /[?#]/.test(text)) throw new Error('query-fragment');
-  const url = new URL(text);
-  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) throw new Error('invalid-url');
-  return url;
-}
 function connect(value = input.value) {
   error.textContent = '';
   let url;
   try { url = parseServerUrl(value); }
-  catch {
-    error.textContent = 'Informe um endereço HTTP(S) válido, sem usuário, senha, query ou fragmento.';
+  catch (cause) {
+    error.textContent = cause.message === 'insecure-remote'
+      ? LOCAL_HTTP_ERROR
+      : 'Informe um endereço HTTP(S) válido, sem usuário, senha, query ou fragmento.';
     return false;
   }
   const clean = url.href.replace(/\/$/, '');
@@ -76,8 +74,10 @@ async function scanQr() {
     if (!value) return; // Leitura cancelada ou sem QR: permanecer na tela.
     let url;
     try { url = parseServerUrl(value); }
-    catch {
-      error.textContent = 'O QR não contém um endereço HTTP(S) válido. São aceitos apenas URLs sem usuário, senha, query ou fragmento.';
+    catch (cause) {
+      error.textContent = cause.message === 'insecure-remote'
+        ? LOCAL_HTTP_ERROR
+        : 'O QR não contém um endereço HTTP(S) válido. São aceitos apenas URLs sem usuário, senha, query ou fragmento.';
       return;
     }
     input.value = url.href;

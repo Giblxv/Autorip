@@ -98,7 +98,7 @@ def test_instalador_alterado_e_apagado(tmp_path, monkeypatch):
     offer = updater.pending_update(str(tmp_path), "0.8.110")
     path.write_bytes(b"trocado")
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **k: pytest.fail("executou"))
-    assert updater.install_staged(offer) is False
+    assert updater.install_staged(offer, str(tmp_path)) is False
     assert not path.exists()
 
 
@@ -142,8 +142,8 @@ def test_instalar_roda_o_instalador_e_encerra(panel, app, monkeypatch):  # noqa:
     app.update_offer = {"pending": "x", "sha256": "a" * 64, "version": "v9.9.9"}
     app.jobs.append({"id": "1", "status": "pronto"})
     calls, closed = [], []
-    monkeypatch.setattr(updater, "install_staged", lambda offer, log=None: calls.append(offer) or True)
-    monkeypatch.setattr(server, "shutdown_server", lambda: closed.append(True))
+    monkeypatch.setattr(updater, "install_staged", lambda offer, home, log=None: calls.append(offer) or True)
+    monkeypatch.setattr(server, "_close_for_update", lambda: closed.append(True))
     status, d = post(panel, "/api/update/install")
     assert status == 202 and d["version"] == "v9.9.9" and calls == [app.update_offer]
     for _ in range(50):
@@ -156,7 +156,7 @@ def test_instalar_roda_o_instalador_e_encerra(panel, app, monkeypatch):  # noqa:
 def test_instalador_que_nao_confere_some_da_oferta(panel, app, monkeypatch):  # noqa: F811
     app.update_offer = {"pending": "x", "sha256": "a" * 64, "version": "v9.9.9"}
     monkeypatch.setattr(updater, "install_staged", lambda *a, **k: False)
-    monkeypatch.setattr(server, "shutdown_server", lambda: pytest.fail("encerrou"))
+    monkeypatch.setattr(server, "_close_for_update", lambda: pytest.fail("encerrou"))
     assert post(panel, "/api/update/install")[0] == 500
     assert app.update_offer is None
 

@@ -5,5 +5,5 @@ pyinstaller
 segno==1.6.6
 ifaddr>=0.2,<1
 zeroconf>=0.132,<1
-watchdog>=4,<7  # acorda a hot folder por eventos do sistema; polling continua como reserva
+watchdog>=7.1.1,<8  # perda de eventos dispara uma varredura; polling continua como reserva
 pywebview>=6.2,<7; sys_platform == "win32"  # painel em janela nativa (WebView2)

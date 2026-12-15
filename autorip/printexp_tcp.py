@@ -10,6 +10,7 @@ trabalho: confira a fila do PrintExp. Desligado por padrão
 """
 from __future__ import annotations
 
+import math
 import os
 import socket
 import time
@@ -32,12 +33,26 @@ def _printable(data):
     return "".join(ch if ch.isprintable() or ch in "\r\n\t" else "·" for ch in text)
 
 
-def send_file(path, host, port, *, connect=socket.create_connection, reply_seconds=REPLY_SECONDS):
+def _file_signature(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def send_file(path, host, port, *, connect=socket.create_connection, reply_seconds=REPLY_SECONDS,
+              send_seconds=SEND_SECONDS):
     """Manda ``path`` para ``host:port`` e devolve o que aconteceu (bytes, tempo, resposta)."""
+    if (isinstance(reply_seconds, bool) or not isinstance(reply_seconds, (int, float))
+            or not math.isfinite(reply_seconds) or reply_seconds < 0):
+        raise ValueError("O prazo da resposta precisa ser um número finito não negativo.")
+    if (isinstance(send_seconds, bool) or not isinstance(send_seconds, (int, float))
+            or not math.isfinite(send_seconds) or send_seconds <= 0):
+        raise ValueError("O prazo do envio precisa ser um número finito positivo.")
+    reply_seconds, send_seconds = float(reply_seconds), float(send_seconds)
     host, port = printer_endpoint(host, port)
     if not path or not os.path.isfile(path):
         raise SendError("O arquivo PRT deste trabalho não existe mais na pasta de saída.")
-    size = os.path.getsize(path)
+    initial = os.stat(path)
+    size = initial.st_size
+    initial_signature = _file_signature(initial)
     started = time.monotonic()
     sent = 0
     try:
@@ -48,24 +63,57 @@ def send_file(path, host, port, *, connect=socket.create_connection, reply_secon
     reply, peer_closed = b"", False
     with sock:
         try:
-            sock.settimeout(SEND_SECONDS)
+            send_deadline = time.monotonic() + send_seconds
             with open(path, "rb") as handle:
+                before = os.fstat(handle.fileno())
+                if _file_signature(before) != initial_signature:
+                    raise SendError("O arquivo PRT mudou antes do envio começar; confira a fila do PrintExp "
+                                    "antes de tentar novamente.")
                 while True:
                     chunk = handle.read(CHUNK_BYTES)
                     if not chunk:
                         break
-                    sock.sendall(chunk)
-                    sent += len(chunk)
+                    sender = getattr(sock, "send", None)
+                    if sender is None:
+                        remaining = send_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise socket.timeout("prazo do envio esgotado")
+                        sock.settimeout(remaining)
+                        sock.sendall(chunk)
+                        sent += len(chunk)
+                        continue
+                    offset = 0
+                    while offset < len(chunk):
+                        remaining = send_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise socket.timeout("prazo do envio esgotado")
+                        sock.settimeout(remaining)
+                        written = sender(chunk[offset:])
+                        if not isinstance(written, int) or written <= 0:
+                            raise OSError("o socket não aceitou dados")
+                        offset += written
+                        sent += written
+                after = os.fstat(handle.fileno())
+                if sent != size or _file_signature(before) != _file_signature(after):
+                    raise SendError(f"O arquivo PRT mudou durante o envio ({sent} de {size} bytes enviados). "
+                                    "Não reenvie sem conferir a fila do PrintExp.")
         except OSError as exc:
             raise SendError(f"O envio parou em {sent} de {size} bytes ({exc.__class__.__name__}): o receptor "
                             "fechou ou recusou os dados. Não reenvie sem conferir a fila do PrintExp.") from exc
         try:
             sock.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-        sock.settimeout(reply_seconds)
+        except OSError as exc:
+            raise SendError(
+                f"O PRT foi enviado ({sent} de {size} bytes), mas o fim do envio não pôde ser sinalizado "
+                f"({exc.__class__.__name__}). Não reenvie sem conferir a fila do PrintExp."
+            ) from exc
+        reply_deadline = time.monotonic() + reply_seconds
         try:
             while len(reply) < MAX_REPLY_BYTES:
+                remaining = reply_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
                 data = sock.recv(MAX_REPLY_BYTES - len(reply))
                 if not data:
                     peer_closed = True

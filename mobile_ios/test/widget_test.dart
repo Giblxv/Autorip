@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:autorip_mobile_ios/main.dart';
@@ -65,6 +67,35 @@ void main() {
     expect(store.values, isEmpty);
   });
 
+  testWidgets('connection waits for saved recent servers before promoting', (
+    tester,
+  ) async {
+    final savedServers = Completer<List<String>>();
+    final store = _DelayedRecentServerStore(savedServers.future);
+    await tester.pumpWidget(AutoRipApp(store: store));
+
+    await tester.enterText(
+      find.byType(TextField),
+      'http://192.168.1.51:8765',
+    );
+    await tester.tap(find.text('Conectar'));
+    await tester.pump();
+
+    expect(store.saved, isNull);
+    savedServers.complete(<String>[
+      'http://192.168.1.50:8765',
+      'http://192.168.1.49:8765',
+    ]);
+    await tester.pump();
+    await tester.pump();
+
+    expect(store.saved, <String>[
+      'http://192.168.1.51:8765',
+      'http://192.168.1.50:8765',
+      'http://192.168.1.49:8765',
+    ]);
+  });
+
   testWidgets('opens QR scanner and cancellation preserves manual connection', (
     tester,
   ) async {
@@ -87,4 +118,19 @@ void main() {
     expect(find.text('Conectar'), findsOneWidget);
     expect(store.values, isEmpty);
   });
+}
+
+class _DelayedRecentServerStore implements RecentServerStore {
+  _DelayedRecentServerStore(this._load);
+
+  final Future<List<String>> _load;
+  List<String>? saved;
+
+  @override
+  Future<List<String>> load() => _load;
+
+  @override
+  Future<void> save(List<String> values) async {
+    saved = List<String>.of(values);
+  }
 }

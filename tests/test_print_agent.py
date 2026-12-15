@@ -1,10 +1,12 @@
 import json
+import errno
 
 import logging
 from types import SimpleNamespace
 
 import pytest
 
+from autorip import paths
 import agent.print_agent as print_agent
 from agent.print_agent import Config, PrintExpDriver, State, UIPICompatibilityError, ensure_uipi_compatible, move_unique, sha256
 
@@ -23,6 +25,32 @@ def test_sha256_and_move_unique(tmp_path):
     assert moved.read_bytes() == b"prt-test"
 
 
+def test_move_unique_nao_substitui_arquivo_criado_durante_publicacao(tmp_path, monkeypatch):
+    source = tmp_path / "pedido.PRT"
+    destination = tmp_path / "impressos"
+    source.write_bytes(b"novo")
+    competitor = destination / source.name
+    original_rename = paths._rename_noreplace
+    created = False
+
+    def competing_rename(source_path, destination_path):
+        nonlocal created
+        if destination_path == str(competitor) and not created:
+            destination.mkdir(exist_ok=True)
+            competitor.write_bytes(b"concorrente")
+            created = True
+        return original_rename(source_path, destination_path)
+
+    monkeypatch.setattr(print_agent.os, "link", lambda *_args: (_ for _ in ()).throw(OSError(errno.EXDEV, "cross-device")))
+    monkeypatch.setattr(paths, "_rename_noreplace", competing_rename)
+    moved = print_agent.move_unique(source, destination)
+
+    assert competitor.read_bytes() == b"concorrente"
+    assert moved == destination / "pedido_1.PRT"
+    assert moved.read_bytes() == b"novo"
+    assert not source.exists()
+
+
 def test_state_is_persistent(tmp_path):
     db = tmp_path / "state.sqlite3"
     source = tmp_path / "pedido.PRT"
@@ -35,6 +63,34 @@ def test_state_is_persistent(tmp_path):
 
     reopened = State(db)
     assert reopened.state_for(source.name, digest) == "detectado"
+    reopened.close()
+
+
+def test_state_limita_historico_final_mas_preserva_trabalhos_ativos(tmp_path):
+    db = tmp_path / "state.sqlite3"
+    state = State(db)
+    terminal = [
+        (f"final-{index}.PRT", f"digest-{index}", "concluido")
+        for index in range(print_agent.MAX_TERMINAL_HISTORY + 17)
+    ]
+    state.connection.executemany(
+        "INSERT INTO jobs(filename,path,sha256,state) VALUES(?,?,?,?)",
+        [(name, str(tmp_path / name), digest, status) for name, digest, status in terminal],
+    )
+    state.connection.execute(
+        "INSERT INTO jobs(filename,path,sha256,state) VALUES(?,?,?,?)",
+        ("ativo.PRT", str(tmp_path / "ativo.PRT"), "ativo", "carregado"),
+    )
+    state.connection.commit()
+    state.close()
+
+    reopened = State(db)
+    terminal_count = reopened.connection.execute(
+        "SELECT COUNT(*) FROM jobs WHERE state IN ('concluido', 'revisao_manual')"
+    ).fetchone()[0]
+    assert terminal_count == print_agent.MAX_TERMINAL_HISTORY
+    assert reopened.state_for("ativo.PRT", "ativo") == "carregado"
+    assert reopened.state_for("final-0.PRT", "digest-0") is None
     reopened.close()
 
 
@@ -64,6 +120,22 @@ def test_config_defaults_to_safe_mode(tmp_path, monkeypatch):
     assert config.dry_run is False
     assert config.uipi_guard is True
     assert all(folder.exists() for folder in folders)
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_config_rejeita_constantes_json_nao_finitas(tmp_path, constant):
+    folders = [tmp_path / name for name in ("out", "printed", "error")]
+    path = tmp_path / "print-agent.json"
+    path.write_text(json.dumps({
+        "program_dir": str(tmp_path),
+        "agent_exe": str(tmp_path / "PrintExpAgent.exe"),
+        "output_folder": str(folders[0]),
+        "printed_folder": str(folders[1]),
+        "error_folder": str(folders[2]),
+        "custom_option": None,
+    }).replace("null", constant), encoding="utf-8")
+    with pytest.raises(ValueError, match="Constante JSON nao finita"):
+        Config.load(path)
 
 
 @pytest.mark.parametrize(
@@ -219,7 +291,82 @@ def test_falha_no_sidecar_nao_derruba_impressao(tmp_path, monkeypatch, caplog):
     out = tmp_path / "saida"
     out.mkdir()
     (out / "a.PRT.meta.json").write_text("{}")
-    monkeypatch.setattr(print_agent.shutil, "move", lambda *a: (_ for _ in ()).throw(PermissionError("preso")))
+    monkeypatch.setattr(print_agent.os, "link", lambda *a: (_ for _ in ()).throw(PermissionError("preso")))
     with caplog.at_level(logging.WARNING):
         assert print_agent.move_sidecar(out / "a.PRT", tmp_path / "a.PRT", logging.getLogger("t")) is False
     assert "não acompanharam" in caplog.text
+
+
+def test_sidecar_nao_substitui_destino_criado_concorrentemente(tmp_path, monkeypatch):
+    out, printed = tmp_path / "saida", tmp_path / "impressos"
+    out.mkdir(); printed.mkdir()
+    source = out / "arte.PRT"
+    sidecar = out / "arte.PRT.meta.json"
+    destination = printed / "arte.PRT"
+    target = printed / "arte.PRT.meta.json"
+    source.write_bytes(b"prt")
+    sidecar.write_text("novo", encoding="utf-8")
+    original_link = print_agent.os.link
+    created = False
+
+    def competing_link(source_path, destination_path):
+        nonlocal created
+        if not created:
+            target.write_text("concorrente", encoding="utf-8")
+            created = True
+        return original_link(source_path, destination_path)
+
+    monkeypatch.setattr(print_agent.os, "link", competing_link)
+    assert print_agent.move_sidecar(source, destination, logging.getLogger("t")) is False
+    assert target.read_text(encoding="utf-8") == "concorrente"
+    assert sidecar.read_text(encoding="utf-8") == "novo"
+
+
+def test_sidecar_cross_volume_publica_temporario_sem_sobrescrever(tmp_path, monkeypatch):
+    out, printed = tmp_path / "saida", tmp_path / "impressos"
+    out.mkdir(); printed.mkdir()
+    source = out / "arte.PRT"
+    sidecar = out / "arte.PRT.meta.json"
+    destination = printed / "arte.PRT"
+    source.write_bytes(b"prt")
+    sidecar.write_bytes(b"metadata")
+    original_rename = paths._rename_noreplace
+    seen = []
+
+    def cross_device(*_args):
+        raise OSError(errno.EXDEV, "cross-device")
+
+    def observed_rename(part, final):
+        seen.append((part, final))
+        assert open(part, "rb").read() == b"metadata"
+        return original_rename(part, final)
+
+    monkeypatch.setattr(print_agent.os, "link", cross_device)
+    monkeypatch.setattr(paths, "_rename_noreplace", observed_rename)
+    assert print_agent.move_sidecar(source, destination, logging.getLogger("t")) is True
+    target = destination.with_name(destination.name + ".meta.json")
+    assert target.read_bytes() == b"metadata"
+    assert not sidecar.exists()
+    assert len(seen) == 1
+    assert not list(printed.glob(".print-agent-meta-*.part"))
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [["Print completed", "Error: media jam"], ["Impressão concluída", "Falha ao imprimir"]],
+)
+def test_confirmacao_do_print_exp_prioriza_erro_sobre_texto_de_sucesso(texts, monkeypatch):
+    driver = PrintExpDriver.__new__(PrintExpDriver)
+    driver.config = SimpleNamespace(confirm_timeout=5, confirmation_regexes=(r"completed", r"conclu[ií]do"))
+    driver._visible_texts = lambda: texts
+    monkeypatch.setattr(print_agent.time, "monotonic", lambda: 0)
+    with pytest.raises(RuntimeError, match="mensagem de erro"):
+        driver.wait_confirmation()
+
+
+def test_confirmacao_do_print_exp_aceita_sucesso_sem_erro(monkeypatch):
+    driver = PrintExpDriver.__new__(PrintExpDriver)
+    driver.config = SimpleNamespace(confirm_timeout=5, confirmation_regexes=(r"completed",))
+    driver._visible_texts = lambda: ["Print completed"]
+    monkeypatch.setattr(print_agent.time, "monotonic", lambda: 0)
+    assert driver.wait_confirmation() is True

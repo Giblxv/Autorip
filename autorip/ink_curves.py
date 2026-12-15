@@ -39,8 +39,18 @@ def curve(name):
     return PRESETS[name]
 
 
+def _validate_values(values):
+    """Rejeita volumes que poderiam ser truncados ou contaminar o RIP."""
+    if not isinstance(values, np.ndarray) or not np.issubdtype(values.dtype, np.floating):
+        raise ValueError("volumes de tinta precisam ser um array NumPy de ponto flutuante.")
+    if not np.isfinite(values).all() or np.any((values < 0) | (values > 1)):
+        raise ValueError("volumes de tinta precisam ser finitos e estar entre 0 e 1.")
+    return values
+
+
 def apply_values(name, values, channel):
     """Aplica a curva a valores 0..1 (np.interp exato; para LUTs pequenas)."""
+    values = _validate_values(values)
     points = curve(name)
     if points is None:
         return values
@@ -53,6 +63,9 @@ def apply_cmyk(name, cmyk):
     Usa a mesma interpolação de apply_values: o caminho por tabela de 256
     valores e o caminho direto produzem exatamente os mesmos volumes.
     """
+    if not isinstance(cmyk, np.ndarray) or cmyk.ndim < 1 or cmyk.shape[-1] != 4:
+        raise ValueError("CMYK deve ser um array com quatro canais no último eixo.")
+    _validate_values(cmyk)
     points = curve(name)
     if points is None:
         return cmyk

@@ -61,6 +61,11 @@ def test_trocar_provedor_exige_chave_nova_sem_reutilizar_segredo_errado():
     assert saved[0]["provider"] == "deepseek"
 
 
+def test_modelo_composto_so_por_espacos_usa_padrao_do_provedor():
+    normalized = ai_accounts.normalize([{"provider": "deepseek", "key": "private-key", "model": "   "}])
+    assert normalized[0]["model"] == ai_accounts.PROVIDERS["deepseek"][1]
+
+
 @pytest.mark.parametrize("change", [{"provider": []}, {"key": "secret\nvalue"}, {"key": "segredo-ç"},
                                       {"enabled": "true"}, {"id": {}}, {"key": ""}])
 def test_entrada_invalida_nao_reflete_segredos(change):
@@ -91,6 +96,22 @@ def test_gemini_envia_chave_por_header_e_modelo_na_rota_oficial():
     assert "key=" not in request.full_url and account["key"] not in request.data.decode()
 
 
+@pytest.mark.parametrize("provider,response", [
+    ("deepseek", {"choices": [{}]}),
+    ("deepseek", {"choices": [{"message": {"content": [{"text": 42}]}}]}),
+    ("gemini", {"candidates": [{"content": {"parts": [{"text": 42}]}}]}),
+    ("gemini", {"candidates": [{"content": {"parts": []}}]}),
+])
+def test_resposta_de_ia_malformada_vira_erro_operacional(provider, response):
+    with pytest.raises(RuntimeError, match="não retornou"):
+        ai_accounts.ask(accounts(provider)[0], "system", "prompt", 10, Opener(response))
+
+
+def test_resposta_chat_com_partes_nao_textuais_eh_filtrada():
+    response = {"choices": [{"message": {"content": [None, {"text": "A"}, {"text": 9}, {"text": "B"}]}}]}
+    assert ai_accounts.ask(accounts("deepseek")[0], "system", "prompt", 10, Opener(response)) == "A\nB"
+
+
 def test_manus_cria_tarefa_privada_assincrona_sem_afirmar_resultado_pronto():
     opener = Opener({"ok": True, "task_url": "https://manus.im/app/task-123"})
     account = accounts("manus")[0]
@@ -104,7 +125,14 @@ def test_manus_cria_tarefa_privada_assincrona_sem_afirmar_resultado_pronto():
     assert "assíncrona" in result and "https://manus.im/app/task-123" in result
 
 
-@pytest.mark.parametrize("url", ["http://manus.im/app/x", "https://evil.example/x", "https://secret@manus.im/x"])
+@pytest.mark.parametrize("url", [
+    "http://manus.im/app/x",
+    "https://evil.example/x",
+    "https://secret@manus.im/x",
+    "https://manus.im:8443/app/x",
+    "https://manus.im:not-a-port/app/x",
+    "https://[invalid/app/x",
+])
 def test_manus_rejeita_endereco_de_tarefa_inseguro(url):
     with pytest.raises(RuntimeError, match="não confirmou"):
         ai_accounts.ask(accounts("manus")[0], "s", "p", 10, Opener({"ok": True, "task_url": url}))
@@ -127,11 +155,48 @@ def test_agente_multiplos_provedores_envia_so_contexto_tecnico(monkeypatch):
 
 
 def test_erros_http_nao_repassam_corpo_do_provedor_ou_chaves():
+    body = io.BytesIO(b"private-key")
+
     def fail(*args, **kwargs):
-        raise urllib.error.HTTPError("https://api.deepseek.com", 401, "private-key", {}, io.BytesIO(b"private-key"))
+        raise urllib.error.HTTPError("https://api.deepseek.com", 401, "private-key", {}, body)
+
     with pytest.raises(RuntimeError, match="HTTP 401") as error:
         ai_accounts.ask(accounts()[0], "s", "p", 10, SimpleNamespace(open=fail))
+    assert body.closed
     assert "private-key" not in str(error.value)
+
+
+def test_timeout_ao_conectar_tem_mensagem_de_conexao():
+    def fail(*args, **kwargs):
+        raise TimeoutError("tempo de conexão esgotado")
+
+    with pytest.raises(RuntimeError, match="Não foi possível conectar"):
+        ai_accounts.ask(accounts()[0], "s", "p", 0.01, SimpleNamespace(open=fail))
+
+
+def test_timeout_durante_leitura_da_resposta_tem_diagnostico_proprio():
+    class SlowResponse(io.BytesIO):
+        headers = {}
+
+        def read(self, size=-1):
+            raise TimeoutError("tempo de leitura esgotado")
+
+    response = SlowResponse(b"")
+    opener = SimpleNamespace(open=lambda *args, **kwargs: response)
+    with pytest.raises(RuntimeError, match="excedeu o tempo limite de leitura"):
+        ai_accounts.ask(accounts()[0], "s", "p", 0.01, opener)
+    assert response.closed
+
+
+def test_json_remoto_com_aninhamento_excessivo_vira_resposta_invalida():
+    class DeepResponse(io.BytesIO):
+        headers = {}
+
+    response = DeepResponse(b"{" * 2000 + b"0" + b"}" * 2000)
+    opener = SimpleNamespace(open=lambda *args, **kwargs: response)
+    with pytest.raises(ValueError, match="resposta inválida"):
+        ai_accounts.ask(accounts()[0], "system", "prompt", 10, opener)
+    assert response.closed
 
 
 def test_chave_anthropic_anterior_tambem_participa_da_rotacao(monkeypatch):

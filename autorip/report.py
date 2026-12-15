@@ -7,7 +7,11 @@ aviso no log e nunca interrompem a produção.
 from __future__ import annotations
 
 import csv
+from contextlib import contextmanager
+from datetime import date
 import io
+import itertools
+import math
 import os
 import re
 import threading
@@ -15,7 +19,42 @@ import time
 
 FIELDS = ("data_hora", "evento", "arquivo", "prt", "largura_cm", "altura_cm", "duracao_s")
 HEADER = ("Data e hora", "Evento", "Arquivo", "PRT", "Largura (cm)", "Altura (cm)", "Duração (s)", "Observação", "Conta")
+# csv.field_size_limit is process-wide; cap report fields while reading, then restore it.
+CSV_MAX_FIELD_SIZE = 64 * 1024
+# A monthly file can grow indefinitely; bound each daily export's disk and memory work.
+CSV_MAX_READ_BYTES = 64 * 1024 * 1024
 _lock = threading.Lock()
+
+
+@contextmanager
+def _process_lock(path):
+    """Serializa acesso ao relatório entre processos do servidor e do agente."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    handle = open(path, "a+b")
+    try:
+        handle.seek(0)
+        if os.path.getsize(path) == 0:
+            handle.write(b"0")
+            handle.flush()
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
 
 
 def _folder(home):
@@ -25,13 +64,17 @@ def _folder(home):
 def _number(value):
     if value is None or value == "":
         return ""
-    return f"{float(value):.2f}".replace(".", ",")
+    number = float(value)
+    if not math.isfinite(number):
+        return ""
+    return f"{number:.2f}".replace(".", ",")
 
 
 def _text(value):
-    """Nome de arquivo como texto puro: o Excel executaria ``=``, ``+``, ``-``, ``@`` como fórmula."""
+    """Texto seguro para planilhas, inclusive quando há espaços antes da fórmula."""
     value = str(value).replace("\r", " ").replace("\n", " ")
-    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t") else value
+    dangerous = value[:1] == "\t" or value.lstrip()[:1] in ("=", "+", "-", "@")
+    return "'" + value if dangerous else value
 
 
 def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=None, now=None, note="", operator=""):
@@ -40,7 +83,7 @@ def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=Non
            _number(width_cm), _number(height_cm), _number(seconds), _text(note), _text(operator))
     folder = _folder(home)
     path = os.path.join(folder, time.strftime("%Y-%m", stamp) + ".csv")
-    with _lock:
+    with _lock, _process_lock(path + ".lock"):
         os.makedirs(folder, exist_ok=True)
         new = not os.path.exists(path)
         with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as target:
@@ -50,21 +93,82 @@ def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=Non
             writer.writerow(row)
 
 
+def _decode_report(raw):
+    """Decode o prefixo lido, inclusive quando a escrita parou no BOM UTF-8."""
+    for bom in (b"\xef\xbb\xbf", b"\xef\xbb", b"\xef"):
+        if raw.startswith(bom):
+            raw = raw[len(bom):]
+            break
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # Uma cópia interrompida pode terminar no meio de um caractere. As
+        # linhas completas anteriores continuam sendo um relatório útil.
+        return raw[:exc.start].decode("utf-8")
+
+
+def _report_rows(text, *, allow_unterminated=True):
+    """Lê registros independentes e ignora só a linha CSV danificada.
+
+    Quando a leitura foi limitada por ``CSV_MAX_READ_BYTES``, a última linha
+    pode ser apenas o prefixo de um registro. Um prefixo que já contenha todos
+    os separadores ainda pareceria um registro válido ao ``csv.reader``; por
+    isso ele só é aceito quando sabemos que o arquivo não foi truncado.
+    """
+    lines = text.splitlines()
+    if (not allow_unterminated and lines
+            and text and not text.endswith(("\n", "\r"))):
+        lines.pop()
+    for line in lines:
+        try:
+            row = next(csv.reader([line], delimiter=";", strict=True), None)
+        except csv.Error:
+            continue
+        if row is not None:
+            yield row
+
+
 def day_csv(home, day):
     """CSV (texto) só com as linhas do dia ``AAAA-MM-DD``; vazio além do cabeçalho se nada houve."""
     if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
         raise ValueError("Informe o dia como AAAA-MM-DD.")
+    try:
+        date.fromisoformat(day)
+    except ValueError as exc:
+        raise ValueError("Informe uma data real no formato AAAA-MM-DD.") from exc
     path = os.path.join(_folder(home), day[:7] + ".csv")
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
     writer.writerow(HEADER)
     try:
-        with _lock, open(path, encoding="utf-8-sig", newline="") as source:
-            reader = csv.reader(source, delimiter=";")
-            next(reader, None)
-            for row in reader:
-                if row and row[0].startswith(day):
-                    writer.writerow(row)
+        with _lock, _process_lock(path + ".lock"), open(path, "rb") as source:
+            # Read one bounded prefix. If decoding fails, keep the valid prefix so
+            # complete earlier records remain available to the daily export.
+            raw = source.read(CSV_MAX_READ_BYTES)
+            truncated = bool(len(raw) == CSV_MAX_READ_BYTES and source.read(1))
+            text = _decode_report(raw)
+            previous_limit = csv.field_size_limit()
+            csv.field_size_limit(CSV_MAX_FIELD_SIZE)
+            try:
+                reader = iter(_report_rows(text, allow_unterminated=not truncated))
+                first = next(reader, None)
+                # Só o cabeçalho gerado pelo AutoRIP é metadado. Se um arquivo
+                # legado ou parcialmente corrompido não o tiver, preserve a
+                # primeira linha válida em vez de descartá-la silenciosamente.
+                if first != list(HEADER):
+                    reader = itertools.chain(() if first is None else (first,), reader)
+                for row in reader:
+                    # Relatórios anteriores às colunas Observação (7 campos) e
+                    # Conta (8 campos) ganham as colunas vazias. Outras larguras
+                    # indicam registros truncados ou inesperados.
+                    if len(HEADER) - 2 <= len(row) < len(HEADER):
+                        row += [""] * (len(HEADER) - len(row))
+                    if len(row) != len(HEADER):
+                        continue
+                    if row[0].startswith(day) and len(row[0]) >= 19:
+                        writer.writerow(row)
+            finally:
+                csv.field_size_limit(previous_limit)
     except FileNotFoundError:
         pass
     return "﻿" + out.getvalue()
@@ -102,8 +206,12 @@ def day_summary(home, day):
             if counts is not None:
                 counts["printed"] += 1
             width, height = _parse_number(row[4]), _parse_number(row[5])
-            if width and height and width > 0 and height > 0:
-                summary["film_m2"] += width * height / 10_000
+            if (width is not None and height is not None and math.isfinite(width)
+                    and math.isfinite(height) and width > 0 and height > 0):
+                area = width * height / 10_000
+                total = summary["film_m2"] + area
+                if math.isfinite(area) and math.isfinite(total):
+                    summary["film_m2"] = total
         elif event == "Reimpressão":
             summary["reprints"] += 1
         elif event == "Erro":

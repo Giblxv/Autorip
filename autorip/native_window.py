@@ -56,9 +56,11 @@ def load_geometry(webview, home):
             screens = list(getattr(webview, "screens", None) or [])
         except Exception:
             screens = []
-        # Monitor removido: sem posição a janela abre centralizada, nunca fora da tela.
+        # Monitor removido ou posição quase inacessível: sem posição a janela
+        # abre centralizada. Exija sobreposição útil nos dois eixos.
         if any(x < screen.x + screen.width - 80 and x + result["width"] > screen.x + 80
-               and y < screen.y + screen.height - 80 and y + 40 > screen.y for screen in screens):
+               and y < screen.y + screen.height - 80
+               and y + result["height"] > screen.y + 80 for screen in screens):
             result.update(x=x, y=y)
     if data.get("maximized") is True:
         result["maximized"] = True
@@ -89,8 +91,10 @@ def track_geometry(window, home, initial):
         minimized["value"] = True
 
     def restored():
+        was_minimized = minimized["value"]
         minimized["value"] = False
-        state["maximized"] = False
+        if not was_minimized:
+            state["maximized"] = False
 
     def save():
         from .paths import write_json_atomic
@@ -170,9 +174,9 @@ def run_native(smoke_report=None):
     if existing:
         # AutoRIP já está aberto: mostre o mesmo painel; fechar esta janela
         # não encerra a instância que está trabalhando.
-        webview.create_window(WINDOW_TITLE, existing, width=1280, height=860, min_size=(420, 560),
-                              background_color=BACKGROUND, text_select=True, zoomable=True)
         try:
+            webview.create_window(WINDOW_TITLE, existing, width=1280, height=860, min_size=(420, 560),
+                                  background_color=BACKGROUND, text_select=True, zoomable=True)
             webview.start(**_start_options(webview, server))
         except Exception:
             webbrowser.open(existing)
@@ -198,12 +202,26 @@ def run_native(smoke_report=None):
     home = server.home_dir()
     geometry = {} if smoke_report else load_geometry(webview, home)
     overlay = _printexp_overlay(home, server)
-    window = webview.create_window(
-        WINDOW_TITLE, url, width=geometry.get("width", DEFAULT_SIZE[0]),
-        height=geometry.get("height", DEFAULT_SIZE[1]), x=geometry.get("x"), y=geometry.get("y"),
-        maximized=geometry.get("maximized", False), min_size=MIN_SIZE,
-        background_color=BACKGROUND, confirm_close=smoke_report is None,
-        text_select=True, zoomable=True, **({"js_api": printexp_embed.PanelApi(overlay)} if overlay else {}))
+    try:
+        window = webview.create_window(
+            WINDOW_TITLE, url, width=geometry.get("width", DEFAULT_SIZE[0]),
+            height=geometry.get("height", DEFAULT_SIZE[1]), x=geometry.get("x"), y=geometry.get("y"),
+            maximized=geometry.get("maximized", False), min_size=MIN_SIZE,
+            background_color=BACKGROUND, confirm_close=smoke_report is None,
+            text_select=True, zoomable=True,
+            **({"js_api": printexp_embed.PanelApi(overlay)} if overlay else {}))
+    except Exception as exc:
+        if overlay is not None:
+            overlay.release()
+        report["reason"] = f"WebView2 indisponível: {exc!r}"
+        if smoke_report:
+            _stop_server(server, thread)
+            _write_report(smoke_report, **report)
+            return True
+        server.APP.log("Janela nativa indisponível; abrindo o painel no navegador.")
+        webbrowser.open(url)
+        thread.join()
+        return True
     if not smoke_report:
         track_geometry(window, home, geometry)
 

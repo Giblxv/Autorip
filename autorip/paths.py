@@ -11,11 +11,44 @@ import sys
 import tempfile
 
 _INVALID = re.compile(r'[\x00-\x1f<>:"/\\|?*]')
-_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+    *(f"COM{i}" for i in "¹²³"),
+    *(f"LPT{i}" for i in "¹²³"),
+}
 
 
 def _canonical_folder(folder):
     return os.path.realpath(folder or os.curdir)
+
+
+def sync_directory(directory):
+    """Persiste alterações de nomes no diretório quando o sistema oferece suporte."""
+    if os.name != "posix" or not hasattr(os, "O_DIRECTORY"):
+        return False
+    unsupported = {errno.EBADF, errno.EINVAL}
+    for name in ("ENOTSUP", "EOPNOTSUPP"):
+        value = getattr(errno, name, None)
+        if value is not None:
+            unsupported.add(value)
+    try:
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        if exc.errno in unsupported:
+            return False
+        raise
+    try:
+        try:
+            os.fsync(descriptor)
+        except OSError as exc:
+            if exc.errno in unsupported:
+                return False
+            raise
+    finally:
+        os.close(descriptor)
+    return True
 
 
 def safe_filename(value, default="arte"):
@@ -25,6 +58,13 @@ def safe_filename(value, default="arte"):
     if not name or name in (".", ".."):
         name = default
     stem, extension = os.path.splitext(name)
+    # O Win32 remove espaços/pontos no fim do componente antes de resolver
+    # nomes de dispositivo. Sem esta normalização, ``CON .txt`` e
+    # ``COM1...prt`` continuam incompatíveis no Windows, embora pareçam
+    # nomes comuns em POSIX.
+    stem = stem.rstrip(" .")
+    if not stem:
+        stem = "_"
     if stem.upper() in _RESERVED:
         stem = "_" + stem
     max_length = 180
@@ -113,13 +153,7 @@ def write_json_atomic(path, value, prefix=".autorip."):
             target.flush()
             os.fsync(target.fileno())
         os.replace(temporary, path)
-        if hasattr(os, "O_DIRECTORY"):
-            try:
-                directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-                try: os.fsync(directory_fd)
-                finally: os.close(directory_fd)
-            except OSError:
-                pass
+        sync_directory(directory)
     except BaseException:
         try: os.close(fd)
         except OSError: pass
@@ -340,7 +374,11 @@ def _rename_unique(source, preferred):
 
 
 def move_unique(source, folder, name=None):
-    """Move sem sobrescrever; em volumes diferentes, copia para temporário e publica no-clobber."""
+    """Move sem sobrescrever; em volumes diferentes, copia para temporário e publica no-clobber.
+
+    A identidade da origem inclui ``ctime_ns`` para detectar uma substituição ou
+    alteração de metadados que preserve tamanho e ``mtime_ns`` durante a cópia.
+    """
     folder = _canonical_folder(folder)
     os.makedirs(folder, exist_ok=True)
     if os.path.islink(source) or not os.path.isfile(source):
@@ -359,15 +397,30 @@ def move_unique(source, folder, name=None):
                 target.flush()
                 os.fsync(target.fileno())
             after = os.stat(source, follow_symlinks=False)
-            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns,
+                    before.st_ctime_ns) != (
+                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns,
+                    after.st_ctime_ns):
                 raise RuntimeError("A origem foi alterada durante o arquivamento.")
             shutil.copystat(source, temporary, follow_symlinks=False)
             destination = _rename_unique(temporary, preferred)
+            destination_stat = os.lstat(destination)
+            try:
+                current = os.stat(source, follow_symlinks=False)
+            except OSError:
+                _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
+                raise
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns,
+                    before.st_ctime_ns) != (
+                    current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns,
+                    current.st_ctime_ns):
+                _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
+                raise RuntimeError("A origem foi alterada durante o arquivamento.")
         finally:
             try: os.remove(temporary)
             except OSError: pass
-    destination_stat = os.lstat(destination)
+    else:
+        destination_stat = os.lstat(destination)
     try:
         os.remove(source)
     except OSError:
