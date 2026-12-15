@@ -9,10 +9,13 @@ Uma conta fica logada até alguém clicar em "Sair": reiniciar o programa não
 pede a senha de novo. Sair desloga o computador e todos os aparelhos ligados a
 ele (o celular segue a conta do PC), para a próxima pessoa entrar com a sua.
 """
+import contextlib
+import copy
 import hashlib
 import json
 import os
 import secrets
+import shutil
 import tempfile
 import threading
 import time
@@ -23,7 +26,12 @@ MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 1024
 MAX_SESSIONS = 64
 PBKDF2_ROUNDS = 200_000
+PAIR_SECONDS = 10 * 60        # QR do celular: vale 10 minutos até ser usado
 ACTIVE_SECONDS = 10 * 60      # aparelho "ativo": usou a sessão nos últimos 10 minutos
+
+
+class AccountsReadOnly(RuntimeError):
+    """accounts.json não pôde ser lido nesta execução: nada é gravado por cima dele."""
 
 
 def clean_name(value):
@@ -66,31 +74,85 @@ class Accounts:
         return {"version": 1, "accounts": [], "current": None, "sessions": {}}
 
     def _load(self):
+        """Lê ``accounts.json``; nunca derruba o programa nem apaga o arquivo.
+
+        Arquivo inexistente é instalação nova. Arquivo travado (antivírus,
+        backup) é relido algumas vezes; se continuar ilegível, as contas ficam
+        só leitura nesta execução para que nenhuma gravação o substitua.
+        Arquivo corrompido ganha uma cópia ``.corrompido-<data>`` antes de
+        qualquer gravação, e ``load_error`` explica o que houve.
+        """
+        self.load_error = None
+        self.read_only = False
+        raw = None
+        for attempt in range(3):
+            try:
+                with open(self.path, "rb") as source:
+                    raw = source.read()
+                break
+            except FileNotFoundError:
+                return self._empty()
+            except OSError as exc:
+                if attempt == 2:
+                    self.load_error = f"accounts.json não pôde ser lido ({exc.__class__.__name__}: {exc})"
+                    self.read_only = True
+                    return self._empty()
+                time.sleep(0.2)
         try:
-            with open(self.path, encoding="utf-8") as source:
-                data = json.load(source)
-        except FileNotFoundError:
+            return self._parse(json.loads(raw.decode("utf-8")))
+        except (ValueError, TypeError, AttributeError, KeyError) as exc:
+            backup = f"{self.path}.corrompido-{time.strftime('%Y%m%d-%H%M%S')}"
+            try:
+                shutil.copy2(self.path, backup)
+            except OSError as copy_error:
+                self.load_error = (f"accounts.json está corrompido ({exc.__class__.__name__}) e não foi possível "
+                                   f"guardar uma cópia ({copy_error}); as contas ficam só leitura")
+                self.read_only = True
+            else:
+                self.load_error = (f"accounts.json estava corrompido ({exc.__class__.__name__}); "
+                                   f"cópia guardada em {os.path.basename(backup)}")
             return self._empty()
-        except (OSError, ValueError):
-            # Arquivo ilegível: começa vazio, sem apagar o original (a próxima
-            # gravação o substitui só quando alguém criar/entrar numa conta).
-            return self._empty()
+
+    def _parse(self, data):
         result = self._empty()
         if not isinstance(data, dict):
-            return result
-        for item in data.get("accounts") or []:
+            raise TypeError("o conteúdo não é um objeto JSON")
+        accounts = data.get("accounts") or []
+        if not isinstance(accounts, list):
+            raise TypeError("'accounts' não é uma lista")
+        for item in accounts:
             if (isinstance(item, dict) and isinstance(item.get("name"), str)
                     and isinstance(item.get("salt"), str) and isinstance(item.get("hash"), str)):
                 result["accounts"].append({"name": item["name"], "salt": item["salt"], "hash": item["hash"]})
         names = {item["name"] for item in result["accounts"]}
-        if data.get("current") in names:
-            result["current"] = data["current"]
+        current = data.get("current")
+        if isinstance(current, str) and current in names:
+            result["current"] = current
         sessions = data.get("sessions")
         if isinstance(sessions, dict) and result["current"]:
             for digest, info in list(sessions.items())[-MAX_SESSIONS:]:
                 if isinstance(digest, str) and len(digest) == 64 and isinstance(info, dict):
-                    result["sessions"][digest] = {"created": info.get("created", 0)}
+                    entry = {"created": info.get("created", 0)}
+                    for flag in ("pc", "pending"):
+                        if info.get(flag) is True:
+                            entry[flag] = True
+                    result["sessions"][digest] = entry
         return result
+
+    @contextlib.contextmanager
+    def _change(self):
+        """Altera ``_data`` e grava; se a gravação falhar, a memória volta ao que está no disco."""
+        if self.read_only:
+            raise AccountsReadOnly(f"{self.load_error}. Feche e abra o AutoRIP de novo; se continuar, "
+                                   "confira o arquivo na pasta de dados do programa.")
+        previous = copy.deepcopy(self._data)
+        try:
+            yield self._data
+            self._save()
+            self.load_error = None          # arquivo novo gravado; a cópia do corrompido continua na pasta
+        except BaseException:
+            self._data = previous
+            raise
 
     def _save(self):
         directory = os.path.dirname(self.path) or "."
@@ -130,15 +192,27 @@ class Accounts:
     def active_count(self, window=ACTIVE_SECONDS):
         """Sessões usadas nos últimos ``window`` segundos (aparelhos abertos agora).
 
-        O PC ganha uma sessão nova a cada abertura do programa; as antigas ficam
-        salvas, mas não contam aqui.
+        O PC ganha uma sessão nova a cada abertura (ou recarga) do painel; as
+        antigas ficam salvas e, mesmo recentes, contam como um aparelho só.
         """
         now = self.clock()
         with self._lock:
             sessions = self._data["sessions"]
             for digest in [d for d in self._seen if d not in sessions]:
                 del self._seen[digest]
-            return sum(1 for d in sessions if now - self._seen.get(d, float("-inf")) <= window)
+            active = [d for d in sessions if now - self._seen.get(d, float("-inf")) <= window]
+            phones = sum(1 for d in active if not sessions[d].get("pc"))
+            return phones + (1 if len(active) > phones else 0)     # o computador conta uma vez
+
+    def canonical(self, name):
+        """Nome cadastrado que corresponde a ``name`` (mesma normalização do cadastro) ou None."""
+        try:
+            name = clean_name(name)
+        except ValueError:
+            return None
+        with self._lock:
+            item = self._find(name)
+            return item["name"] if item else None
 
     def _find(self, name):
         folded = name.casefold()
@@ -157,8 +231,8 @@ class Accounts:
                 raise ValueError(f"Já existe uma conta chamada {name}.")
             if len(self._data["accounts"]) >= MAX_ACCOUNTS:
                 raise ValueError(f"O limite é de {MAX_ACCOUNTS} contas.")
-            self._data["accounts"].append({"name": name, "salt": salt, "hash": _hash_password(password, salt)})
-            self._save()
+            with self._change() as data:
+                data["accounts"].append({"name": name, "salt": salt, "hash": _hash_password(password, salt)})
         return name
 
     def remove(self, name):
@@ -168,8 +242,8 @@ class Accounts:
                 raise ValueError("Conta não encontrada.")
             if item["name"] == self._data["current"]:
                 raise ValueError("Saia da conta antes de removê-la.")
-            self._data["accounts"].remove(item)
-            self._save()
+            with self._change() as data:
+                data["accounts"].remove(item)
 
     def set_password(self, name, password):
         """Troca a senha de ``name``; as sessões abertas continuam valendo."""
@@ -180,9 +254,10 @@ class Accounts:
             item = self._find(clean_name(name))
             if item is None:
                 raise ValueError("Conta não encontrada.")
-            item["salt"], item["hash"] = salt, digest
-            self._save()
-            return item["name"]
+            canonical = item["name"]
+            with self._change():
+                item["salt"], item["hash"] = salt, digest
+            return canonical
 
     def verify(self, name, password):
         """Devolve o nome canônico da conta se a senha confere; senão None."""
@@ -199,37 +274,60 @@ class Accounts:
             return None
         return canonical if ok else None
 
-    def login(self, name):
+    def login(self, name, pc=False):
         """Marca ``name`` como a conta deste computador e abre uma sessão."""
         with self._lock:
             item = self._find(name)
             if item is None:
                 raise ValueError("Conta não encontrada.")
-            if self._data["current"] != item["name"]:
-                # Outra pessoa entrou: sessões da conta anterior deixam de valer.
-                self._data["sessions"] = {}
-            self._data["current"] = item["name"]
-            token = self._new_session()
-            self._save()
+            with self._change() as data:
+                if data["current"] != item["name"]:
+                    # Outra pessoa entrou: sessões da conta anterior deixam de valer.
+                    data["sessions"] = {}
+                data["current"] = item["name"]
+                token = self._new_session(pc)
         return token
 
-    def issue(self):
-        """Nova sessão para a conta já logada (PC ao abrir, celular pelo QR)."""
+    def issue(self, pc=False, pending=False):
+        """Nova sessão para a conta já logada (PC ao abrir, celular pelo QR).
+
+        ``pending``: sessão embutida no QR. Vale só por PAIR_SECONDS até o
+        primeiro uso, para que uma foto antiga do QR não dê acesso para sempre.
+        """
         with self._lock:
             if not self._data["current"]:
                 return None
-            token = self._new_session()
-            self._save()
+            with self._change():
+                self._drop_expired_pairings()
+                token = self._new_session(pc, pending)
         return token
 
-    def _new_session(self):
+    def _drop_expired_pairings(self):
+        now = self.clock()
+        sessions = self._data["sessions"]
+        for digest in [d for d, info in sessions.items()
+                       if info.get("pending") and now - info.get("created", 0) > PAIR_SECONDS]:
+            del sessions[digest]
+
+    def _new_session(self, pc=False, pending=False):
         token = secrets.token_hex(32)
         sessions = self._data["sessions"]
         digest = _token_digest(token)
         sessions[digest] = {"created": int(self.clock())}
-        self._seen[digest] = self.clock()
+        if pc:
+            # Aberta pelo próprio computador: cada abertura do programa cria uma,
+            # mas todas contam como um aparelho só.
+            sessions[digest]["pc"] = True
+        if pending:
+            sessions[digest]["pending"] = True
+        else:
+            self._seen[digest] = self.clock()
         while len(sessions) > MAX_SESSIONS:
-            del sessions[next(iter(sessions))]
+            # Sai a sessão usada há mais tempo (não a criada primeiro): o painel
+            # aberto agora nunca é derrubado por QRs gerados ou aberturas do PC.
+            victim = min((d for d in sessions if d != digest),
+                         key=lambda d: self._seen.get(d, sessions[d].get("created", 0)))
+            del sessions[victim]
         return token
 
     def resolve(self, token):
@@ -238,10 +336,21 @@ class Accounts:
             return None
         digest = _token_digest(token)
         with self._lock:
-            if self._data["current"] and digest in self._data["sessions"]:
-                self._seen[digest] = self.clock()
-                return self._data["current"]
-        return None
+            info = self._data["sessions"].get(digest)
+            if not self._data["current"] or info is None:
+                return None
+            if info.get("pending"):
+                expired = self.clock() - info.get("created", 0) > PAIR_SECONDS
+                with contextlib.suppress(OSError, AccountsReadOnly):
+                    with self._change() as data:
+                        if expired:
+                            del data["sessions"][digest]
+                        else:
+                            del data["sessions"][digest]["pending"]   # QR usado: vira sessão normal
+                if expired:
+                    return None
+            self._seen[digest] = self.clock()
+            return self._data["current"]
 
     def revoke_others(self, keep_token):
         """Encerra as sessões da conta logada, menos a de ``keep_token``.
@@ -252,19 +361,18 @@ class Accounts:
         """
         keep = _token_digest(keep_token) if isinstance(keep_token, str) and keep_token else None
         with self._lock:
-            sessions = self._data["sessions"]
-            removed = [digest for digest in sessions if digest != keep]
-            for digest in removed:
-                del sessions[digest]
+            removed = [digest for digest in self._data["sessions"] if digest != keep]
             if removed:
-                self._save()
+                with self._change() as data:
+                    for digest in removed:
+                        del data["sessions"][digest]
         return len(removed)
 
     def logout(self):
         """Desloga o computador e todos os aparelhos ligados a ele."""
         with self._lock:
             previous = self._data["current"]
-            self._data["current"] = None
-            self._data["sessions"] = {}
-            self._save()
+            with self._change() as data:
+                data["current"] = None
+                data["sessions"] = {}
         return previous

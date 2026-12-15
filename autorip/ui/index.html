@@ -105,7 +105,7 @@
   <p class="help-note">Para acompanhar pelo celular, escaneie o QR com a câmera. O QR de conexão contém apenas IP e porta; a senha continua necessária.</p>
   <div class="help-grid"><article class="help-card"><h3>Android — prévia 0.2.2</h3><a href="https://github.com/Giblxv/AutoRIP/releases/tag/mobile-v0.2.2" target="_blank" rel="noopener"><img src="/mobile-android-qr.png" alt="QR code para abrir a prévia Android AutoRIP 0.2.2"></a><p>A prévia oferece APK normal e otimizado, ambos assinados com chave de teste. O otimizado instala como app separado; não é uma atualização de produção.</p></article><article class="help-card"><h3>iPhone/iPad — instruções</h3><a href="https://github.com/Giblxv/AutoRIP/blob/main/docs/GUIA-APPS-MOVEIS.md" target="_blank" rel="noopener"><img src="/mobile-ios-guide-qr.png" alt="QR code para abrir as instruções do AutoRIP para iPhone e iPad"></a><p>Ainda não há IPA assinado na App Store ou TestFlight. O QR abre o guia atualizado para instalação iOS.</p></article></div><p class="help-note"><button onclick="document.getElementById('helpDlg').close()">Fechar ajuda</button></p></dialog>
 <script>
-const $=id=>document.getElementById(id);let token="",hasPass=false,hasAccounts=false,accountNames=[],accountName="",lastDone=new Set(),first=true;
+const $=id=>document.getElementById(id);let token="",hasPass=false,hasAccounts=false,accountsError="",accountNames=[],accountName="",lastDone=new Set(),first=true;
 let jobsKey="",printsKey="",hotKey="",noticeTimer,appClosed=false,cfgRequest=0;
 const apiRequests=new Set(),pollTimers=[],printRows=new Map(),hotRows=new Map(),jobRows=new Map();
 const pollCache=new Map(),conditionalPaths=new Set(["/api/state","/api/prints","/api/hot-files"]);
@@ -203,7 +203,7 @@ function pruneThumbnails(){
 }
 const poll=createPoller(async obsolete=>{try{const {ok,d,stale}=await api("/api/state");if(stale||obsolete())return;if(!ok)throw new Error("estado indisponível");connection(true);$("sw").disabled=false;
  if(d===appliedState){setText("autoTxt",d.auto?"LIGADO — vigiando a pasta":"Desligado");return}
- hasPass=d.has_pass;hasAccounts=Boolean(d.has_accounts||(d.accounts&&d.accounts.length));accountNames=d.accounts||[];setBrand(d.brand,d.has_logo);setText("ver","v"+d.version);
+ hasPass=d.has_pass;hasAccounts=Boolean(d.has_accounts||(d.accounts&&d.accounts.length));accountsError=d.accounts_error||"";accountNames=d.accounts||[];setBrand(d.brand,d.has_logo);setText("ver","v"+d.version);
  if(d.locked){lockPanel();requireLogin();return}
  showAccount(d.account||"");
  window.setAiProviders?.(d.ai_providers||[]);
@@ -364,7 +364,7 @@ const SCHEMA=[["h","Pastas e perfil"],["icc_path","Perfil ICC (caminho completo)
 function openCfg(){if(!$("dlg").open)$("dlg").showModal();$("lmsg").textContent="";if(token){showCfg()}else{$("loginBox").style.display="";$("cfgBox").style.display="none";
  $("acctList").replaceChildren(...accountNames.map(name=>{const o=document.createElement("option");o.value=name;return o}));
  if(!$("acctInput").value&&accountNames.length===1)$("acctInput").value=accountNames[0];
- $("loginTxt").textContent=hasAccounts?"Entre com a sua conta para usar o AutoRIP. Depois do primeiro login o computador fica logado até alguém clicar em Sair.":"Primeiro acesso: crie a sua conta (nome que vai no índice das impressões e senha de pelo menos 8 caracteres).";
+ $("loginTxt").textContent=(accountsError?`⚠ ${accountsError}. `:"")+(hasAccounts?"Entre com a sua conta para usar o AutoRIP. Depois do primeiro login o computador fica logado até alguém clicar em Sair.":"Primeiro acesso: crie a sua conta (nome que vai no índice das impressões e senha de pelo menos 8 caracteres).");
  $("pw2box").style.display=hasAccounts?"none":"";$("pwOldBox").style.display=!hasAccounts&&hasPass?"":"none"}}
 let sessionResolving=true;
 function requireLogin(){if(!sessionResolving&&!token&&!appClosed&&!$("dlg").open)openCfg()}
@@ -407,7 +407,9 @@ async function removeAccount(name){if(!confirm(`Remover a conta ${name}?`))retur
 async function resumeSession(){try{await resumeSessionNow()}finally{sessionResolving=false}if(!token)requireLogin()}
 async function resumeSessionNow(){if(token)return;let candidate="";const m=/(?:^#|&)pair=([0-9a-f]{64})/.exec(location.hash);if(m){candidate=m[1];history.replaceState(null,"",location.pathname+location.search)}
  if(!candidate){try{candidate=localStorage.getItem("autorip.session")||""}catch(e){}}
- if(candidate){token=candidate;const r=await api("/api/state");if(r.ok&&!r.d.locked){rememberSession(candidate);poll(true);pollPrints(true);pollHotFiles(true);return}token="";rememberSession("")}
+ if(candidate){token=candidate;const r=await api("/api/state");
+  // Só o servidor recusando a sessão (401/tela de login) apaga o pareamento; Wi-Fi caindo ou o PC ocupado não.
+  if((r.ok&&!r.d.locked)||(!r.ok&&r.status!==401&&!r.stale)){rememberSession(candidate);poll(true);pollPrints(true);pollHotFiles(true);return}token="";rememberSession("")}
  const r=await api("/api/account/auto",{method:"POST",body:"{}"});if(r.ok&&r.d.token){token=r.d.token;showAccount(r.d.account);poll(true);pollPrints(true);pollHotFiles(true)}}
 async function exportCfg(){if(!token){openCfg();return}const r=await api("/api/settings");if(r.stale)return;if(!r.ok){actionFailed(r,"Não foi possível ler as configurações.");return}const blob=new Blob([JSON.stringify({autorip_settings:1,settings:cfgPortable(r.d)},null,2)],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=`autorip-configuracoes-${new Date().toLocaleDateString("sv-SE")}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000)}
 async function importCfg(input){const file=input.files[0];input.value="";if(!file)return;if(!token){openCfg();return}let parsed;try{parsed=JSON.parse(await file.text())}catch(e){notify("Arquivo inválido: não é um JSON de configurações do AutoRIP.");return}const settings=parsed&&parsed.autorip_settings===1&&parsed.settings&&typeof parsed.settings==="object"?parsed.settings:null;if(!settings){notify("Este arquivo não foi exportado pelo AutoRIP.");return}
