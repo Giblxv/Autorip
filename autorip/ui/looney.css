@@ -121,3 +121,27 @@ kbd{display:inline-block;min-width:1.4em;padding:0 5px;border:1px solid var(--mu
 /* Contas de operador (Configurações) */
 .accounts-box{margin-top:12px;text-align:left}.accounts-box h3{margin:8px 0}.account-item{display:flex;align-items:center;gap:8px;margin:4px 0}.account-add{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.account-add input{flex:1 1 180px;width:auto;margin:0}
 .job-operator{display:block;opacity:.85}
+
+/* Polimento (unslop) + movimento discreto (motion-design).
+   Cabeçalho: uma ação principal colorida (Enviar arquivos), o resto neutro e do mesmo tamanho.
+   Movimento: uma curva (0.2,0,0,1), entradas de 220 ms, nada em loop além do RIP em andamento. */
+:root{--ease:cubic-bezier(.2,0,0,1);--t-quick:120ms;--t-enter:220ms}
+header{gap:8px 10px}
+header button{min-height:40px;padding:7px 14px;font-size:14px;border-radius:10px}
+header #ver{align-self:flex-end;margin:0 0 6px -2px}
+button.k{box-shadow:3px 3px 0 var(--k)}
+button,.btn{transition:transform var(--t-quick) var(--ease),filter var(--t-quick) var(--ease),box-shadow var(--t-quick) var(--ease),background-color var(--t-quick) var(--ease)}
+#jobs em{font-style:normal;color:var(--muted)}
+.job-enter{animation:jobEnter var(--t-enter) var(--ease) both}
+@keyframes jobEnter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.job-changed{animation:jobChanged 600ms var(--ease) both}
+@keyframes jobChanged{from{background-color:#3a2a5c}to{background-color:var(--raised)}}
+.fill{transition:width .4s linear}
+dialog[open]{animation:dialogIn 240ms var(--ease) both}
+dialog[open]::backdrop{animation:backdropIn 240ms var(--ease) both}
+@keyframes dialogIn{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes backdropIn{from{opacity:0}to{opacity:1}}
+#notice:not(:empty){animation:noticeIn var(--t-enter) var(--ease) both}
+@keyframes noticeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.job-enter,.job-changed,dialog[open],dialog[open]::backdrop,#notice:not(:empty){animation:none!important}}
+#off{font-size:14px!important;padding:6px 12px!important;border-width:2px!important;margin-right:4px!important;border-radius:10px!important}
