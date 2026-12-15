@@ -328,7 +328,7 @@ def install_staged(state, *, log=lambda _message: None):
         log("Atualização pendente descartada: SHA-256 não confere.")
         return False
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen([path, "/VERYSILENT", "/NORESTART"], close_fds=True,
+    subprocess.Popen([path, "/VERYSILENT", "/NORESTART", "/RELAUNCH=1"], close_fds=True,
                      creationflags=flags, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return True

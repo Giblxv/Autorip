@@ -195,6 +195,9 @@ def test_painel_mostra_aviso_e_pede_confirmacao():
 
 def test_instalador_silencioso_reabre_o_app_e_nao_abre_o_printexp():
     iss = (Path(server.__file__).parent.parent / "installer.iss").read_text(encoding="utf-8")
-    assert 'Flags: nowait runasoriginaluser; Check: WizardSilent' in iss
+    assert 'Flags: nowait runasoriginaluser; Check: RelaunchRequested' in iss
+    # Só a atualização pedida pelo painel reabre; a instalação silenciosa do CI não pode deixar o app aberto.
+    assert "WizardSilent() and (ExpandConstant('{param:RELAUNCH|0}') = '1')" in iss
+    assert "Check: WizardSilent\n" not in iss
     printexp = next(line for line in iss.splitlines() if "PrintExpSetup.exe\"; Description" in line)
     assert "skipifsilent" in printexp
