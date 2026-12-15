@@ -16,8 +16,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(Theme.of(tester.element(find.byType(TextField))).brightness,
-        Brightness.dark);
+    expect(
+      Theme.of(tester.element(find.byType(TextField))).brightness,
+      Brightness.dark,
+    );
     expect(find.text('Endereço do servidor'), findsOneWidget);
     expect(find.text('Conectar'), findsOneWidget);
   });
@@ -72,12 +74,18 @@ void main() {
   ) async {
     final savedServers = Completer<List<String>>();
     final store = _DelayedRecentServerStore(savedServers.future);
-    await tester.pumpWidget(AutoRipApp(store: store));
-
-    await tester.enterText(
-      find.byType(TextField),
-      'http://192.168.1.51:8765',
+    final opened = <String>[];
+    await tester.pumpWidget(
+      AutoRipApp(
+        store: store,
+        panelBuilder: (address) {
+          opened.add(address.value);
+          return const Placeholder();
+        },
+      ),
     );
+
+    await tester.enterText(find.byType(TextField), 'http://192.168.1.51:8765');
     await tester.tap(find.text('Conectar'));
     await tester.pump();
 
@@ -94,6 +102,8 @@ void main() {
       'http://192.168.1.50:8765',
       'http://192.168.1.49:8765',
     ]);
+    await tester.pump();
+    expect(opened, <String>['http://192.168.1.51:8765']);
   });
 
   testWidgets('opens QR scanner and cancellation preserves manual connection', (

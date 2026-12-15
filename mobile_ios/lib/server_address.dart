@@ -87,7 +87,15 @@ class ServerAddress {
     // UTS #46 treats these Unicode characters as DNS label separators too.
     // Without mapping them, a public IDN such as ``example。com`` looks like
     // a single-label local hostname and could bypass the HTTP restriction.
-    final normalizedHost = host
+    // Dart's Uri percent-encodes non-ASCII hosts (``example%E3%80%82com``);
+    // decode first so the separators below are actually seen.
+    String decodedHost;
+    try {
+      decodedHost = Uri.decodeComponent(host);
+    } on ArgumentError {
+      return false;
+    }
+    final normalizedHost = decodedHost
         .toLowerCase()
         .replaceAll(RegExp(r'[。．｡]'), '.')
         .replaceFirst(RegExp(r'\.$'), '');
