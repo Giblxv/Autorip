@@ -22,7 +22,9 @@ const root=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-queue-
   const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(ready.url);
-  await page.evaluate(()=>{token='queue-browser-token';return poll()});
+  // O painel tenta retomar a sessão ao abrir; sem conta salva ele abre o login. Espera isso terminar e fecha.
+  await page.waitForFunction(()=>!sessionResolving);
+  await page.evaluate(()=>{token='queue-browser-token';if($('dlg').open)$('dlg').close();return poll()});
   await page.waitForFunction(()=>document.querySelectorAll('#jobs .job').length===100);
   await page.evaluate(()=>Promise.all([pollPrints(),pollHotFiles()]));
   assert.equal(await page.locator('#intro').evaluate(e=>getComputedStyle(e).display),'none');
