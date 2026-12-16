@@ -2,6 +2,8 @@
 import json
 import types
 
+import pytest
+
 from autorip import native_window
 from tests.test_native_window import FakeEvent, fake_webview, local_server  # noqa: F401
 
@@ -28,6 +30,20 @@ def test_monitor_removido_descarta_so_a_posicao(tmp_path):
     _save(tmp_path, width=1500, height=900, x=3000, y=40)
     webview = types.SimpleNamespace(screens=_screens((0, 0, 1920, 1080)))
     assert native_window.load_geometry(webview, tmp_path) == dict(width=1500, height=900)
+
+
+@pytest.mark.parametrize("y", [-850, 1041])
+def test_posicao_com_sobreposicao_vertical_insuficiente_e_descartada(tmp_path, y):
+    _save(tmp_path, width=1500, height=900, x=100, y=y)
+    webview = types.SimpleNamespace(screens=_screens((0, 0, 1920, 1080)))
+    assert native_window.load_geometry(webview, tmp_path) == dict(width=1500, height=900)
+
+
+@pytest.mark.parametrize("y", [-819, 999])
+def test_posicao_com_sobreposicao_vertical_util_e_restaurada(tmp_path, y):
+    _save(tmp_path, width=1500, height=900, x=100, y=y)
+    webview = types.SimpleNamespace(screens=_screens((0, 0, 1920, 1080)))
+    assert native_window.load_geometry(webview, tmp_path) == dict(width=1500, height=900, x=100, y=y)
 
 
 def test_valores_invalidos_sao_ignorados(tmp_path):
@@ -89,3 +105,22 @@ def test_minimizada_nao_sobrescreve_tamanho_nem_posicao(tmp_path):
     events.closing.fire()
     saved = json.loads((tmp_path / native_window.GEOMETRY_FILE).read_text(encoding="utf-8"))
     assert (saved["width"], saved["height"]) == (1500, 1000)
+
+
+def test_restaurar_janela_maximizada_apos_minimizar_preserva_maximizado(tmp_path):
+    events = types.SimpleNamespace(**{name: FakeEvent() for name in
+                                      ("resized", "moved", "maximized", "minimized", "restored", "closing")})
+    window = types.SimpleNamespace(events=events)
+    native_window.track_geometry(window, tmp_path, {"width": 1400, "height": 950, "x": 100, "y": 60})
+
+    events.maximized.fire()
+    events.minimized.fire()
+    events.restored.fire()
+    for handler in events.resized.handlers:
+        handler(2560, 1400)
+    for handler in events.moved.handlers:
+        handler(-32000, 0)
+    events.closing.fire()
+
+    saved = json.loads((tmp_path / native_window.GEOMETRY_FILE).read_text(encoding="utf-8"))
+    assert saved == dict(width=1400, height=950, x=100, y=60, maximized=True)

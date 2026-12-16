@@ -24,6 +24,17 @@ def plane_bytes_for(n_dots: int, align: int = 32) -> int:
     return dots // 4
 
 
+def _validate_pack_output(out, rows: int, plane_bytes: int) -> np.ndarray:
+    """Confere o destino opcional antes de escrever qualquer byte nele."""
+    if not isinstance(out, np.ndarray) or out.ndim != 2:
+        raise ValueError("out precisa ser uma matriz NumPy 2-D.")
+    if out.shape != (rows, plane_bytes) or out.dtype != np.uint8:
+        raise ValueError("out precisa ter forma (linhas, plane_bytes) e tipo uint8.")
+    if not out.flags.writeable:
+        raise ValueError("out precisa ser gravavel.")
+    return out
+
+
 def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
     """Codifica uma matriz 2-D com niveis inteiros 0..3 em quatro pontos por byte.
 
@@ -35,6 +46,8 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
         raise ValueError("cada plano precisa ser uma matriz 2-D nao vazia.")
     if type(plane_bytes) is not int or plane_bytes <= 0 or a.shape[1] > plane_bytes * 4:
         raise ValueError("plane_bytes nao comporta a largura do plano.")
+    output = (_validate_pack_output(out, a.shape[0], plane_bytes)
+              if out is not None else None)
     if a.dtype == np.uint8:
         maximum = a.max()
         if maximum > 3:
@@ -42,9 +55,9 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
         rows, dots = a.shape
         if maximum == 0:
             # A validacao ja provou que o plano esta vazio, sem outra varredura.
-            if out is not None:
-                out[...] = 0        # atribuição NumPy: sem o calloc de np.zeros
-                return out
+            if output is not None:
+                output[...] = 0      # atribuição NumPy: sem o calloc de np.zeros
+                return output
             return np.zeros((rows, plane_bytes), dtype=np.uint8)
         full = plane_bytes * 4
         # A multiplicacao modifica somente esta copia privada, nunca os planos
@@ -59,9 +72,9 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
         # Para niveis 0..3, o byte alto do produto modulo 2**32 e
         # 64*a0 + 16*a1 + 4*a2 + a3, sem carries entre os termos.
         np.multiply(words, np.uint32(0x40100401), out=words)
-        if out is not None:
-            out[...] = data[:, 3::4]
-            return out
+        if output is not None:
+            output[...] = data[:, 3::4]
+            return output
         return data[:, 3::4].copy()
     if not np.issubdtype(a.dtype, np.integer) or np.any(a < 0) or np.any(a > 3):
         raise ValueError("niveis do plano precisam ser inteiros entre 0 e 3.")
@@ -71,9 +84,9 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
         a = np.pad(a, ((0, 0), (0, full - dots)))
     a = a.astype(np.uint8, copy=False).reshape(rows, plane_bytes, 4)
     packed = (a[..., 0] << 6) | (a[..., 1] << 4) | (a[..., 2] << 2) | a[..., 3]
-    if out is not None:
-        out[...] = packed
-        return out
+    if output is not None:
+        output[...] = packed
+        return output
     return packed
 
 
@@ -81,10 +94,24 @@ def unpack2(b: np.ndarray, n_dots: int) -> np.ndarray:
     b = np.asarray(b)
     if b.ndim != 2 or not np.issubdtype(b.dtype, np.integer):
         raise ValueError("dados compactados precisam ser uma matriz 2-D de inteiros.")
+    if np.any(b < 0) or np.any(b > 255):
+        raise ValueError("cada byte compactado precisa estar entre 0 e 255.")
     if type(n_dots) is not int or n_dots <= 0 or n_dots > b.shape[1] * 4:
         raise ValueError("n_dots nao cabe nos bytes fornecidos.")
     d = np.stack([(b >> 6) & 3, (b >> 4) & 3, (b >> 2) & 3, b & 3], axis=-1)
     return d.reshape(b.shape[0], -1)[:, :n_dots]
+
+
+def _validate_plane_padding(block: np.ndarray, n_dots: int) -> None:
+    """Rejeita níveis não-zero fora dos pontos declarados no bloco lido."""
+    used_bytes, remainder = divmod(n_dots, 4)
+    if remainder:
+        unused_mask = (1 << (2 * (4 - remainder))) - 1
+        if np.any(block[..., used_bytes] & unused_mask):
+            raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
+        used_bytes += 1
+    if used_bytes < block.shape[-1] and np.any(block[..., used_bytes:]):
+        raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
 
 
 def make_header(dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels=12, bits=2):
@@ -97,10 +124,10 @@ def make_header(dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels=12, bits=2
                        n_channels, bits, 0, 1, 0)
 
 
-def read_header(path):
-    with open(path, "rb") as f:
-        raw = f.read(HEADER_SIZE)
-        file_size = os.fstat(f.fileno()).st_size
+def _read_header_file(f):
+    f.seek(0)
+    raw = f.read(HEADER_SIZE)
+    file_size = os.fstat(f.fileno()).st_size
     if len(raw) != HEADER_SIZE:
         raise ValueError("cabecalho PRT truncado.")
     h = struct.unpack("<12I", raw)
@@ -108,16 +135,25 @@ def read_header(path):
                   n_dots=h[5], n_channels=h[7], bits=h[8])
     if result["magic"] != MAGIC:
         raise ValueError("assinatura PRT invalida.")
+    if (h[6], h[9], h[10], h[11]) != (0, 0, 1, 0):
+        raise ValueError("campos de controle do cabecalho PRT invalidos.")
     if any(result[k] <= 0 for k in ("dpi_x", "dpi_y", "plane_bytes", "n_rows", "n_dots", "n_channels")):
         raise ValueError("dimensoes PRT precisam ser positivas.")
     if result["n_channels"] > MAX_CHANNELS or result["bits"] != 2:
         raise ValueError("quantidade de canais ou profundidade PRT nao suportada.")
     if result["n_dots"] > result["plane_bytes"] * 4:
         raise ValueError("plane_bytes nao comporta n_dots no cabecalho PRT.")
-    minimum_size = HEADER_SIZE + result["n_rows"] * result["n_channels"] * result["plane_bytes"]
-    if file_size < minimum_size:
+    expected_size = HEADER_SIZE + result["n_rows"] * result["n_channels"] * result["plane_bytes"]
+    if file_size < expected_size:
         raise ValueError("corpo PRT truncado.")
+    if file_size > expected_size:
+        raise ValueError("corpo PRT contem bytes excedentes.")
     return result
+
+
+def read_header(path):
+    with open(path, "rb") as f:
+        return _read_header_file(f)
 
 
 class PrtWriter:
@@ -141,16 +177,29 @@ class PrtWriter:
         self.output_sha256 = None
         self.f = open(path, "wb")
         try:
-            self.f.write(header)
+            self._write_all(header)
             if self._digest is not None:
                 self._digest.update(header)
         except BaseException:
             self.f.close()
             raise
 
+    def _write_all(self, data):
+        """Escreve o buffer completo, mesmo que o stream aceite só uma parte."""
+        view = memoryview(data).cast("B")
+        offset = 0
+        while offset < len(view):
+            written = self.f.write(view[offset:])
+            if written is None or written <= 0 or written > len(view) - offset:
+                raise OSError("gravacao PRT interrompida antes do fim do buffer.")
+            offset += written
+
     def write_block(self, planes):
         if self.f.closed:
             raise ValueError("o arquivo PRT ja foi fechado.")
+        # Um fsync parcial que terminou com erro torna inseguro continuar
+        # renderizando: pare no próximo bloco, em vez de descobrir só no close.
+        self._check_completed_sync()
         if not isinstance(planes, (list, tuple)) or len(planes) != self.n_channels:
             raise ValueError(f"o bloco precisa conter exatamente {self.n_channels} planos.")
         arrays = [np.asarray(plane) for plane in planes]
@@ -173,7 +222,7 @@ class PrtWriter:
                 out[:, index, :] = out[:, previous, :]
         # BufferedWriter aceita o buffer contíguo diretamente; não duplique o bloco.
         buffer = memoryview(out)
-        self.f.write(buffer)
+        self._write_all(buffer)
         if self._digest is not None:
             self._digest.update(buffer)
         self.written += rows
@@ -206,6 +255,12 @@ class PrtWriter:
             error, self._sync_error = self._sync_error, None
             raise error
 
+    def _check_completed_sync(self):
+        """Propaga uma falha de sync já terminada sem bloquear o renderizador."""
+        thread = self._sync_thread
+        if thread is not None and not thread.is_alive():
+            self._wait_sync()
+
     def discard(self):
         """Fecha sem validar (falha/cancelamento), depois de esperar o fsync em curso."""
         try:
@@ -235,13 +290,26 @@ class PrtWriter:
 
 
 def read_rows(path, y0, y1):
-    h = read_header(path)
-    if type(y0) is not int or type(y1) is not int or y0 < 0 or y1 < y0 or y1 > h["n_rows"]:
-        raise ValueError("intervalo de linhas fora dos limites do PRT.")
-    if y0 == y1:
-        return [np.empty((0, h["n_dots"]), dtype=np.uint8) for _ in range(h["n_channels"])]
-    mapped = np.memmap(path, dtype=np.uint8, mode="r", offset=HEADER_SIZE,
-                       shape=(h["n_rows"], h["n_channels"], h["plane_bytes"]))
-    block = np.array(mapped[y0:y1])
-    del mapped
+    with open(path, "rb") as f:
+        h = _read_header_file(f)
+        if type(y0) is not int or type(y1) is not int or y0 < 0 or y1 < y0 or y1 > h["n_rows"]:
+            raise ValueError("intervalo de linhas fora dos limites do PRT.")
+        if y0 == y1:
+            return [np.empty((0, h["n_dots"]), dtype=np.uint8) for _ in range(h["n_channels"])]
+        # Map only requested rows. Keep the validated descriptor open so a path
+        # replacement cannot make the mapped bytes come from another PRT.
+        row_bytes = h["n_channels"] * h["plane_bytes"]
+        mapped = np.memmap(f, dtype=np.uint8, mode="r",
+                           offset=HEADER_SIZE + y0 * row_bytes,
+                           shape=(y1 - y0, h["n_channels"], h["plane_bytes"]))
+        try:
+            block = np.array(mapped)
+        finally:
+            # NumPy não expõe close() em memmap. Fechar o mmap subjacente depois
+            # da cópia evita handles pendurados entre consultas, sobretudo no Windows.
+            mmap_obj = getattr(mapped, "_mmap", None)
+            if mmap_obj is not None:
+                mmap_obj.close()
+            del mapped
+    _validate_plane_padding(block, h["n_dots"])
     return [unpack2(block[:, channel, :], h["n_dots"]) for channel in range(h["n_channels"])]

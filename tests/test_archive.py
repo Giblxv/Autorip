@@ -29,3 +29,25 @@ def test_arquivo_pendente_retentado_sem_reexecutar_o_rip(app, sample_png, monkey
     assert job["status"] == "pronto" and job.get("archive_pending") is False
     assert "Arquivamento recuperado" in job["error"]
     assert len([name for name in os.listdir(app.s.output_folder) if name.lower().endswith(".prt")]) == 1
+
+
+def test_fonte_pendente_desaparecida_libera_estado_do_job(app, sample_png, monkeypatch):
+    job = {"id": "job-arquivo-ausente", "status": "pronto", "error": ""}
+    source = str(sample_png)
+
+    def fail_archive(*_args, **_kwargs):
+        raise OSError("destino temporariamente indisponivel")
+
+    monkeypatch.setattr(server_module, "move_unique", fail_archive)
+    assert app._archive_input(source, app.s.done_folder, job, "pasta de concluidos") is None
+    assert job["archive_pending"] is True
+
+    with app.lock:
+        folder, pending_job, label, _deadline, attempt = app.archive_pending[source]
+        app.archive_pending[source] = (folder, pending_job, label, 0.0, attempt)
+    os.unlink(source)
+    app._retry_archive_pending()
+
+    assert source not in app.archive_pending
+    assert job["archive_pending"] is False
+    assert "Entrada pendente de arquivamento não encontrada" in job["error"]

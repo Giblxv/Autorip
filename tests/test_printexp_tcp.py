@@ -1,7 +1,10 @@
 """Envio experimental do PRT ao receptor TCP do PrintExp (receptor simulado em 127.0.0.1)."""
 import json
+import os
 import socket
+import struct
 import threading
+import time
 
 import pytest
 
@@ -76,6 +79,41 @@ def test_receptor_mudo_nao_trava(prt):
     assert "sem resposta" in tcp.summary("arte.PRT", result)
 
 
+def test_resposta_com_dados_lentos_respeita_prazo_total(prt):
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    replies = []
+
+    def drip_reply():
+        connection, _ = listener.accept()
+        with connection:
+            while connection.recv(65536):
+                pass
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                try:
+                    connection.sendall(b"x")
+                    replies.append(True)
+                except OSError:
+                    break
+                time.sleep(0.02)
+
+    receiver = threading.Thread(target=drip_reply, daemon=True)
+    receiver.start()
+    started = time.monotonic()
+    try:
+        result = tcp.send_file(str(prt), "127.0.0.1", port, reply_seconds=0.12)
+    finally:
+        listener.close()
+        receiver.join(2)
+
+    assert replies
+    assert result["reply_bytes"] > 0
+    assert time.monotonic() - started < 0.5
+
+
 def test_sem_receptor_explica_o_que_conferir(prt):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -99,6 +137,135 @@ def test_envio_interrompido_avisa_para_nao_reenviar(prt):
         def sendall(self, _): raise ConnectionResetError()
     with pytest.raises(tcp.SendError, match="Não reenvie"):
         tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: Broken())
+
+
+def test_envio_parcial_informa_bytes_aceitos_antes_da_falha(prt):
+    class Partial:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def send(self, data):
+            if data[0] == 0:
+                return 3
+            raise ConnectionResetError()
+
+    with pytest.raises(tcp.SendError, match=r"O envio parou em 3 de"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: Partial())
+
+
+@pytest.mark.parametrize("value", [True, 0, float("nan"), float("inf")])
+def test_prazo_do_envio_e_validado(value, prt):
+    with pytest.raises(ValueError):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: None,
+                      send_seconds=value)
+
+
+@pytest.mark.parametrize("value", [True, -1, float("nan"), float("inf")])
+def test_prazo_da_resposta_e_validado(value, prt):
+    with pytest.raises(ValueError):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: None,
+                      reply_seconds=value)
+
+
+def test_falha_ao_sinalizar_fim_do_envio_nao_e_reportada_como_sucesso(prt):
+    class CannotHalfClose:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def sendall(self, _): pass
+        def shutdown(self, _): raise ConnectionResetError()
+
+    with pytest.raises(tcp.SendError, match="fim do envio.*Não reenvie"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: CannotHalfClose())
+
+
+def test_receptor_tcp_reinicia_apos_receber_parte_do_prt(tmp_path):
+    path = tmp_path / "grande.PRT"
+    path.write_bytes(b"P" * (32 * 1024 * 1024))
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    received = threading.Event()
+    received_bytes = []
+
+    def reset_after_partial_receive():
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(5)
+            chunk = connection.recv(65536)
+            received_bytes.append(len(chunk))
+            received.set()
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+    receiver = threading.Thread(target=reset_after_partial_receive, daemon=True)
+    receiver.start()
+    try:
+        with pytest.raises(tcp.SendError, match="O envio parou em .*Não reenvie"):
+            tcp.send_file(str(path), "127.0.0.1", port)
+    finally:
+        listener.close()
+        receiver.join(5)
+
+    assert received.wait(1)
+    assert 0 < received_bytes[0] < path.stat().st_size
+
+
+def test_detecta_prt_truncado_durante_o_envio(prt):
+    class TruncatingSocket:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def sendall(self, _): prt.write_bytes(b"truncado")
+
+    with pytest.raises(tcp.SendError, match="mudou durante o envio.*Não reenvie"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: TruncatingSocket())
+
+
+def test_detecta_mutacao_in_place_do_prt_com_tamanho_preservado(prt):
+    original_size = prt.stat().st_size
+
+    class MutatingSocket:
+        mutated = False
+
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def sendall(self, _):
+            if self.mutated:
+                return
+            self.mutated = True
+            stamp = prt.stat()
+            with prt.open("r+b") as handle:
+                handle.seek(0)
+                handle.write(b"\xff")
+            # Edição real posterior (o mtime do Windows anda em passos de até 15 ms).
+            os.utime(prt, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
+
+    with pytest.raises(tcp.SendError, match="mudou durante o envio.*Não reenvie"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: MutatingSocket())
+    assert prt.stat().st_size == original_size
+
+
+def test_detecta_substituicao_do_prt_por_arquivo_do_mesmo_tamanho(prt):
+    original = prt.read_bytes()
+    replacement = bytes(value ^ 0xFF for value in original)
+
+    class ReplacingSocket:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def sendall(self, _): pytest.fail("não deveria transmitir um arquivo substituído")
+
+    def replace_before_open(*args, **kwargs):
+        temporary = prt.with_name("replacement.PRT")
+        temporary.write_bytes(replacement)
+        temporary.replace(prt)
+        assert prt.stat().st_size == len(original)
+        return ReplacingSocket()
+
+    with pytest.raises(tcp.SendError, match="mudou antes do envio começar"):
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=replace_before_open)
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "192.168.0.215", "10.1.2.3"])

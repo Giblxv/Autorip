@@ -218,6 +218,40 @@ def test_registration_failure_retries_without_interface_change(monkeypatch):
     finally:advertisement.close()
 
 
+def test_close_durante_registro_nao_deixa_anuncio_reativado(monkeypatch):
+    import zeroconf
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    class Fake:
+        def register_service(self, info, **kwargs):
+            entered.set()
+            assert release.wait(3)
+            calls.append(('register', info))
+
+        def unregister_service(self, info):
+            calls.append(('unregister', info))
+
+        def close(self):
+            calls.append(('close',))
+
+    monkeypatch.setattr(zeroconf, 'Zeroconf', lambda **_: Fake())
+    monkeypatch.setattr(net, 'local_ipv4s', lambda: [{'address': '192.168.0.215'}])
+    advertisement = net.ReceiverAdvertisement()
+    worker = threading.Thread(target=advertisement.refresh)
+    worker.start()
+    assert entered.wait(3)
+    advertisement.close()
+    release.set()
+    worker.join(timeout=3)
+
+    assert not worker.is_alive()
+    assert not advertisement.active
+    assert advertisement._network is None
+    assert [event[0] for event in calls] == ['register', 'unregister', 'close']
+
+
 def test_monitor_recovers_after_starting_without_ipv4_and_stops(monkeypatch):
     import zeroconf
     registered=threading.Event();closed=threading.Event();addresses=[]

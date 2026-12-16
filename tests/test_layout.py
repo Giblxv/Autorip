@@ -41,6 +41,45 @@ def test_auto_pack_rejeita_item_largo_demais(tmp_path):
         auto_pack([make_item(info, 57)], sheet_width_cm=57, margin_cm=1)
 
 
+def test_opcoes_textuais_sao_normalizadas_antes_do_empacotamento_e_svg():
+    from autorip.layout import LayoutItem
+    item = LayoutItem("a", "arte", "", 10, 10, 2, 3)
+    packed = auto_pack([item], sheet_width_cm="10", margin_cm="1", gap_cm="0")
+    svg = layout_to_svg(iter(packed), sheet_width_cm="10", margin_cm="1", gap_cm="0")
+    assert 'viewBox="0 0 10 5"' in svg
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"sheet_width_cm": None}, {"sheet_width_cm": True},
+    {"margin_cm": None}, {"margin_cm": True},
+    {"gap_cm": None}, {"gap_cm": True},
+])
+def test_opcoes_da_folha_rejeitam_tipo_ambiguo_com_value_error(kwargs):
+    from autorip.layout import LayoutItem
+    item = LayoutItem("a", "arte", "", 10, 10, 2, 3)
+    with pytest.raises(ValueError):
+        auto_pack([item], **kwargs)
+
+
+@pytest.mark.parametrize("field", ["width_cm", "height_cm", "x_cm", "y_cm"])
+@pytest.mark.parametrize("value", ["inválido", True, None])
+def test_auto_pack_rejeita_dimensoes_e_posicoes_nao_numericas(field, value):
+    from autorip.layout import LayoutItem
+    item = LayoutItem("a", "arte", "", 10, 10, 2, 3)
+    setattr(item, field, value)
+    with pytest.raises(ValueError, match="dimensões e posições"):
+        auto_pack([item], sheet_width_cm=10, margin_cm=0)
+
+
+def test_normalizacao_converte_numeros_validos_e_nao_muta_item_original():
+    from autorip.layout import LayoutItem
+    item = LayoutItem("a", "arte", "", 10, 10, "2.5", "3", "1", "4")
+    normalized = item.normalized()
+    assert (normalized.width_cm, normalized.height_cm, normalized.x_cm, normalized.y_cm) == (
+        2.5, 3.0, 1.0, 4.0)
+    assert item.width_cm == "2.5"
+
+
 @pytest.mark.parametrize("fmt", ["PNG", "TIFF"])
 def test_inspecao_nao_decodifica_pixels_e_preserva_formato(tmp_path, monkeypatch, fmt):
     from PIL import ImageFile
@@ -102,3 +141,16 @@ def test_preview_rotacionado_ocupa_caixa_reservada_no_empacotamento(rotation):
     assert min(y for _, y in corners) == pytest.approx(1)
     assert max(x for x, _ in corners) == pytest.approx(1 + expected_width)
     assert max(y for _, y in corners) == pytest.approx(1 + expected_height)
+
+
+def test_svg_expoe_identidade_e_rotulo_acessivel_de_cada_item():
+    import xml.etree.ElementTree as ET
+    from autorip.layout import LayoutItem
+    item = LayoutItem('item<&1', 'arte & teste.png', '', 10, 10, 5, 3)
+    root = ET.fromstring(layout_to_svg([item]))
+    group = root.find('{http://www.w3.org/2000/svg}g')
+    assert root.attrib['role'] == 'img'
+    assert root.attrib['aria-label'] == 'Pré-visualização da folha'
+    assert group.attrib['data-item-id'] == 'item<&1'
+    assert group.attrib['role'] == 'group'
+    assert group.attrib['aria-label'] == 'arte & teste.png'

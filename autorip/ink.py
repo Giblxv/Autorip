@@ -8,6 +8,7 @@ blocos e nunca é alterado; o resultado fica em cache pela identidade do arquivo
 from __future__ import annotations
 
 import os
+import stat
 import threading
 
 import numpy as np
@@ -15,6 +16,10 @@ import numpy as np
 from .prt import HEADER_SIZE, read_header
 
 CHUNK_BYTES = 64 << 20
+# Uma linha contém todos os canais de uma vez. Mesmo com um arquivo esparso
+# estruturalmente válido, um cabeçalho adulterado não deve fazer a estimativa
+# reservar centenas de MiB antes de começar a contar.
+MAX_COUNT_ROW_BYTES = 64 << 20
 PICOLITERS_PER_ML = 1e9
 
 # Para cada valor de byte: quantos dos quatro pontos têm nível 1, 2 e 3.
@@ -26,12 +31,30 @@ _cache_lock = threading.Lock()
 _count_lock = threading.Lock()
 
 
+def _cache_key(path):
+    """Identidade do arquivo efetivamente lido por ``count_drops``.
+
+    ``cached_count`` abre o caminho normalmente, portanto um symlink lê o
+    alvo. Usar apenas ``lstat`` deixaria a contagem antiga válida quando o
+    conteúdo do alvo mudasse sem que o próprio symlink mudasse. O ctime
+    também é necessário para invalidar uma edição in-place que preserve
+    tamanho e mtime deliberadamente.
+    """
+    info = os.stat(path, follow_symlinks=True)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("O PRT precisa ser um arquivo regular.")
+    return (os.path.realpath(path), info.st_dev, info.st_ino, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
 def count_drops(path):
     """Gotas por canal e nível: ``levels[canal] == [pequenas, médias, grandes]``."""
     header = read_header(path)
     rows, channels, plane = header["n_rows"], header["n_channels"], header["plane_bytes"]
     histogram = np.zeros((channels, 256), dtype=np.int64)
     row_bytes = channels * plane
+    if row_bytes > MAX_COUNT_ROW_BYTES:
+        raise ValueError("linha PRT grande demais para estimar gotas com segurança.")
     rows_per_chunk = max(1, CHUNK_BYTES // row_bytes)
     buffer = np.empty(rows_per_chunk * row_bytes, dtype=np.uint8)
     # Leitura comum, sem memmap: no Windows um arquivo mapeado não pode ser
@@ -53,12 +76,16 @@ def count_drops(path):
 
 
 def cached_count(path):
-    info = os.stat(path, follow_symlinks=False)
-    key = (os.path.realpath(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    key = _cache_key(path)
     with _cache_lock:
         if key in _cache:
             return _cache[key]
     with _count_lock:                      # um arquivo grande por vez
+        # Outra thread pode ter contado o mesmo arquivo enquanto esperávamos
+        # pelo lock; não repita uma leitura grande já publicada no cache.
+        with _cache_lock:
+            if key in _cache:
+                return _cache[key]
         result = count_drops(path)
     with _cache_lock:
         if len(_cache) >= 64:
@@ -76,18 +103,33 @@ def channel_names(settings, n_channels):
     return [names.get(index, f"Canal {index + 1}") for index in range(n_channels)]
 
 
+def _validated_levels(counts, names):
+    """Valida a forma do histograma antes de produzir uma estimativa."""
+    levels = counts.get("levels") if isinstance(counts, dict) else None
+    if not isinstance(levels, list) or not levels:
+        raise ValueError("contagem de gotas invalida: canais ausentes.")
+    if not isinstance(names, (list, tuple)) or len(names) != len(levels):
+        raise ValueError("contagem de gotas invalida: nomes e canais divergentes.")
+    for channel in levels:
+        if (not isinstance(channel, list) or len(channel) != 3
+                or any(type(value) is not int or value < 0 for value in channel)):
+            raise ValueError("contagem de gotas invalida: cada canal precisa de tres niveis inteiros.")
+    return levels
+
+
 def estimate(counts, names, drop_pl=(0.0, 0.0, 0.0), margins_cm=0.0, ink_price_per_liter=0.0,
              film_price_per_m2=0.0):
     """Resumo por canal (só os que têm tinta) e filme usado."""
+    levels = _validated_levels(counts, names)
     area_dots = counts["n_rows"] * counts["n_dots"]
-    used = [any(levels[i] for levels in counts["levels"]) for i in range(3)]
+    used = [any(channel[level] for channel in levels) for level in range(3)]
     configured = any(volume > 0 for volume in drop_pl)
     # Só converte para mL quando todo tamanho de gota usado no PRT tem volume: um nível em 0
     # subestimaria o consumo sem avisar.
     has_volume = configured and all(drop_pl[i] > 0 for i in range(3) if used[i])
     channels = []
     total_ml = 0.0
-    for name, (small, medium, large) in zip(names, counts["levels"]):
+    for name, (small, medium, large) in zip(names, levels):
         drops = small + medium + large
         if not drops:
             continue

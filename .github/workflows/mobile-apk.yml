@@ -35,10 +35,15 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: mobile/package-lock.json
+      - name: Install Android client dependencies
+        working-directory: mobile
+        run: npm ci
+      - name: Run Android client tests
+        working-directory: mobile
+        run: npm test
       - name: Build debug, optimized and unsigned release APKs
         working-directory: mobile
         run: |
-          npm ci
           npm run build
           npx cap sync android
           cd android
@@ -52,7 +57,7 @@ jobs:
           cp mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk release-assets/AutoRIP-Mobile-release-unsigned.apk
           cp mobile/COMO_USAR.txt release-assets/COMO_USAR.txt
           for apk in release-assets/*.apk; do test -s "$apk"; unzip -tq "$apk"; done
-          (cd release-assets && sha256sum *.apk > Android-SHA256SUMS.txt)
+          (cd release-assets && sha256sum -- *.apk > Android-SHA256SUMS.txt)
           du -h release-assets/*.apk >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -133,7 +138,7 @@ jobs:
           cd release-assets
           sha256sum -c Android-SHA256SUMS.txt
           sha256sum -c iOS-SHA256SUMS.txt
-          sha256sum *.apk *.zip > SHA256SUMS.txt
+          sha256sum -- *.apk *.zip > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           name: AutoRIP Mobile ${{ github.ref_name }} (prévia)

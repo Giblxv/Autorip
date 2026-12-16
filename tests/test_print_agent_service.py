@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent import print_agent as core
+import agent.service as service_module
 from agent.service import AgentService,defaults
 
 
@@ -233,6 +234,35 @@ def test_diagnostico_respeita_lock_de_outra_instancia(config_file):
     finally:shutdown(service)
 
 
+def test_descoberta_ipv4_tardia_nao_atualiza_agente_encerrado(config_file,monkeypatch):
+    entered=threading.Event();release=threading.Event()
+    def blocked():
+        entered.set();release.wait(5)
+        return [{"address":"192.0.2.10"}]
+    monkeypatch.setattr(core,"local_ipv4s",blocked)
+    service=AgentService(config_file)
+    try:
+        assert entered.wait(3)
+        service.close()
+        release.set()
+        service.thread.join(timeout=5)
+        assert not service.thread.is_alive()
+        assert service.snapshot()["addresses"]==[]
+    finally:release.set();shutdown(service)
+
+
+@pytest.mark.parametrize("value", [None, {}, [{"address": "192.0.2.10"}], ["192.0.2.10"]])
+def test_descoberta_ipv4_malformada_nao_corrompe_snapshot(config_file,monkeypatch,value):
+    monkeypatch.setattr(core,"local_ipv4s",lambda:value)
+    service=AgentService(config_file)
+    try:
+        wait(lambda:not service.snapshot()["network_busy"])
+        snapshot=service.snapshot()
+        assert snapshot["addresses"]==[]
+        assert "IPv4 indisponível" in snapshot["logs"][-1]
+    finally:shutdown(service)
+
+
 def test_tela_recebe_modo_e_pastas_efetivamente_carregados(config_file):
     def runner(config,log,stop_event,on_jobs,on_started):
         on_started();stop_event.wait(5)
@@ -249,3 +279,68 @@ def test_tela_recebe_modo_e_pastas_efetivamente_carregados(config_file):
         service.save({"poll_seconds":1})
         assert json.loads(config_file.read_text())["open_hotkey"]=="^a"
     finally:shutdown(service)
+
+
+def test_falha_no_log_em_disco_nao_impede_monitoramento(config_file, monkeypatch):
+    calls = []
+    started = threading.Event()
+
+    def runner(config, log, stop_event, on_jobs, on_started):
+        calls.append(config)
+        on_started()
+        started.set()
+
+    service = AgentService(config_file, runner=runner)
+    monkeypatch.setattr(
+        "agent.service.logging.FileHandler",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("disco indisponível")),
+    )
+    try:
+        service.start()
+        assert started.wait(3)
+        wait(lambda: service.snapshot()["status"] == "parado")
+        snapshot = service.snapshot()
+        assert len(calls) == 1
+        assert snapshot["error"] == ""
+        assert any("operação continuará sem log em disco" in line for line in snapshot["logs"])
+    finally:
+        shutdown(service)
+
+
+def test_historico_tenta_bloqueio_transitorio_do_wal(tmp_path, monkeypatch):
+    database = tmp_path / "print-state.sqlite3"
+    database.write_bytes(b"placeholder")
+    attempts = []
+    sleeps = []
+    loaded = []
+
+    class Connection:
+        row_factory = None
+
+        def execute(self, statement):
+            if statement.startswith("SELECT") and len(attempts) == 1:
+                raise service_module.sqlite3.OperationalError("database is locked")
+            return self
+
+        def fetchall(self):
+            return [{"id": 1, "filename": "arte.PRT", "state": "concluido",
+                     "attempts": 1, "error": None, "updated_at": "agora"}]
+
+        def close(self):
+            pass
+
+    def connect(*_args, **_kwargs):
+        attempts.append(True)
+        return Connection()
+
+    worker = object.__new__(AgentService)
+    worker.update = lambda **values: loaded.append(values["jobs"])
+    worker.message = lambda message: pytest.fail(message)
+    monkeypatch.setattr(service_module.sqlite3, "connect", connect)
+    monkeypatch.setattr(service_module.time, "sleep", sleeps.append)
+
+    worker._history({"state_db": str(database)})
+
+    assert len(attempts) == 2
+    assert sleeps == [0.05]
+    assert loaded[0][0]["filename"] == "arte.PRT"

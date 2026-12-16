@@ -37,6 +37,8 @@ def normalize(accounts):
             if not isinstance(item[name], str) or any(char in item[name] for char in ("\x00", "\r", "\n")):
                 raise ValueError("Os campos da conta de IA precisam ser textos válidos de uma linha.")
             item[name] = item[name].strip()
+            if name == "model" and not item[name]:
+                item[name] = PROVIDERS[provider][1]
         if not item["id"] or item["id"] in ids:
             raise ValueError("Cada conta de IA precisa de um identificador único.")
         if type(item["enabled"]) is not bool:
@@ -109,21 +111,61 @@ def request_json(url, body, headers, timeout, opener):
     request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type":"application/json", **headers})
     try:
-        with opener.open(request, timeout=timeout) as response:
-            raw = response.read(MAX_RESPONSE_BYTES+1)
+        response = opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
+        exc.close()
         raise RuntimeError(f"O provedor recusou a consulta (HTTP {exc.code}). Confira chave, modelo e cota.") from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise RuntimeError("Não foi possível conectar ao provedor de IA.") from None
+    try:
+        with response:
+            raw = response.read(MAX_RESPONSE_BYTES+1)
+    except TimeoutError:
+        raise RuntimeError("A resposta do provedor de IA excedeu o tempo limite de leitura.") from None
+    except (urllib.error.URLError, OSError):
+        raise RuntimeError("A conexão com o provedor de IA foi interrompida durante a resposta.") from None
     if len(raw)>MAX_RESPONSE_BYTES:
         raise ValueError("Resposta da API acima do limite de 4 MiB.")
     try:
         data=json.loads(raw)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         raise ValueError("O provedor retornou uma resposta inválida.") from None
     if not isinstance(data, dict):
         raise ValueError("O provedor retornou uma resposta inválida.")
     return data
+
+
+def _chat_text(data):
+    """Extrai texto de respostas de chat sem confiar no schema remoto."""
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise RuntimeError("O provedor não retornou uma resposta de chat válida.")
+    message = choices[0].get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = "\n".join(part["text"] for part in content
+                           if isinstance(part, dict) and isinstance(part.get("text"), str))
+    else:
+        text = ""
+    if not text.strip():
+        raise RuntimeError("O provedor não retornou texto. Confira o modelo selecionado.")
+    return text.strip()
+
+
+def _gemini_text(data):
+    """Extrai texto do Gemini aceitando apenas partes textuais bem formadas."""
+    candidates = data.get("candidates") if isinstance(data, dict) else None
+    first = candidates[0] if isinstance(candidates, list) and candidates else None
+    content = first.get("content") if isinstance(first, dict) else None
+    parts = content.get("parts") if isinstance(content, dict) else None
+    text = ("\n".join(part["text"] for part in parts
+                       if isinstance(part, dict) and isinstance(part.get("text"), str))
+            if isinstance(parts, list) else "")
+    if not text.strip():
+        raise RuntimeError("O provedor não retornou texto. Confira o modelo selecionado.")
+    return text.strip()
 
 
 def ask(account, system, prompt, timeout, opener):
@@ -134,8 +176,14 @@ def ask(account, system, prompt, timeout, opener):
                           "agent_profile":model,"share_visibility":"private","locale":"pt-BR"},
                           {"x-manus-api-key":key},timeout,opener)
         url=data.get("task_url", "")
-        parsed=urllib.parse.urlsplit(url) if isinstance(url,str) else None
-        if not data.get("ok") or not parsed or parsed.scheme!="https" or parsed.hostname not in ("manus.im","manus.ai") or parsed.username or parsed.password:
+        try:
+            parsed = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+            port = parsed.port if parsed else None
+        except ValueError:
+            parsed, port = None, None
+        if (not data.get("ok") or not parsed or parsed.scheme != "https"
+                or parsed.hostname not in ("manus.im", "manus.ai")
+                or parsed.username or parsed.password or port is not None):
             raise RuntimeError("O Manus não confirmou a criação da tarefa.")
         return "Pesquisa criada no Manus. A tarefa é assíncrona; acompanhe o resultado na sua conta:\n"+url
     if provider=="gemini":
@@ -143,15 +191,10 @@ def ask(account, system, prompt, timeout, opener):
         data=request_json(url,{"systemInstruction":{"parts":[{"text":system}]},
              "contents":[{"role":"user","parts":[{"text":prompt}]}],
              "generationConfig":{"maxOutputTokens":2048}}, {"x-goog-api-key":key},timeout,opener)
-        candidates=data.get("candidates") or []
-        text="\n".join(part.get("text","") for part in candidates[0].get("content",{}).get("parts",[])) if candidates else ""
+        text = _gemini_text(data)
     else:
         data=request_json(endpoint,{"model":model,"max_tokens":1500,
              "messages":[{"role":"system","content":system},{"role":"user","content":prompt}]},
              {"Authorization":"Bearer "+key},timeout,opener)
-        choices=data.get("choices") or []
-        text=choices[0].get("message",{}).get("content","") if choices else ""
-        if isinstance(text,list):text="\n".join(part.get("text","") for part in text if isinstance(part,dict))
-    if not isinstance(text,str) or not text.strip():
-        raise RuntimeError("O provedor não retornou texto. Confira o modelo selecionado.")
-    return text.strip()
+        text = _chat_text(data)
+    return text

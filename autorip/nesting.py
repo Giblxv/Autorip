@@ -4,7 +4,7 @@ Não compõe imagens nem gera PRT. Medidas e posições são em centímetros.
 """
 import math
 from itertools import chain
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 from .layout import LayoutItem
 from .sheet_nesting import check_layout, nest as nest_layout, utilization  # noqa: F401
 
@@ -16,16 +16,35 @@ class Placements(list):
 
 
 def _positive(value, name):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError(f"{name} precisa ser positivo e finito.")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
         raise ValueError(f"{name} precisa ser positivo e finito.")
     return Decimal(str(value))
+
+
+def _quantize(value, unit, rounding, name):
+    try:
+        return value.quantize(unit, rounding=rounding)
+    except (InvalidOperation, OverflowError) as exc:
+        raise ValueError(f"{name} excede a faixa numérica suportada.") from exc
 
 
 def nest_sheets(items, sheet_w_cm, sheet_h_cm, gap_cm=0.5, allow_rotate=True, max_sheets=50):
     """Cada item é (nome, largura, altura, quantidade); retorna Placements."""
     sheet_w = _positive(sheet_w_cm, "Largura da folha")
     sheet_h = _positive(sheet_h_cm, "Altura da folha")
-    if isinstance(gap_cm, bool) or not isinstance(gap_cm, (int, float)) or not math.isfinite(gap_cm) or gap_cm < 0:
+    if isinstance(gap_cm, bool) or not isinstance(gap_cm, (int, float)) or gap_cm < 0:
+        raise ValueError("O espacamento precisa ser positivo ou zero e finito.")
+    try:
+        finite_gap = math.isfinite(gap_cm)
+    except OverflowError:
+        finite_gap = False
+    if not finite_gap:
         raise ValueError("O espacamento precisa ser positivo ou zero e finito.")
     if type(max_sheets) is not int or not 1 <= max_sheets <= 1000:
         raise ValueError("max_sheets precisa ser inteiro entre 1 e 1000.")
@@ -40,8 +59,8 @@ def nest_sheets(items, sheet_w_cm, sheet_h_cm, gap_cm=0.5, allow_rotate=True, ma
             raise ValueError("Quantidades precisam ser inteiras, com no maximo 10000 pecas.")
         for _ in range(quantity):
             meta[len(meta)] = (str(name), float(w), float(h),
-                               (w + gap).quantize(unit, rounding=ROUND_CEILING),
-                               (h + gap).quantize(unit, rounding=ROUND_CEILING))
+                               _quantize(w + gap, unit, ROUND_CEILING, "Largura"),
+                               _quantize(h + gap, unit, ROUND_CEILING, "Altura"))
     try:
         from rectpack import newPacker, PackingBin, SORT_AREA
         from rectpack.maxrects import MaxRectsBssf
@@ -51,8 +70,8 @@ def nest_sheets(items, sheet_w_cm, sheet_h_cm, gap_cm=0.5, allow_rotate=True, ma
                        pack_algo=MaxRectsBssf, sort_algo=SORT_AREA)
     for rid, (_, _, _, w, h) in meta.items():
         packer.add_rect(w, h, rid)
-    packer.add_bin((sheet_w + gap).quantize(unit, rounding=ROUND_FLOOR),
-                   (sheet_h + gap).quantize(unit, rounding=ROUND_FLOOR), count=max_sheets)
+    packer.add_bin(_quantize(sheet_w + gap, unit, ROUND_FLOOR, "Largura da folha"),
+                   _quantize(sheet_h + gap, unit, ROUND_FLOOR, "Altura da folha"), count=max_sheets)
     packer.pack()
     out = Placements()
     placed = set()

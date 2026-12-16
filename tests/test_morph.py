@@ -38,6 +38,16 @@ def test_raio_zero_nao_altera():
     assert morph.erode(m, 0, DX, DY) is m and morph.close_holes(m, 0, DX, DY) is m
 
 
+@pytest.mark.parametrize("value", [None, "0.3", True, float("nan"), float("inf")])
+@pytest.mark.parametrize("parameter", ["mm", "dpi_x", "dpi_y"])
+def test_parametros_morfologicos_invalidos_geram_value_error(parameter, value):
+    arguments = dict(mm=0.3, dpi_x=DX, dpi_y=DY)
+    arguments[parameter] = value
+    for operation in (morph.dilate, morph.erode, morph.close_holes):
+        with pytest.raises(ValueError):
+            operation(np.ones((3, 3), dtype=bool), **arguments)
+
+
 def test_mascara_vazia_nunca_ganha_branco():
     for shape in [(1, 1), (13, 31), (200, 100)]:
         empty = np.zeros(shape, bool)

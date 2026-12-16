@@ -66,6 +66,12 @@ def test_parametros_invalidos_rejeitados(kwargs):
         nest_layout([piece('a', 2, 3)], **kwargs)
 
 
+@pytest.mark.parametrize('rotation', [0.5, 90.5, '90.5'])
+def test_auto_pack_rejeita_rotacao_fracionaria_sem_truncar(rotation):
+    with pytest.raises(ValueError, match='rotação'):
+        auto_pack([piece('a', 2, 3, rotation=rotation)], 10, 0, 0)
+
+
 @pytest.mark.parametrize('field', ['width_cm', 'height_cm', 'x_cm', 'y_cm'])
 @pytest.mark.parametrize('value', [float('nan'), float('inf')])
 def test_verificador_rejeita_valores_nao_finitos(field, value):
@@ -107,6 +113,17 @@ def test_svg_escapa_nome_de_arquivo():
     root = ET.fromstring(svg)
     assert not root.findall('.//{http://www.w3.org/2000/svg}script')
     assert '<script>' not in svg
+
+
+def test_svg_materializa_iterador_e_renderiza_item_normalizado():
+    item = piece('girada.png', 2, 5, rotation='90')
+    svg = layout_to_svg(iter([item]), sheet_width_cm=10, margin_cm=0, gap_cm=0)
+    root = ET.fromstring(svg)
+    rectangle = root.find('{http://www.w3.org/2000/svg}g/{http://www.w3.org/2000/svg}rect')
+    assert rectangle is not None
+    assert rectangle.attrib['width'] == '5'
+    assert rectangle.attrib['height'] == '2'
+    assert 'girada.png' in svg
 
 
 def art(app, name='art.png'):

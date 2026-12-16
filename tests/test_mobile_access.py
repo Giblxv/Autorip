@@ -71,6 +71,65 @@ def test_falha_de_bind_preserva_acesso_anterior_e_ip_alheio_rejeitado():
         access.close()
 
 
+def test_falha_ao_iniciar_thread_fecha_novo_socket_e_preserva_listener(monkeypatch):
+    created = []
+
+    def factory(address, handler):
+        server = FakeServer(address, handler)
+        created.append(server)
+        return server
+
+    access = manager()
+    access.server_factory = factory
+    access.enable("192.168.1.20")
+    previous = access.server
+
+    class BrokenThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("thread creation failed")
+
+    monkeypatch.setattr("autorip.mobile_access.threading.Thread", BrokenThread)
+    try:
+        with pytest.raises(ValueError, match="IPv4/porta"):
+            access.enable("10.0.0.20")
+
+        failed = created[-1]
+        assert failed.closed and not failed.stopped
+        assert access.server is previous
+        assert access.allowed_hosts() == {"192.168.1.20"}
+        assert access.url() == "http://192.168.1.20:8766/"
+    finally:
+        access.close()
+
+
+def test_falha_ao_parar_listener_ainda_fecha_socket_e_aguarda_thread():
+    class BrokenShutdownServer:
+        def __init__(self):
+            self.closed = False
+
+        def shutdown(self):
+            raise RuntimeError("serve_forever já terminou")
+
+        def server_close(self):
+            self.closed = True
+
+    class JoinableThread:
+        def __init__(self):
+            self.joined = False
+
+        def join(self, timeout):
+            assert timeout == 2
+            self.joined = True
+
+    server = BrokenShutdownServer()
+    thread = JoinableThread()
+    MobileAccess._close(server, thread)
+    assert server.closed and thread.joined
+
+
 @pytest.mark.parametrize("primary", ["192.168.1.20", "0.0.0.0"])
 def test_listener_existente_e_reutilizado(primary):
     access = manager(primary)

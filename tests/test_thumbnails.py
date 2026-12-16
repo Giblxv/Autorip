@@ -198,3 +198,15 @@ def test_erro_na_previa_fecha_rasters_mesmo_com_traceback_retido(tmp_path, monke
     for image in tracked:
         with pytest.raises(ValueError, match='closed'):
             image.getpixel((0, 0))
+
+
+def test_thumb_fecha_marca_dagua_e_rasters_intermediarios(app, sample_png, monkeypatch):
+    watermark = Image.new("RGBA", (16, 12), (30, 80, 140, 180))
+    app._watermark_cache.get = lambda *_args, **_kwargs: watermark
+    app.s.watermark_path = str(sample_png)
+    try:
+        assert app._thumb("fecha-watermark", str(sample_png))
+        with pytest.raises(ValueError, match="closed"):
+            watermark.getpixel((0, 0))
+    finally:
+        watermark.close()

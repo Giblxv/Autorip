@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import hashlib
 import json
 import logging
@@ -11,6 +12,7 @@ import shutil
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 import threading
 from contextlib import nullcontext
@@ -20,6 +22,7 @@ from typing import Any
 
 if not __package__ and not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from autorip import paths as _path_helpers
 from autorip.printexp_network import advertise_receiver, local_ipv4s
 
 try:
@@ -37,8 +40,15 @@ VERSION = "0.2.1"
 DEFAULT_POLL_SECONDS = 2.0
 DEFAULT_STABLE_SECONDS = 3.0
 DEFAULT_CONFIRM_TIMEOUT = 120.0
+MAX_TERMINAL_HISTORY = 2000
+STATE_MAINTENANCE_WRITES = 64
 TOKEN_QUERY = 0x0008
 TOKEN_INTEGRITY_LEVEL = 25
+
+
+def _reject_non_finite(value):
+    """Rejeita extensões NaN/Infinity que não fazem parte do JSON padrão."""
+    raise ValueError(f"Constante JSON nao finita: {value}")
 
 
 class UIPICompatibilityError(RuntimeError):
@@ -135,7 +145,7 @@ class Config:
     @classmethod
     def load(cls, path: Path, dry_run: bool = False) -> "Config":
         with path.open(encoding="utf-8") as source:
-            raw = json.load(source)
+            raw = json.load(source, parse_constant=_reject_non_finite)
         if not isinstance(raw, dict):
             raise ValueError("A configuração do agente deve ser um objeto JSON.")
 
@@ -215,6 +225,7 @@ class Config:
 class State:
     def __init__(self, path: Path, on_change=None):
         self.on_change=on_change
+        self._writes_since_maintenance = 0
         self.connection = sqlite3.connect(path)
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute(
@@ -235,8 +246,33 @@ class State:
         )
         self.connection.execute("CREATE INDEX IF NOT EXISTS jobs_updated_idx ON jobs(updated_at DESC,id DESC)")
         self.connection.commit()
+        self._prune_history()
         if self.on_change:
             self.publish()
+
+    def _prune_history(self) -> None:
+        """Bound terminal history without removing jobs that still need action."""
+        try:
+            self.connection.execute(
+                """
+                DELETE FROM jobs
+                 WHERE state IN (?, ?)
+                   AND id NOT IN (
+                       SELECT id FROM jobs
+                        WHERE state IN (?, ?)
+                        ORDER BY updated_at DESC, id DESC
+                        LIMIT ?
+                   )
+                """,
+                ("concluido", "revisao_manual", "concluido", "revisao_manual",
+                 MAX_TERMINAL_HISTORY),
+            )
+            self.connection.commit()
+        except sqlite3.Error:
+            # A transient lock must not prevent the agent from processing a PRT.
+            self.connection.rollback()
+        finally:
+            self._writes_since_maintenance = 0
 
     def publish(self):
         self.connection.row_factory=sqlite3.Row
@@ -261,6 +297,9 @@ class State:
             (path.name, str(path), sha256, state, error),
         )
         self.connection.commit()
+        self._writes_since_maintenance += 1
+        if self._writes_since_maintenance >= STATE_MAINTENANCE_WRITES:
+            self._prune_history()
         if self.on_change:
             self.publish()
 
@@ -347,10 +386,12 @@ class PrintExpDriver:
         while time.monotonic() < deadline:
             texts = self._visible_texts()
             joined = "\n".join(texts)
-            if any(pattern.search(joined) for pattern in patterns):
-                return True
             if any(re.search(r"error|erro|failed|falha", text, re.IGNORECASE) for text in texts):
                 raise RuntimeError("O PrintExp exibiu uma mensagem de erro.")
+            # Um diálogo de erro prevalece sobre mensagens de conclusão antigas
+            # que ainda possam estar visíveis na mesma janela do PrintExp.
+            if any(pattern.search(joined) for pattern in patterns):
+                return True
             time.sleep(2)
         raise TimeoutError("Não foi possível confirmar a conclusão no PrintExp.")
 
@@ -446,24 +487,87 @@ def stable(path: Path, seconds: float,stop_event=None) -> bool:
 
 
 def move_unique(source: Path, destination_dir: Path) -> Path:
+    """Move sem substituir um PRT que apareça durante a escolha do nome.
+
+    O teste ``exists()`` seguido de ``shutil.move()`` tinha uma janela de
+    corrida em que uma publicação concorrente podia ser sobrescrita em
+    sistemas POSIX. O helper do núcleo reserva o nome atomicamente e também
+    trata movimentos entre volumes.
+    """
     destination_dir.mkdir(parents=True, exist_ok=True)
-    candidate = destination_dir / source.name
-    index = 1
-    while candidate.exists():
-        candidate = destination_dir / f"{source.stem}_{index}{source.suffix}"
-        index += 1
-    shutil.move(str(source), str(candidate))
-    return candidate
+    for index in range(1_000_000):
+        suffix = "" if index == 0 else f"_{index}"
+        candidate = destination_dir / f"{source.stem}{suffix}{source.suffix}"
+        try:
+            os.link(source, candidate)
+        except FileExistsError:
+            continue
+        except OSError as link_error:
+            if link_error.errno != errno.EXDEV:
+                # Hard links podem estar proibidos mesmo no mesmo volume;
+                # neste caso a cópia privada abaixo ainda pode ser segura.
+                pass
+            fd, temporary_name = tempfile.mkstemp(
+                prefix=".print-agent-", suffix=".part", dir=destination_dir
+            )
+            temporary = Path(temporary_name)
+            try:
+                with source.open("rb") as origin, os.fdopen(fd, "wb") as target:
+                    shutil.copyfileobj(origin, target, 1024 * 1024)
+                    target.flush()
+                    os.fsync(target.fileno())
+                try:
+                    _path_helpers._rename_noreplace(str(temporary), str(candidate))
+                except FileExistsError:
+                    continue
+            finally:
+                temporary.unlink(missing_ok=True)
+        try:
+            source.unlink()
+        except OSError:
+            # A hard-link publication must not leave two copies when the
+            # original cannot be removed; roll back only our own destination.
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+            raise
+        return candidate
+    raise FileExistsError("Não foi possível encontrar nome único para mover o arquivo.")
 
 
 def move_sidecar(source: Path, destination: Path, log: logging.Logger) -> bool:
-    """Leva o .meta.json do AutoRIP junto com o PRT impresso. Nunca falha a impressão já confirmada."""
+    """Leva o .meta.json junto do PRT sem substituir metadados concorrentes."""
     sidecar = source.with_name(source.name + ".meta.json")
     target = destination.with_name(destination.name + ".meta.json")
     try:
         if sidecar.is_symlink() or not sidecar.is_file() or target.exists():
             return False
-        shutil.move(str(sidecar), str(target))
+        try:
+            # No mesmo volume, o hard-link reserva o destino atomicamente antes
+            # de remover a origem; o teste target.exists() sozinho tinha corrida.
+            os.link(sidecar, target)
+        except FileExistsError:
+            return False
+        except OSError as link_error:
+            if link_error.errno != errno.EXDEV:
+                raise
+            fd, temporary_name = tempfile.mkstemp(
+                prefix=".print-agent-meta-", suffix=".part", dir=target.parent
+            )
+            temporary = Path(temporary_name)
+            try:
+                with sidecar.open("rb") as origin, os.fdopen(fd, "wb") as output:
+                    shutil.copyfileobj(origin, output, 1024 * 1024)
+                    output.flush()
+                    os.fsync(output.fileno())
+                try:
+                    _path_helpers._rename_noreplace(str(temporary), str(target))
+                except FileExistsError:
+                    return False
+            finally:
+                temporary.unlink(missing_ok=True)
+        sidecar.unlink()
         return True
     except OSError as exc:
         log.warning("Metadados de %s não acompanharam o PRT (%s).", source.name, type(exc).__name__)

@@ -51,6 +51,23 @@ def test_dpi_invalido_tambem_usa_o_padrao(tmp_path):
     assert info["source_dpi_assumed"] is True and info["source_dpi_x"] == 300
 
 
+def test_dpi_inteiro_extremo_nao_aborta_o_rip(tmp_path, monkeypatch):
+    path = _png(tmp_path / "extreme.png")
+    original = Image.open
+
+    def corrupt(*args, **kwargs):
+        image = original(*args, **kwargs)
+        image.info["dpi"] = (10 ** 10000, 300)
+        return image
+
+    monkeypatch.setattr(engine.Image, "open", corrupt)
+    info = engine.Rip(_settings()).process(path, str(tmp_path / "extreme.PRT"))
+
+    assert info["source_dpi_assumed"] is True
+    assert (info["source_dpi_x"], info["source_dpi_y"]) == (300, 300)
+    assert (tmp_path / "extreme.PRT").is_file()
+
+
 def test_carregador_personalizado_continua_compativel(tmp_path):
     rip = engine.Rip(_settings())
     load = rip._load_source

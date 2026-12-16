@@ -48,24 +48,41 @@ class MemoryRecentServerStore implements RecentServerStore {
   }
 }
 
+/// Builds the page opened after a successful connection.
+typedef PanelPageBuilder = Widget Function(ServerAddress address);
+
+Widget _defaultPanelPage(ServerAddress address) =>
+    WebPanelPage(address: address);
+
 class AutoRipApp extends StatelessWidget {
-  const AutoRipApp({super.key, this.store});
+  const AutoRipApp({super.key, this.store, this.panelBuilder});
 
   final RecentServerStore? store;
+
+  /// Tests replace the WebView page, which needs a platform implementation.
+  final PanelPageBuilder? panelBuilder;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'AutoRIP Mobile',
     debugShowCheckedModeBanner: false,
     theme: AutoRipTheme.dark,
-    home: ConnectScreen(store: store ?? PreferencesRecentServerStore()),
+    home: ConnectScreen(
+      store: store ?? PreferencesRecentServerStore(),
+      panelBuilder: panelBuilder ?? _defaultPanelPage,
+    ),
   );
 }
 
 class ConnectScreen extends StatefulWidget {
-  const ConnectScreen({super.key, required this.store});
+  const ConnectScreen({
+    super.key,
+    required this.store,
+    this.panelBuilder = _defaultPanelPage,
+  });
 
   final RecentServerStore store;
+  final PanelPageBuilder panelBuilder;
 
   @override
   State<ConnectScreen> createState() => _ConnectScreenState();
@@ -76,11 +93,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
   List<String> _recent = <String>[];
   String? _error;
   bool _loading = false;
+  late final Future<void> _recentLoad;
 
   @override
   void initState() {
     super.initState();
-    _loadRecent();
+    _recentLoad = _loadRecent();
   }
 
   @override
@@ -120,6 +138,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _error = null;
       _loading = true;
     });
+    await _recentLoad;
+    if (!mounted) return;
     final updated = RecentServers.promote(_recent, address.value);
     try {
       await widget.store.save(updated);
@@ -130,7 +150,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
     if (!mounted) return;
     setState(() => _loading = false);
     await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(builder: (_) => WebPanelPage(address: address)),
+      MaterialPageRoute<void>(builder: (_) => widget.panelBuilder(address)),
     );
   }
 
@@ -180,10 +200,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
                     const SizedBox(height: 8),
                     Text(
                       'Conecte o aplicativo ao painel AutoRIP executando no servidor interno.',
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                        color: AutoRipTheme.muted,
-                        height: 1.45,
-                      ),
+                      style: Theme.of(context).textTheme.bodyLarge
+                          ?.copyWith(color: AutoRipTheme.muted, height: 1.45),
                     ),
                     const SizedBox(height: 26),
                     TextField(
@@ -260,10 +278,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
                     const SizedBox(height: 14),
                     Text(
                       'No computador, use Conectar celular para ativar o IPv4 e gerar o QR. Depois de entrar, use Enviar arquivos no painel. Vários telefones podem usar o mesmo QR. HTTP só é aceito na rede local; para acesso externo, use HTTPS.',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: AutoRipTheme.muted,
-                        height: 1.45,
-                      ),
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: AutoRipTheme.muted, height: 1.45),
                     ),
                     if (_recent.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 28),

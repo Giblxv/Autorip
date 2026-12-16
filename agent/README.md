@@ -46,6 +46,8 @@ reconexão e tenta novamente quando a rede ainda não está disponível ao inici
 
 No modo seguro e na simulação, o agente observa a estabilidade em lote e evita recalcular SHA de PRTs já registrados com os mesmos metadados. Cada início descarta esse cache; ao ativar impressão automática, a estabilidade e o hash são conferidos antes de abrir o trabalho. Parar também interrompe a espera de estabilidade e o hash entre blocos. Impressões já solicitadas continuam sendo acompanhadas.
 
+Depois de uma impressão confirmada, o `.meta.json` acompanha o PRT com publicação sem sobrescrita; se outro arquivo ocupar o nome durante a movimentação, os metadados permanecem na origem para revisão.
+
 ## Segurança padrão
 
 O agente começa com `auto_print: false` no `print-agent.json`. Nesse modo, ele calcula o hash e registra o PRT como `aguardando_autorizacao`, sem clicar em imprimir. Depois de inspecionar a interface real do PrintExp, altere `auto_print` para `true`.

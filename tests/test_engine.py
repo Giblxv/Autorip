@@ -112,6 +112,27 @@ def test_rip_usa_sufixo_sem_alterar_destino_existente(sample_png, tmp_path):
     assert read_header(info["output_path"])["n_channels"] == 12
 
 
+def test_rip_rejeita_destino_igual_a_origem_antes_de_criar_saida(sample_png, tmp_path):
+    original = sample_png.read_bytes()
+    with pytest.raises(ValueError, match="origem e a saída"):
+        Rip(Settings(label_enabled=False)).process(str(sample_png), str(sample_png), 2.54)
+    assert sample_png.read_bytes() == original
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_rip_rejeita_hard_link_da_origem_antes_de_publicar(sample_png, tmp_path):
+    output = tmp_path / "alias.PRT"
+    try:
+        output.hardlink_to(sample_png)
+    except (OSError, NotImplementedError):
+        pytest.skip("Hard links indisponíveis neste ambiente")
+    original = sample_png.read_bytes()
+    with pytest.raises(ValueError, match="origem e a saída"):
+        Rip(Settings(label_enabled=False)).process(str(sample_png), str(output), 2.54)
+    assert sample_png.read_bytes() == original
+    assert output.read_bytes() == original
+
+
 def test_publicacao_no_clobber_preserva_arquivo_criado_durante_rip(monkeypatch, sample_png, tmp_path):
     output = tmp_path / "corrida.PRT"
     original_link = engine.os.link
@@ -287,6 +308,23 @@ def test_rip_rejeita_perfil_icc_embutido_invalido(tmp_path):
     assert not output.exists()
     assert not list(tmp_path.glob("*.part"))
 
+
+@pytest.mark.parametrize("damage", ["truncated_pixels", "invalid_ifd_offset"])
+def test_rip_tiff_malformado_nao_publica_prt_parcial(tmp_path, damage):
+    source = tmp_path / "invalido.tiff"
+    if damage == "truncated_pixels":
+        Image.new("RGB", (20, 20), "blue").save(source, format="TIFF")
+        source.write_bytes(source.read_bytes()[:-1])
+    else:
+        # Cabeçalho little-endian TIFF clássico com deslocamento de IFD impossível.
+        source.write_bytes(b"II*\x00\xff\xff\xff\xff")
+
+    output = tmp_path / "invalido.PRT"
+    with pytest.raises((OSError, ValueError)):
+        Rip(Settings(label_enabled=False)).process(str(source), str(output), width_cm=1)
+
+    assert not output.exists()
+    assert not list(tmp_path.glob("*.part"))
 
 
 def test_perfil_rgb_embutido_preserva_alpha(tmp_path):

@@ -37,7 +37,13 @@ def _windows_drive_letters():
         if index < 2 or not mask & (1 << index):
             continue
         # 2 = removível, 3 = fixa (o Drive para computador monta como fixa).
-        if kernel32.GetDriveTypeW(f"{letter}:\\") in (2, 3):
+        try:
+            drive_type = kernel32.GetDriveTypeW(f"{letter}:\\")
+        except (OSError, ValueError, TypeError):
+            # Uma unidade pode desaparecer ou deixar de responder entre a
+            # máscara e a consulta. Preserve as demais unidades detectadas.
+            continue
+        if drive_type in (2, 3):
             letters.append(letter)
     return letters
 
@@ -82,9 +88,25 @@ def cached_roots():
         stamp, roots = _cache
         if stamp and now - stamp < CACHE_SECONDS:
             return list(roots)
-    roots = tuple(find_roots())
+    try:
+        roots = tuple(find_roots())
+    except (OSError, ValueError):
+        # A pasta montada pode desaparecer ou ficar temporariamente
+        # inacessível enquanto o painel consulta o estado. A descoberta é
+        # apenas uma sugestão: não deixe uma falha transitória derrubar o
+        # endpoint nem apague uma detecção válida já conhecida.
+        with _cache_lock:
+            return list(_cache[1])
+    # A descoberta pode demorar em volumes montados. O TTL deve começar
+    # depois dela, não no início da operação.
+    completed_at = time.monotonic()
     with _cache_lock:
-        _cache = (now, roots)
+        stamp, cached = _cache
+        # Outra thread pode ter concluído uma descoberta mais recente enquanto
+        # esta varredura estava fora do lock. Não sobrescreva esse resultado.
+        if stamp and completed_at - stamp < CACHE_SECONDS:
+            return list(cached)
+        _cache = (completed_at, roots)
     return list(roots)
 
 

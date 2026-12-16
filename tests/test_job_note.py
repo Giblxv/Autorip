@@ -57,7 +57,11 @@ def test_endpoint(panel, app, sample_png):  # noqa: F811
     assert request(panel, "/api/jobs/note", method="POST", data=b'{"id":"x","note":"a"}')[0] == 401
     assert request(panel, "/api/jobs/note", method="POST", data=b'{"id":"x","note":"a"}',
                    headers={"X-Token": "nt"})[0] == 404
+    # Segura o trabalho: a amostra é pequena e o RIP podia terminar antes da
+    # observação chegar (status "pronto" recusa a edição com 400).
+    app.s.hold_new_jobs = True
     job = app.enqueue(str(sample_png), 3)
+    assert job["status"] == "pausado"
     status, body, _ = request(panel, "/api/jobs/note", method="POST",
                               data=json.dumps({"id": job["id"], "note": "Loja X"}).encode(), headers={"X-Token": "nt"})
     assert status == 200 and json.loads(body)["note"] == "Loja X"

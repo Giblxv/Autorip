@@ -17,8 +17,13 @@ permissions:
 
 jobs:
   flutter-checks:
-    runs-on: ubuntu-latest
+    name: Flutter checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,4 +41,32 @@ jobs:
         run: flutter analyze --fatal-infos
       - name: Run tests
         working-directory: mobile_ios
-        run: flutter test
+        run: flutter test --coverage
+      - name: Summarize line coverage
+        if: always()
+        working-directory: mobile_ios
+        shell: bash
+        run: |
+          if [[ ! -s coverage/lcov.info ]]; then
+            echo 'Cobertura LCOV não foi gerada.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          awk -F: '
+            /^LF:/ { found += $2 }
+            /^LH:/ { hit += $2 }
+            END {
+              if (found > 0) {
+                printf "Cobertura de linhas: %d/%d (%.2f%%)\n", hit, found, 100 * hit / found
+              } else {
+                print "Cobertura de linhas: nenhum código executável encontrado"
+              }
+            }
+          ' coverage/lcov.info | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload LCOV coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cobertura-ios-${{ matrix.os }}-${{ github.sha }}
+          path: mobile_ios/coverage/lcov.info
+          if-no-files-found: warn
+          retention-days: 14

@@ -100,10 +100,22 @@ class MobileAccess:
     @staticmethod
     def _close(server, thread):
         if server is not None:
-            server.shutdown()
-            server.server_close()
+            # Um listener que já perdeu o loop ``serve_forever`` pode fazer
+            # shutdown() falhar. Ainda assim, o socket precisa ser fechado e
+            # a thread antiga precisa ser aguardada antes de trocar o IP.
+            try:
+                server.shutdown()
+            except (OSError, RuntimeError):
+                pass
+            try:
+                server.server_close()
+            except OSError:
+                pass
         if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=2)
+            try:
+                thread.join(timeout=2)
+            except RuntimeError:
+                pass
 
     def close(self):
         with self.lock:

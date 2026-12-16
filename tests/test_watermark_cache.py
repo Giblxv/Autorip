@@ -97,6 +97,44 @@ def test_marca_modificada_ou_substituida_invalida_cache(tmp_path,replace):
     second.close()
 
 
+def test_limpeza_invalida_cache_e_libera_imagens_guardadas(tmp_path):
+    path=tmp_path/'mark.png';write_mark(path)
+    cache=watermarks.WatermarkCache();calls,loader=counted_loader()
+    first=cache.get(path,(16,16),loader);stored=next(iter(cache._images.values()))[0]
+    before=first.tobytes()
+    cache.clear()
+    assert not cache._images and cache._bytes==0
+    with pytest.raises(ValueError,match='closed'):stored.getpixel((0,0))
+    second=cache.get(path,(16,16),loader)
+    assert len(calls)==2 and second.tobytes()==before
+    first.close();second.close()
+
+
+def test_limpeza_durante_decode_nao_repovoa_cache_com_resultado_antigo(tmp_path):
+    path=tmp_path/'mark.png';write_mark(path)
+    cache=watermarks.WatermarkCache();started=threading.Event();release=threading.Event()
+
+    def load(*args,**kwargs):
+        started.set();assert release.wait(timeout=10)
+        return server._load_thumbnail(*args,**kwargs)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(cache.get,path,(16,16),load)
+        assert started.wait(timeout=10)
+        cache.clear();release.set()
+        result=future.result(timeout=10)
+    assert result.size==(16,12) and not cache._images and cache._bytes==0
+    result.close()
+
+
+def test_troca_de_marca_no_painel_limpa_cache(app, tmp_path):
+    old=tmp_path/'old.png';new=tmp_path/'new.png';write_mark(old);write_mark(new,(20,140,220,127))
+    app._watermark_cache.get(old,(16,16),server._load_thumbnail).close()
+    assert app._watermark_cache._images
+    app.apply_settings({'watermark_path':str(new)})
+    assert not app._watermark_cache._images and app._watermark_cache._bytes==0
+
+
 def test_remover_marca_nao_reutiliza_pixels_antigos(tmp_path):
     path=tmp_path/'mark.png';write_mark(path)
     cache=watermarks.WatermarkCache();_,loader=counted_loader()
@@ -151,6 +189,28 @@ def test_marca_preparada_acima_do_orcamento_continua_funcionando(tmp_path,monkey
     assert len(calls)==2 and not cache._images and cache._bytes==0
 
 
+def test_waiters_repetem_iterativamente_quando_resultado_nao_cabe_no_cache(tmp_path,monkeypatch):
+    path=tmp_path/'mark.png';write_mark(path)
+    monkeypatch.setattr(watermarks,'MAX_WATERMARK_CACHE_BYTES',1)
+    cache=watermarks.WatermarkCache();started=threading.Event();release=threading.Event()
+    calls=[]
+
+    def load(source,bounds,**kwargs):
+        calls.append(True)
+        if len(calls)==1:
+            started.set();assert release.wait(timeout=10)
+        return server._load_thumbnail(source,bounds,**kwargs)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures=[pool.submit(cache.get,path,(16,16),load) for _ in range(8)]
+        assert started.wait(timeout=10)
+        release.set()
+        images=[future.result(timeout=10) for future in futures]
+    assert all(image.size==(16,12) for image in images)
+    assert not cache._images and cache._bytes==0
+    for image in images:image.close()
+
+
 def test_expiracao_independe_de_metadados_e_nao_estende_vida_em_hits(tmp_path,monkeypatch):
     path=tmp_path/'mark.png';write_mark(path)
     clock=[10.0];monkeypatch.setattr(watermarks,'time',SimpleNamespace(monotonic=lambda:clock[0]))
@@ -184,15 +244,41 @@ def test_falha_do_loader_nao_deixa_entrada_invalida(tmp_path):
 
 def test_decodes_simultaneos_retornam_copias_e_contam_uma_entrada(tmp_path):
     path=tmp_path/'mark.png';write_mark(path)
-    cache=watermarks.WatermarkCache();barrier=threading.Barrier(2)
+    cache=watermarks.WatermarkCache();started=threading.Event();release=threading.Event()
+    calls=[]
     def load(*args,**kwargs):
-        barrier.wait(timeout=10);return server._load_thumbnail(*args,**kwargs)
+        calls.append(True);started.set();assert release.wait(timeout=10)
+        return server._load_thumbnail(*args,**kwargs)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        images=list(pool.map(lambda _:cache.get(path,(16,16),load),range(2)))
+        futures=[pool.submit(cache.get,path,(16,16),load) for _ in range(2)]
+        assert started.wait(timeout=10)
+        release.set()
+        images=[future.result(timeout=10) for future in futures]
     original=images[0].tobytes();images[0].putpixel((0,0),(0,0,0,0))
-    assert images[1].tobytes()==original and len(cache._images)==1 and cache._bytes==16*12*4
+    assert (images[1].tobytes()==original and len(calls)==1
+            and len(cache._images)==1 and cache._bytes==16*12*4)
     cache.get(path,(16,16),server._load_thumbnail).close()
     for image in images:image.close()
+
+
+def test_falha_na_decodificacao_concorrente_libera_todos_os_waiters(tmp_path):
+    path=tmp_path/'mark.png';write_mark(path)
+    cache=watermarks.WatermarkCache();started=threading.Event();release=threading.Event()
+
+    def fail(*args,**kwargs):
+        started.set();assert release.wait(timeout=10)
+        raise ValueError('decode concorrente falhou')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(cache.get,path,(16,16),fail) for _ in range(2)]
+        assert started.wait(timeout=10)
+        release.set()
+        errors=[]
+        for future in futures:
+            with pytest.raises(ValueError,match='decode concorrente falhou') as caught:
+                future.result(timeout=10)
+            errors.append(caught.value)
+    assert len(errors)==2 and not cache._images and cache._bytes==0
 
 
 def test_bounds_distintos_nao_reutilizam_geometria_errada(tmp_path):

@@ -7,7 +7,7 @@ import pytest
 
 from autorip import ink
 from autorip.config import Settings
-from autorip.prt import read_header, read_rows
+from autorip.prt import make_header, read_header, read_rows
 from test_server import panel, request  # noqa: F401 - fixture
 
 
@@ -44,6 +44,17 @@ def test_estimativa_em_ml_e_filme():
     assert volume["total_ml"] == pytest.approx((1000 * 2 + 500 * 4 + 1000 * 6) / 1e9, abs=1e-3)
 
 
+@pytest.mark.parametrize("counts,names", [
+    ({"levels": []}, []),
+    ({"levels": [[1, 0]]}, ["K"]),
+    ({"levels": [[1, -1, 0]]}, ["K"]),
+    ({"levels": [[1, 0, 0]]}, ["K", "C"]),
+])
+def test_estimativa_rejeita_histograma_inconsistente(counts, names):
+    with pytest.raises(ValueError, match="contagem de gotas invalida"):
+        ink.estimate(counts, names)
+
+
 def test_nomes_dos_canais():
     settings = Settings(channel_order=["C", "M", "Y", "K"], white_planes=[4])
     assert ink.channel_names(settings, 6) == ["C", "M", "Y", "K", "Branco", "Canal 6"]
@@ -68,6 +79,67 @@ def test_cache_e_endpoint(panel, app, sample_png, monkeypatch):  # noqa: F811
     assert data["name"] == name and data["total_ml"] >= 0 and data["channels"]
     assert len(calls) == 1                                    # segunda vez veio do cache
     assert request(panel, "/api/prints/ink?name=nada.PRT", headers=headers)[0] == 404
+
+
+def test_cache_coalesce_contagens_concorrentes(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+
+    path = tmp_path / "concorrente.PRT"
+    path.write_bytes(b"placeholder")
+    calls = []
+
+    def count(_path):
+        calls.append(_path)
+        time.sleep(0.05)  # mantém as demais threads esperando pelo lock
+        return {"n_rows": 1, "n_dots": 1, "levels": [[0, 0, 0]]}
+
+    monkeypatch.setattr(ink, "count_drops", count)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: ink.cached_count(str(path)), range(8)))
+
+    assert len(calls) == 1
+    assert all(result == results[0] for result in results)
+
+
+def test_cache_invalida_edicao_in_place_com_mesmo_tamanho_e_mtime(tmp_path, monkeypatch):
+    path = tmp_path / "mesmo-inode.PRT"
+    path.write_bytes(b"primeiro")
+    calls = []
+
+    def count(current):
+        calls.append(current)
+        return {"n_rows": 1, "n_dots": 1, "levels": [[len(path.read_bytes()), 0, 0]]}
+
+    monkeypatch.setattr(ink, "count_drops", count)
+    ink.cached_count(str(path))
+    mtime_ns = path.stat().st_mtime_ns
+    path.write_bytes(b"segundo")
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+
+    ink.cached_count(str(path))
+    assert len(calls) == 2
+
+
+def test_cache_invalida_alvo_de_symlink_alterado(tmp_path, monkeypatch):
+    target = tmp_path / "alvo.PRT"
+    link = tmp_path / "atalho.PRT"
+    target.write_bytes(b"primeiro")
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlink não está disponível")
+    calls = []
+
+    def count(current):
+        calls.append(current)
+        return {"n_rows": 1, "n_dots": 1, "levels": [[len(target.read_bytes()), 0, 0]]}
+
+    monkeypatch.setattr(ink, "count_drops", count)
+    ink.cached_count(str(link))
+    target.write_bytes(b"segundo")
+    ink.cached_count(str(link))
+    assert len(calls) == 2
 
 
 def test_volumes_validados():
@@ -99,6 +171,18 @@ def test_prt_truncado_depois_do_cabecalho(tmp_path, app, sample_png):
             ink.count_drops(str(cut))
     finally:
         ink.read_header = original
+
+
+def test_contagem_rejeita_linha_prt_grande_antes_de_alocar_buffer(tmp_path):
+    """Um cabeçalho adulterado não pode transformar a estimativa em OOM."""
+    plane = ink.MAX_COUNT_ROW_BYTES + 1
+    path = tmp_path / "linha-grande.PRT"
+    path.write_bytes(make_header(300, 300, plane, 1, plane * 4, 1))
+    with path.open("ab") as target:
+        target.truncate(48 + plane)
+
+    with pytest.raises(ValueError, match="linha PRT grande demais"):
+        ink.count_drops(path)
 
 
 def test_custo_estimado():

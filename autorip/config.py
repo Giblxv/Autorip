@@ -13,11 +13,17 @@ from dataclasses import dataclass, asdict, field
 from urllib.parse import urlsplit
 
 from . import ink_curves
+from .paths import sync_directory
 
 # Padrões antigos que mudaram, por versão. Uma configuração gravada antes da
 # mudança e ainda no padrão antigo passa ao novo; valor escolhido pelo usuário
 # é mantido. v2 (0.8.67): recuo do branco igual ao do FlexiPrint.
 PREVIOUS_DEFAULTS = {2: {"white_choke_mm": 0.10}}
+
+# A configuração é local e pode conter segredos, mas não deve permitir que um
+# arquivo acidentalmente gigantesco consuma memória durante a inicialização.
+# O limite é aplicado aos bytes armazenados, antes da decodificação JSON.
+MAX_CONFIG_BYTES = 8 * 1024 * 1024
 
 # Nível 2-bit do PRT para cada tamanho de gota do branco (None = meio-tom padrão).
 WHITE_DROP_LEVELS = {"large": None, "medium": 2, "small": 1}
@@ -29,6 +35,21 @@ PRINT_MODES = ("dtf", "dtf_uv")
 # Cor do índice (nome, medidas e conta) -> canais que recebem a gota cheia.
 LABEL_COLORS = {"K": "K", "C": "C", "M": "M", "Y": "Y",
                 "R": "MY", "G": "CY", "B": "CM"}
+
+
+def _reject_duplicate_keys(pairs):
+    """Evita que a última ocorrência de uma chave JSON esconda as anteriores."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Configuracao invalida: chave JSON duplicada: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_non_finite(value):
+    """JSON estrito não aceita NaN/Infinity, que não fazem parte do padrão."""
+    raise ValueError(f"Configuracao invalida: constante JSON nao finita: {value}")
 
 
 @dataclass
@@ -258,6 +279,12 @@ class Settings:
             if not isinstance(value, str) or "\x00" in value:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser texto valido.")
 
+        # Tokens são enviados em headers e parâmetros de autenticação; caracteres
+        # de controle podem quebrar o protocolo ou alterar a interpretação remota.
+        for name in ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key"):
+            if any(ord(char) < 32 or ord(char) == 127 for char in getattr(self, name)):
+                raise ValueError(f"Configuracao invalida: {name} nao pode conter caracteres de controle.")
+
         folders = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder")
         canonical = {}
         for name in folders:
@@ -331,8 +358,12 @@ class Settings:
     def load(path, base=None):
         settings = Settings()
         if os.path.exists(path):
-            with open(path, encoding="utf-8") as source:
-                data = json.load(source)
+            with open(path, "rb") as source:
+                raw = source.read(MAX_CONFIG_BYTES + 1)
+            if len(raw) > MAX_CONFIG_BYTES:
+                raise ValueError("Configuracao invalida: arquivo acima do limite de 8 MiB.")
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys,
+                              parse_constant=_reject_non_finite)
             if not isinstance(data, dict):
                 raise ValueError("O arquivo de configuracao precisa conter um objeto JSON.")
             for key, value in data.items():
@@ -359,10 +390,11 @@ class Settings:
             if hasattr(os, "fchmod"):
                 os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as target:
-                json.dump(asdict(self), target, indent=2, ensure_ascii=False)
+                json.dump(asdict(self), target, indent=2, ensure_ascii=False, allow_nan=False)
                 target.flush()
                 os.fsync(target.fileno())
             os.replace(temporary, path)
+            sync_directory(directory)
         except BaseException:
             try:
                 os.close(fd)

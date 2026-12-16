@@ -41,6 +41,37 @@ def test_linear_nao_altera_e_flexiprint_reduz_tinta():
     assert out.mean() < 0.7 * original.mean()
 
 
+@pytest.mark.parametrize("invalid", [np.zeros((4, 5), dtype=np.float32),
+                                      np.zeros((3,), dtype=np.float32),
+                                      [[0.0, 0.0, 0.0, 0.0]]])
+def test_curva_cmyk_recusa_entrada_sem_quatro_canais(invalid):
+    with pytest.raises(ValueError, match="quatro canais"):
+        ink_curves.apply_cmyk("flexiprint", invalid)
+
+
+@pytest.mark.parametrize("invalid", [
+    np.array([[-0.01, 0, 0, 0]], dtype=np.float32),
+    np.array([[0, 1.01, 0, 0]], dtype=np.float32),
+    np.array([[0, np.nan, 0, 0]], dtype=np.float32),
+    np.array([[0, np.inf, 0, 0]], dtype=np.float32),
+    np.zeros((1, 4), dtype=np.uint8),
+])
+def test_curva_recusa_volumes_invalidos_antes_de_alterar_o_array(invalid):
+    original = invalid.copy()
+    with pytest.raises(ValueError, match="finitos|ponto flutuante"):
+        ink_curves.apply_cmyk("flexiprint", invalid)
+    np.testing.assert_array_equal(invalid, original)
+
+
+@pytest.mark.parametrize("invalid", [
+    np.array([np.nan], dtype=np.float32),
+    np.array([1.1], dtype=np.float32),
+])
+def test_apply_values_recusa_consultas_fora_do_dominio(invalid):
+    with pytest.raises(ValueError, match="finitos"):
+        ink_curves.apply_values("flexiprint", invalid, "C")
+
+
 def test_tabela_e_caminho_direto_iguais():
     values = np.arange(256, dtype=np.float32) / 255
     cmyk = np.repeat(values[:, None], 4, axis=1).copy()

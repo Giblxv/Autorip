@@ -11,15 +11,65 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from .imaging import Image
-from .paths import publish_unique_file, safe_filename
+from .paths import publish_unique_file, safe_filename, sync_directory
 
 IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 MAX_API_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024
+MAX_TRELLO_SEEN_BYTES = 8 * 1024 * 1024
+# A outbox é lida inteira para reconciliar os destinos confirmados. Limites
+# explícitos evitam que um arquivo corrompido ou uma fila sem drenagem consuma
+# memória e bloqueie o worker de integrações indefinidamente.
+MAX_OUTBOX_BYTES = 16 * 1024 * 1024
+MAX_OUTBOX_ITEMS = 1024
 _OUTBOX_LOCK = threading.RLock()
 _OUTBOX_FLUSH_LOCK = threading.Lock()
 _TRELLO_SEEN_LIMIT = 10000  # evita crescimento infinito do registro de anexos
 OUTBOX_COUNT_CACHE_SECONDS = 5.0
+
+
+def _content_length(value, limit):
+    """Valida Content-Length como decimal ASCII sem converter inteiros gigantes."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
+        raise ValueError("Content-Length da integracao invalido.")
+    digits = value.lstrip("0") or "0"
+    limit_digits = str(limit)
+    if len(digits) > len(limit_digits):
+        return limit + 1
+    return int(digits)
+
+
+class TrelloMetrics:
+    """Contadores locais do importador Trello, sem payload ou cardinalidade alta."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._invalid_payloads = 0
+        self._api_failures = 0
+        self._attachment_download_failures = 0
+
+    def invalid_payload(self):
+        with self._lock:
+            self._invalid_payloads += 1
+
+    def api_failure(self):
+        with self._lock:
+            self._api_failures += 1
+
+    def attachment_download_failure(self):
+        with self._lock:
+            self._attachment_download_failures += 1
+
+    def snapshot(self):
+        with self._lock:
+            return {"invalid_payloads": self._invalid_payloads,
+                    "api_failures": self._api_failures,
+                    "attachment_download_failures": self._attachment_download_failures}
+
+
+TRELLO_METRICS = TrelloMetrics()
 
 
 def _trello_seen_path(home):
@@ -29,10 +79,13 @@ def _trello_seen_path(home):
 def _load_trello_seen(home):
     """Preserva registros invalidos para inspeção, sem repetir downloads em silencio."""
     try:
-        with open(_trello_seen_path(home), encoding="utf-8") as source:
-            stored = json.load(source)
+        with open(_trello_seen_path(home), "rb") as source:
+            raw = source.read(MAX_TRELLO_SEEN_BYTES + 1)
     except FileNotFoundError:
         return []
+    if len(raw) > MAX_TRELLO_SEEN_BYTES:
+        raise ValueError("Registro de anexos Trello excede o limite de 8 MiB; downloads suspensos para evitar duplicacao.")
+    stored = json.loads(raw.decode("utf-8"))
     if (not isinstance(stored, list) or len(stored) > _TRELLO_SEEN_LIMIT
             or any(type(identifier) is not str or not 1 <= len(identifier) <= 128
                    for identifier in stored)
@@ -59,12 +112,13 @@ def _req(url, data=None, headers=None, method=None, timeout=20):
     opener = urllib.request.build_opener(_NoRedirect())
     with opener.open(request, timeout=timeout) as response:
         length = response.headers.get("Content-Length")
-        if length and length.isdigit() and int(length) > MAX_API_RESPONSE_BYTES:
+        if (length := _content_length(length, MAX_API_RESPONSE_BYTES)) is not None and length > MAX_API_RESPONSE_BYTES:
             raise ValueError("Resposta da integracao excede o limite de 16 MiB.")
         raw = response.read(MAX_API_RESPONSE_BYTES + 1)
     if len(raw) > MAX_API_RESPONSE_BYTES:
         raise ValueError("Resposta da integracao excede o limite de 16 MiB.")
-    return json.loads(raw) if raw[:1] in (b"{", b"[") else raw
+    normalized = raw.lstrip()
+    return json.loads(raw) if normalized[:1] in (b"{", b"[") else raw
 
 
 def _trello(s, path, **query):
@@ -183,7 +237,13 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
 
 
 def _allowed_attachment_url(url, allow_loopback=False):
-    parsed = urllib.parse.urlsplit(url)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        # Accessing ``port`` forces urlsplit to validate malformed or
+        # out-of-range ports. Remote Trello data must not abort an import.
+        _ = parsed.port
+    except (TypeError, ValueError):
+        return False
     host = (parsed.hostname or "").lower().rstrip(".")
     if parsed.username or parsed.password or not host:
         return False
@@ -215,7 +275,8 @@ def _download_attachment(url, path, headers, timeout=120, allow_loopback=False):
         if not _allowed_attachment_url(response.geturl(), allow_loopback=allow_loopback):
             raise ValueError("Redirecionamento do anexo para host nao permitido.")
         content_length = response.headers.get("Content-Length")
-        if content_length and content_length.isdigit() and int(content_length) > MAX_ATTACHMENT_BYTES:
+        if ((content_length := _content_length(content_length, MAX_ATTACHMENT_BYTES)) is not None
+                and content_length > MAX_ATTACHMENT_BYTES):
             raise ValueError("Anexo Trello excede 200 MiB.")
         total = 0
         with open(path, "wb") as target:
@@ -236,6 +297,43 @@ def _download_attachment(url, path, headers, timeout=120, allow_loopback=False):
     return total
 
 
+def _trello_attachments(cards, log, metric=None):
+    """Filtra o payload remoto sem deixar um item inválido parar o worker."""
+    invalid = False
+
+    def mark_invalid(message):
+        nonlocal invalid
+        if not invalid and metric is not None:
+            metric.invalid_payload()
+            invalid = True
+        log(message)
+
+    if not isinstance(cards, list):
+        mark_invalid("Trello: resposta de cartões ignorada (formato invalido).")
+        return
+    for card in cards:
+        if not isinstance(card, dict):
+            mark_invalid("Trello: cartão ignorado (formato invalido).")
+            continue
+        attachments = card.get("attachments", [])
+        if not isinstance(attachments, list):
+            mark_invalid("Trello: anexos do cartão ignorados (formato invalido).")
+            continue
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                mark_invalid("Trello: anexo ignorado (formato invalido).")
+                continue
+            identifier = attachment.get("id")
+            name = attachment.get("name")
+            url = attachment.get("url")
+            if (type(identifier) is not str or not 1 <= len(identifier) <= 128
+                    or type(name) is not str or not name
+                    or type(url) is not str or not url):
+                mark_invalid("Trello: anexo ignorado (campos invalidos).")
+                continue
+            yield card, attachment
+
+
 def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
     """Baixa anexos permitidos e, opcionalmente, persiste recibos entre reinicios.
 
@@ -253,58 +351,61 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
     os.makedirs(s.hot_folder, exist_ok=True)
     if _is_offline(s, offline_check):
         return 0
-    cards = _req(_trello(s, f"/lists/{s.trello_in_list}/cards", attachments="true",
-                         attachment_fields="name,url,id"), headers=_trello_headers(s))
+    try:
+        cards = _req(_trello(s, f"/lists/{s.trello_in_list}/cards", attachments="true",
+                             attachment_fields="name,url,id"), headers=_trello_headers(s))
+    except (urllib.error.HTTPError, urllib.error.URLError):
+        TRELLO_METRICS.api_failure()
+        raise
     trello_base = urllib.parse.urlsplit(s.trello_base)
     allow_loopback = trello_base.scheme == "http" and _loopback_host(trello_base.hostname or "")
     count = 0
-    for card in cards:
-        for attachment in card.get("attachments", []):
-            if _is_offline(s, offline_check):
-                return count
-            name = safe_filename(attachment.get("name", ""))
-            identifier = attachment.get("id")
-            url = attachment.get("url", "")
-            if (type(identifier) is not str or not 1 <= len(identifier) <= 128
-                    or identifier in seen or not name.lower().endswith(IMG) or not url):
-                continue
-            if not _allowed_attachment_url(url, allow_loopback=allow_loopback):
-                log("Trello: anexo ignorado (URL nao permitida)")
-                continue
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-            headers = {}
-            if host == "trello.com" or host.endswith(".trello.com"):
-                headers = _trello_headers(s)
-            fd, temporary = tempfile.mkstemp(prefix=".trello.", suffix=".part", dir=s.hot_folder)
-            os.close(fd)
+    for card, attachment in _trello_attachments(cards, log, TRELLO_METRICS):
+        if _is_offline(s, offline_check):
+            return count
+        name = safe_filename(attachment["name"])
+        identifier = attachment["id"]
+        url = attachment["url"]
+        if identifier in seen or not name.lower().endswith(IMG):
+            continue
+        if not _allowed_attachment_url(url, allow_loopback=allow_loopback):
+            log("Trello: anexo ignorado (URL nao permitida)")
+            continue
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+        headers = {}
+        if host == "trello.com" or host.endswith(".trello.com"):
+            headers = _trello_headers(s)
+        fd, temporary = tempfile.mkstemp(prefix=".trello.", suffix=".part", dir=s.hot_folder)
+        os.close(fd)
+        try:
             try:
-                try:
-                    _download_attachment(url, temporary, headers, allow_loopback=allow_loopback)
-                except Exception as exc:
-                    # Um anexo invalido nao bloqueia os proximos; falhas no disco
-                    # ao publicar/registrar recibos permanecem fatais.
-                    log(f"Trello: anexo ignorado por falha no download ({type(exc).__name__}).")
-                    continue
-                if _is_offline(s, offline_check):
-                    continue
-                destination = publish_unique_file(temporary, os.path.join(s.hot_folder, name))
-                if seen_home is not None:
-                    # Somente marcamos como visto apos um recibo duravel; se
-                    # a escrita falhar, alertamos e permitimos reconciliacao.
-                    next_receipts = [existing for existing in receipts if existing != identifier]
-                    next_receipts.append(identifier)
-                    next_receipts = next_receipts[-_TRELLO_SEEN_LIMIT:]
-                    _atomic_json(_trello_seen_path(seen_home), next_receipts)
-                    receipts = next_receipts
-                    seen.clear()
-                    seen.update(receipts)
-                else:
-                    seen.add(identifier)
-                count += 1
-                log(f"Trello: baixado {os.path.basename(destination)} (cartao {safe_filename(card.get('name', ''))})")
-            finally:
-                try: os.remove(temporary)
-                except OSError: pass
+                _download_attachment(url, temporary, headers, allow_loopback=allow_loopback)
+            except Exception as exc:
+                TRELLO_METRICS.attachment_download_failure()
+                # Um anexo invalido nao bloqueia os proximos; falhas no disco
+                # ao publicar/registrar recibos permanecem fatais.
+                log(f"Trello: anexo ignorado por falha no download ({type(exc).__name__}).")
+                continue
+            if _is_offline(s, offline_check):
+                continue
+            destination = publish_unique_file(temporary, os.path.join(s.hot_folder, name))
+            if seen_home is not None:
+                # Somente marcamos como visto apos um recibo duravel; se
+                # a escrita falhar, alertamos e permitimos reconciliacao.
+                next_receipts = [existing for existing in receipts if existing != identifier]
+                next_receipts.append(identifier)
+                next_receipts = next_receipts[-_TRELLO_SEEN_LIMIT:]
+                _atomic_json(_trello_seen_path(seen_home), next_receipts)
+                receipts = next_receipts
+                seen.clear()
+                seen.update(receipts)
+            else:
+                seen.add(identifier)
+            count += 1
+            log(f"Trello: baixado {os.path.basename(destination)} (cartao {safe_filename(card.get('name', ''))})")
+        finally:
+            try: os.remove(temporary)
+            except OSError: pass
     return count
 
 
@@ -325,6 +426,7 @@ def _atomic_json(path, value):
             target.flush()
             os.fsync(target.fileno())
         os.replace(temporary, path)
+        sync_directory(directory)
     except BaseException:
         try: os.close(fd)
         except OSError: pass
@@ -336,11 +438,14 @@ def _atomic_json(path, value):
 def outbox_load(home):
     path = _outbox_path(home)
     try:
+        if os.path.islink(path) or os.path.getsize(path) > MAX_OUTBOX_BYTES:
+            raise ValueError("Arquivo de outbox excede o limite de 16 MiB; os avisos locais foram preservados.")
         with open(path, encoding="utf-8") as source:
             items = json.load(source)
     except FileNotFoundError:
         return []
-    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+    if (not isinstance(items, list) or len(items) > MAX_OUTBOX_ITEMS
+            or any(not isinstance(item, dict) for item in items)):
         raise ValueError("Arquivo de outbox invalido; os avisos locais foram preservados.")
     for item in items:
         sent = item.get("sent", [])
@@ -391,6 +496,8 @@ class OutboxCounter:
 def outbox_add(home, job, info, *, services=None):
     with _OUTBOX_LOCK:
         items = outbox_load(home)
+        if len(items) >= MAX_OUTBOX_ITEMS:
+            raise ValueError("A outbox atingiu o limite de 1024 avisos; drene os destinos antes de adicionar novos.")
         job_id = job.get("id")
         if job_id and any(item.get("job_id") == job_id for item in items):
             return False
@@ -405,6 +512,30 @@ def outbox_add(home, job, info, *, services=None):
         return True
 
 
+def _repair_outbox_ids(items):
+    """Garante uma identidade única para cada aviso antes de reconciliá-lo.
+
+    Versões antigas podiam gravar itens sem ``id`` e um arquivo parcialmente
+    editado também pode conter IDs repetidos. O flush usa o ID como chave de
+    atualização; sem esta normalização dois avisos poderiam compartilhar o
+    mesmo conjunto de confirmações e um deles ser removido por engano.
+    """
+    seen = set()
+    changed = False
+    for item in items:
+        identifier = item.get("id")
+        if (type(identifier) is not str or not 1 <= len(identifier) <= 128
+                or identifier in seen):
+            while True:
+                identifier = secrets.token_hex(12)
+                if identifier not in seen:
+                    break
+            item["id"] = identifier
+            changed = True
+        seen.add(identifier)
+    return changed
+
+
 def outbox_flush(s, home, log=print, offline_check=None):
     """Retenta cada servico pendente e remove somente notificacoes confirmadas."""
     if _is_offline(s, offline_check):
@@ -415,14 +546,11 @@ def outbox_flush(s, home, log=print, offline_check=None):
     with _OUTBOX_FLUSH_LOCK:
         with _OUTBOX_LOCK:
             items = outbox_load(home)
-            changed = False
+            changed = _repair_outbox_ids(items)
             for item in items:
                 targets = sorted(set(item.get("required", [])) | active)
                 if item.get("required") != targets:
                     item["required"] = targets
-                    changed = True
-                if not item.get("id"):
-                    item["id"] = secrets.token_hex(12)
                     changed = True
             if changed:
                 _atomic_json(_outbox_path(home), items)
