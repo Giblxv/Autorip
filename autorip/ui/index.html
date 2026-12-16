@@ -298,7 +298,7 @@ function renderPrints(items){const key=JSON.stringify(items);if(key===printsKey)
    const badge=document.createElement("span");badge.className="nx";badge.textContent="próximo";name.append(" ",badge);
    const age=document.createElement("small");group.append(name,age);const buttons=document.createElement("div");buttons.className="bt";
    const done=document.createElement("button");done.className="sm c";done.textContent="✔ Impresso";done.dataset.action="printed";done.onclick=()=>markPrinted(p.name);
-   const del=document.createElement("button");del.className="sm m";del.textContent="🗑";del.title="Remover da fila (pede senha)";del.dataset.action="delete";del.onclick=()=>delPrint(p.name);
+   const del=document.createElement("button");del.className="sm m";del.textContent="🗑";del.title="Remover da fila (pede senha)";del.setAttribute("aria-label","Remover "+p.name+" da fila");del.dataset.action="delete";del.onclick=()=>delPrint(p.name);
    const inkButton=document.createElement("button");inkButton.className="sm y";inkButton.textContent="💧";inkButton.title="Estimar tinta e filme deste PRT";inkButton.setAttribute("aria-label","Estimar tinta e filme de "+p.name);inkButton.dataset.action="ink";inkButton.onclick=()=>showInk(p.name,inkButton);
    buttons.append(inkButton,done,del);row.append(im,group,buttons);entry={signature,row,badge,age,mtime:p.mtime,prefix:`${p.width_cm.toFixed(1)} × ${p.height_cm.toFixed(1)} cm · ${p.mb} MB · há `};printRows.set(p.name,entry);
   }

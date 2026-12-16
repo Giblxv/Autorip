@@ -32,7 +32,9 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{p
    },{initialHidden});
    try{
     await page.goto(ready.url);
-    await page.evaluate(async live=>{if(!live)for(const id of __intervals)clearInterval(id);token='queue-browser-token';await Promise.all([poll(true),pollPrints(true),pollHotFiles(true)])},livePolling);
+    // O painel tenta retomar a sessão ao abrir; sem conta salva ele abre o login. Espera isso terminar e fecha.
+    await page.waitForFunction(()=>!sessionResolving);
+    await page.evaluate(async live=>{if(!live)for(const id of __intervals)clearInterval(id);token='queue-browser-token';if($('dlg').open)$('dlg').close();await Promise.all([poll(true),pollPrints(true),pollHotFiles(true)])},livePolling);
     await page.waitForFunction(()=>document.querySelectorAll('#hotFiles .hot-file').length===2&&document.querySelectorAll('#pq .pq').length===2);
     // Settle the anonymous startup state request before each controlled scenario.
     await page.evaluate(()=>poll(true));

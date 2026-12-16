@@ -217,3 +217,18 @@ def test_painel_indica_corpos_http_incompletos_por_causa(panel):
     assert 'premature_eof_bodies' in html
     assert 'body_timeouts' in html
     assert 'role="status" aria-live="polite"' in html
+
+
+def test_painel_legivel_e_tocavel_no_celular():
+    """Texto do painel nunca abaixo de 12 px; no toque, alvos de pelo menos 44 px."""
+    from pathlib import Path
+    ui = Path(server.__file__).resolve().parent / "ui"
+    css = (ui / "looney.css").read_text(encoding="utf-8")
+    sizes = [float(m) for m in re.findall(r"font(?:-size)?:\s*(?:\d+\s+)?(\d+(?:\.\d+)?)px", css)]
+    assert sizes and min(sizes) >= 12
+    coarse = re.search(r"@media\(pointer:coarse\)\{(.*)\}\s*$", css, re.S)
+    assert coarse, "falta o bloco de alvos de toque"
+    rules = coarse.group(1)
+    assert "button,select" in rules and "min-height:44px" in rules and ".sw{height:44px" in rules
+    html = (ui / "index.html").read_text(encoding="utf-8")
+    assert 'del.setAttribute("aria-label","Remover "+p.name+" da fila")' in html
