@@ -1,6 +1,7 @@
 """Hot folder acordada por eventos do sistema, com polling como reserva."""
 import builtins
 import sys
+import threading
 import time
 import types
 
@@ -36,7 +37,10 @@ def test_cooldown_nao_ultrapassa_timeout_curto(monkeypatch):
     wake = watcher.FolderWake()
     sleeps = []
     monkeypatch.setattr(watcher.time, "monotonic", lambda: 100.1)
-    monkeypatch.setattr(watcher.time, "sleep", sleeps.append)
+    # ``watcher.time`` é o módulo ``time`` do processo: só as pausas deste teste entram na conta.
+    caller, real_sleep = threading.get_ident(), watcher.time.sleep
+    monkeypatch.setattr(watcher.time, "sleep", lambda seconds: sleeps.append(seconds)
+                        if threading.get_ident() == caller else real_sleep(seconds))
     wake._last = 100.0
     try:
         assert wake.wait(0.01) is False
