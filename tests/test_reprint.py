@@ -75,14 +75,35 @@ def test_endpoints_de_historico(panel, app, sample_png):  # noqa: F811
     assert request(panel, "/api/prints/reprint", "POST", b'{"name":"x.PRT"}', headers)[0] == 404
 
 
+def _pastas(app):
+    """Conteúdo das pastas de saída e de impressos, para o diagnóstico de falhas raras."""
+    snapshot = {}
+    for label, folder in (("saída", app.s.output_folder), ("impressos", app.s.printed_folder)):
+        try:
+            snapshot[label] = sorted(os.listdir(folder))
+        except OSError as exc:
+            snapshot[label] = f"{type(exc).__name__}: {exc}"
+    return snapshot
+
+
 def test_historico_ordena_pela_hora_da_impressao(app, sample_png):
     """Um PRT antigo impresso agora vem antes de um mais novo impresso antes."""
+    steps = []                                          # diagnóstico: falhou uma vez no CI (Ubuntu/3.12)
     old = _rip(app, sample_png)
+    steps.append(("1º RIP", old, _pastas(app)))
     old_path = os.path.join(app.s.output_folder, old)
     os.utime(old_path, (1_000_000, 1_000_000))          # gerado há muito tempo
     new = _rip(app, sample_png)
+    steps.append(("2º RIP", new, _pastas(app)))
     app.mark_printed(new)
+    steps.append(("impresso o 2º", new, _pastas(app)))
     past = time.time() - 60
     os.utime(os.path.join(app.s.printed_folder, new), (past, past))
-    app.mark_printed(old)
+    try:
+        app.mark_printed(old)
+    except FileNotFoundError:
+        steps.append(("falha ao imprimir o 1º", old, _pastas(app)))
+        report = "\n".join(f"{label}: {name} -> {folders}" for label, name, folders in steps)
+        pytest.fail(f"{old} sumiu da saída antes de ser marcado como impresso.\n{report}\n"
+                    "Log:\n" + "\n".join(app.log_lines[-30:]))
     assert [item["name"] for item in app.list_printed()][:2] == [old, new]
