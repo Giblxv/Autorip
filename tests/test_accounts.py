@@ -94,7 +94,8 @@ def test_fluxo_completo_pelo_painel(panel, app):  # noqa: F811
     assert json.loads(request(panel, "/api/settings", headers={"X-Token": d["token"]})[1])["_account"] == "Thomas"
 
 
-def test_primeira_conta_exige_senha_antiga_do_painel(panel, app):  # noqa: F811
+def test_primeira_conta_exige_senha_antiga_do_painel(panel, app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(server.H, "_is_loopback_client", lambda self: False)   # pela rede
     app.set_pass("senha-antiga")
     payload = {"name": "Gabriel", "password": "12345678"}
     assert post(panel, "/api/account/create", payload)[0] == 401
@@ -670,3 +671,56 @@ def test_painel_pede_a_senha_atual_para_mudar_contas():
     assert "não precisa da atual" not in body
     script = (Path(server.__file__).parent / "ui" / "mobile-connect.js").read_text(encoding="utf-8")
     assert "não compartilhe a imagem" in script and "tokens continuam fora do QR" not in script
+
+
+def test_senha_antiga_do_painel_e_opcional_no_proprio_pc(panel, app):  # noqa: F811
+    """17/12: no computador do AutoRIP o primeiro acesso não pede a senha antiga do painel."""
+    app.set_pass("senha-antiga")
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": ""})
+    assert status == 200 and d["account"] == "Gabriel"
+
+
+def test_conta_sem_senha(tmp_path):
+    accounts = Accounts(str(tmp_path / "accounts.json"))
+    accounts.create("Gabriel", "")
+    accounts.create("Thomas", None)
+    assert not accounts.has_password("gabriel") and not accounts.has_password("Thomas")
+    assert accounts.verify("Gabriel", "") == "Gabriel" and accounts.verify("Gabriel", "qualquer1") is None
+    with pytest.raises(ValueError):
+        accounts.create("Jhonatan", "curta")             # com senha, ainda pelo menos 8
+    accounts.set_password("Gabriel", "12345678")
+    assert accounts.has_password("Gabriel") and accounts.verify("Gabriel", "") is None
+    accounts.set_password("Gabriel", "")                 # em branco tira a senha
+    reloaded = Accounts(str(tmp_path / "accounts.json"))
+    assert reloaded.names() == ["Gabriel", "Thomas"] and reloaded.verify("Gabriel", "") == "Gabriel"
+    assert reloaded.has_password("Ninguem")
+
+
+def test_conta_sem_senha_entra_so_no_pc(panel, app, monkeypatch):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": ""})
+    assert status == 200
+    post(panel, "/api/account/logout", {}, d["token"])
+    status, d = post(panel, "/api/account/login", {"name": "Gabriel", "password": ""})
+    assert status == 200 and d["token"]
+    monkeypatch.setattr(server.H, "_is_loopback_client", lambda self: False)
+    status, d = post(panel, "/api/account/login", {"name": "Gabriel", "password": ""})
+    assert status == 403 and "token" not in d
+
+
+def test_conta_sem_senha_muda_contas_so_no_pc(panel, app, monkeypatch):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": ""})
+    token = d["token"]
+    status, d = post(panel, "/api/account/create", {"name": "Thomas", "password": "", "current": ""}, token)
+    assert status == 200 and d["accounts"] == ["Gabriel", "Thomas"]
+    monkeypatch.setattr(server.H, "_is_loopback_client", lambda self: False)   # sessão vinda da rede
+    status, d = post(panel, "/api/account/password", {"name": "Thomas", "new": "12345678", "current": ""}, token)
+    assert status == 403 and "computador" in d["error"]
+    assert post(panel, "/api/account/remove", {"name": "Thomas", "current": ""}, token)[0] == 403
+    assert app.accounts.names() == ["Gabriel", "Thomas"]
+
+
+def test_painel_aceita_senha_em_branco():
+    from pathlib import Path
+    html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "A senha é opcional" in html and "function onThisPC()" in html
+    assert "hasPass&&!onThisPC()" in html          # senha antiga do painel só pela rede
