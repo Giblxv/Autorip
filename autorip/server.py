@@ -304,7 +304,13 @@ class JobCancelled(Exception):
 
 
 class AlreadySent(ValueError):
-    """O trabalho já foi (ou pode ter sido) enviado ao PrintExp; reenviar pede confirmação."""
+    """O trabalho já foi (ou pode ter sido) enviado ao PrintExp; reenviar pede confirmação.
+
+    ``previous``: horário da última tentativa, que o painel devolve ao confirmar."""
+
+    def __init__(self, message, previous):
+        super().__init__(message)
+        self.previous = previous
 
 
 def _stamp_printed(path):
@@ -1509,12 +1515,13 @@ class App:
                     self.jobs.append(job)
             self.jobs[:] = self._retained_jobs(MAX_JOB_HISTORY)
 
-    def send_to_printexp(self, job_id, again=False):
+    def send_to_printexp(self, job_id, again=None):
         """Experimental: manda o PRT de um trabalho pronto ao receptor TCP do PrintExp.
 
         Reenviar um trabalho já enviado (ou cujo envio parou depois de passar dados)
-        só com ``again``: o servidor confere, não só o painel, porque outro aparelho
-        ou uma tela desatualizada não sabem do envio anterior."""
+        só com ``again`` igual ao horário da última tentativa, o que o operador viu e
+        confirmou: o servidor confere, não só o painel, porque outro aparelho ou uma
+        tela desatualizada podem não saber de um envio mais recente."""
         with self.settings_lock:
             settings = self.s
             enabled, host, port = settings.printexp_tcp_send, settings.printexp_host, settings.printexp_port
@@ -1533,10 +1540,10 @@ class App:
             with self.lock:
                 previous = job.get("printexp_sent") or job.get("printexp_unconfirmed")
                 incomplete = not job.get("printexp_sent")
-            if previous and not again:
+            if previous and again != previous:
                 what = "teve um envio interrompido" if incomplete else "já foi enviado"
                 raise AlreadySent(f"{name} {what} ao PrintExp às {previous}. Confira a fila do PrintExp: "
-                                  "enviar de novo pode imprimir duas vezes.")
+                                  "enviar de novo pode imprimir duas vezes.", previous)
             if previous:
                 self.log(f"PrintExp TCP: reenvio confirmado de {name} (anterior às {previous})")
             self.log(f"PrintExp TCP: enviando {name} para {host}:{port}…")
@@ -1544,9 +1551,10 @@ class App:
                 result = printexp_tcp.send_file(path, host, port)
             except printexp_tcp.SendError as exc:
                 self.log(f"PrintExp TCP: FALHOU {name}: {exc}")
-                if exc.sent:
+                if exc.sent:                        # a última tentativa é a que o operador precisa conferir
                     with self.lock:
                         job["printexp_unconfirmed"] = time.strftime("%H:%M:%S")
+                        job.pop("printexp_sent", None)
                 raise ValueError(str(exc)) from exc
             self.log(printexp_tcp.summary(name, result))
             self._report("Enviado ao PrintExp (TCP)", name, os.path.basename(path), seconds=result.get("seconds"))
@@ -3635,10 +3643,13 @@ class H(BaseHTTPRequestHandler):
                 job_id = data.get("id")
                 if not isinstance(job_id, str):
                     raise ValueError("Informe o trabalho.")
+                again = data.get("again")
+                if again is not None and not isinstance(again, str):
+                    raise ValueError("Confirmação de reenvio inválida.")
                 try:
-                    return self._send(200, APP.send_to_printexp(job_id, again=data.get("again") is True))
+                    return self._send(200, APP.send_to_printexp(job_id, again=again))
                 except AlreadySent as exc:
-                    return self._send(409, {"error": str(exc), "code": "already_sent"})
+                    return self._send(409, {"error": str(exc), "code": "already_sent", "previous": exc.previous})
                 except RuntimeError as exc:
                     return self._send(429, {"error": str(exc)})
             if u.path == "/api/jobs/control":
