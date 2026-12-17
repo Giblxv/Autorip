@@ -303,6 +303,10 @@ class JobCancelled(Exception):
     """Cancelamento cooperativo sem publicar um PRT parcial."""
 
 
+class AlreadySent(ValueError):
+    """O trabalho já foi (ou pode ter sido) enviado ao PrintExp; reenviar pede confirmação."""
+
+
 def _stamp_printed(path):
     """Mover preserva a data do arquivo; o histórico de impressos ordena pela hora da impressão."""
     try:
@@ -1505,8 +1509,12 @@ class App:
                     self.jobs.append(job)
             self.jobs[:] = self._retained_jobs(MAX_JOB_HISTORY)
 
-    def send_to_printexp(self, job_id):
-        """Experimental: manda o PRT de um trabalho pronto ao receptor TCP do PrintExp."""
+    def send_to_printexp(self, job_id, again=False):
+        """Experimental: manda o PRT de um trabalho pronto ao receptor TCP do PrintExp.
+
+        Reenviar um trabalho já enviado (ou cujo envio parou depois de passar dados)
+        só com ``again``: o servidor confere, não só o painel, porque outro aparelho
+        ou uma tela desatualizada não sabem do envio anterior."""
         with self.settings_lock:
             settings = self.s
             enabled, host, port = settings.printexp_tcp_send, settings.printexp_host, settings.printexp_port
@@ -1522,16 +1530,29 @@ class App:
         if not self.printexp_send_lock.acquire(blocking=False):
             raise RuntimeError("Um envio ao PrintExp já está em andamento; aguarde.")
         try:
+            with self.lock:
+                previous = job.get("printexp_sent") or job.get("printexp_unconfirmed")
+                incomplete = not job.get("printexp_sent")
+            if previous and not again:
+                what = "teve um envio interrompido" if incomplete else "já foi enviado"
+                raise AlreadySent(f"{name} {what} ao PrintExp às {previous}. Confira a fila do PrintExp: "
+                                  "enviar de novo pode imprimir duas vezes.")
+            if previous:
+                self.log(f"PrintExp TCP: reenvio confirmado de {name} (anterior às {previous})")
             self.log(f"PrintExp TCP: enviando {name} para {host}:{port}…")
             try:
                 result = printexp_tcp.send_file(path, host, port)
             except printexp_tcp.SendError as exc:
                 self.log(f"PrintExp TCP: FALHOU {name}: {exc}")
+                if exc.sent:
+                    with self.lock:
+                        job["printexp_unconfirmed"] = time.strftime("%H:%M:%S")
                 raise ValueError(str(exc)) from exc
             self.log(printexp_tcp.summary(name, result))
             self._report("Enviado ao PrintExp (TCP)", name, os.path.basename(path), seconds=result.get("seconds"))
             with self.lock:
                 job["printexp_sent"] = time.strftime("%H:%M:%S")
+                job.pop("printexp_unconfirmed", None)
             return result
         finally:
             self.printexp_send_lock.release()
@@ -3610,11 +3631,14 @@ class H(BaseHTTPRequestHandler):
                 return
             if u.path == "/api/printexp/send":
                 if not self._auth(): return self._send(401, {"error": "login"})
-                job_id = self._json(max_bytes=2048).get("id")
+                data = self._json(max_bytes=2048)
+                job_id = data.get("id")
                 if not isinstance(job_id, str):
                     raise ValueError("Informe o trabalho.")
                 try:
-                    return self._send(200, APP.send_to_printexp(job_id))
+                    return self._send(200, APP.send_to_printexp(job_id, again=data.get("again") is True))
+                except AlreadySent as exc:
+                    return self._send(409, {"error": str(exc), "code": "already_sent"})
                 except RuntimeError as exc:
                     return self._send(429, {"error": str(exc)})
             if u.path == "/api/jobs/control":

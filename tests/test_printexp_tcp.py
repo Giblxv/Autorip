@@ -343,3 +343,80 @@ def test_ligar_envio_sem_ip_explica_no_painel(app):
         app.apply_settings({"printexp_tcp_send": True, "printexp_host": ""})
     assert app.s.printexp_tcp_send is False
     Settings(printexp_tcp_send=True).validate()          # arquivo antigo continua carregando
+
+
+def test_falha_depois_de_passar_dados_informa_bytes_aceitos(prt):
+    class Broken:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def settimeout(self, _): pass
+        def send(self, data):
+            if data[0] == 0:
+                return 3
+            raise ConnectionResetError()
+    with pytest.raises(tcp.SendError) as caught:
+        tcp.send_file(str(prt), "127.0.0.1", 9100, connect=lambda *a, **k: Broken())
+    assert caught.value.sent == 3
+    with pytest.raises(tcp.SendError) as refused:          # sem conexão: nada chegou ao PrintExp
+        tcp.send_file(str(prt), "127.0.0.1", 9, connect=lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    assert refused.value.sent == 0
+
+
+def test_reenvio_so_com_confirmacao_vale_para_qualquer_aparelho(panel, app, prt):  # noqa: F811
+    """Outro aparelho (ou uma tela desatualizada) não pode imprimir duas vezes sem perguntar."""
+    app.tokens.add("tcp-test")
+    headers = {"X-Token": "tcp-test"}
+    job = _ready_job(app, prt)
+    first = Receiver(reply=b"OK")
+    try:
+        app.apply_settings({"printexp_tcp_send": True, "printexp_host": "127.0.0.1", "printexp_port": first.port})
+        assert request(panel, "/api/printexp/send", "POST", b'{"id":"j1"}', headers)[0] == 200
+    finally:
+        first.stop()
+    sent_at = job["printexp_sent"]
+    # Painel de outro aparelho, que ainda não sabe do envio: o servidor recusa e explica.
+    status, body, _ = request(panel, "/api/printexp/send", "POST", b'{"id":"j1"}', headers)
+    reply = json.loads(body)
+    assert status == 409 and reply["code"] == "already_sent" and sent_at in reply["error"]
+    assert "duas vezes" in reply["error"]
+    # Confirmado pelo operador: envia de novo e registra.
+    second = Receiver(reply=b"OK")
+    try:
+        app.apply_settings({"printexp_port": second.port})
+        status, _, _ = request(panel, "/api/printexp/send", "POST", b'{"id":"j1","again":true}', headers)
+    finally:
+        second.stop()
+    assert status == 200 and second.data == prt.read_bytes()
+    assert any("reenvio confirmado de arte.png" in line for line in app.log_lines)
+
+
+def test_envio_interrompido_com_dados_tambem_pede_confirmacao(app, prt, monkeypatch):
+    app.apply_settings({"printexp_tcp_send": True, "printexp_host": "127.0.0.1", "printexp_port": 9100})
+    job = _ready_job(app, prt)
+
+    def broken(*args, **kwargs):
+        raise tcp.SendError("O envio parou em 10 de 20 bytes. Não reenvie sem conferir a fila do PrintExp.", sent=10)
+    monkeypatch.setattr(tcp, "send_file", broken)
+    with pytest.raises(ValueError, match="parou em 10"):
+        app.send_to_printexp("j1")
+    assert job.get("printexp_unconfirmed") and not job.get("printexp_sent")
+    from autorip.server import AlreadySent
+    with pytest.raises(AlreadySent, match="envio interrompido"):
+        app.send_to_printexp("j1")
+
+    def refused(*args, **kwargs):                       # nada passou: não marca nada
+        raise tcp.SendError("Sem conexão com 127.0.0.1:9100.")
+    monkeypatch.setattr(tcp, "send_file", refused)
+    job.pop("printexp_unconfirmed")
+    with pytest.raises(ValueError, match="Sem conexão"):
+        app.send_to_printexp("j1")
+    assert not job.get("printexp_unconfirmed")
+    with pytest.raises(ValueError, match="Sem conexão"):  # pode tentar de novo sem confirmação
+        app.send_to_printexp("j1")
+
+
+def test_painel_confirma_quando_o_servidor_recusa_reenvio():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "autorip/ui/index.html").read_text(encoding="utf-8")
+    assert 'r.d.code==="already_sent"' in html and "again:true" in html
+    assert "printexp_unconfirmed" in html and "Envio interrompido" in html
