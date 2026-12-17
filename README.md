@@ -1,4 +1,4 @@
-# AutoRIP 0.8.112 — automação de pré-impressão DTF / DTF UV
+# AutoRIP 0.8.113 — automação de pré-impressão DTF / DTF UV
 
 O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte cores, prepara a base branca e gera arquivos `.PRT` para fluxo com PrintExp. Ele não substitui o software/driver do fabricante e **o formato PRT deste projeto foi inferido de uma referência, não de uma especificação oficial**. Antes de produção, valide em uma impressora de teste: abertura no PrintExp, ordem de canais, dimensão, escala, branco, orientação e densidade. Comece com material de baixo custo; o arquivo pode não ser compatível com todo equipamento.
 
@@ -126,6 +126,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
+- **0.8.113:** Contas mais seguras: trocar senha (inclusive a de outra conta), cadastrar e remover conta pedem a senha de quem está logado; trocar a própria senha desconecta os outros aparelhos; sessão sem uso por 30 dias pede login de novo. O aviso do QR do celular diz que ele entra na conta por 10 minutos.
 - **0.8.112:** Painel mais legível e fácil de tocar no celular: nenhum texto abaixo de 12 px, botões, campos e chaves com pelo menos 44 px em telas de toque (no mouse continua compacto) e o botão 🗑 da fila diz o nome do arquivo para leitores de tela. Os smokes de navegador da fila e do polling voltam a passar.
 - **0.8.111:** Incorpora a evolução contínua do Manus (ciclos 11–191, PR #153): robustez do servidor HTTP, PRT gravado e lido com validação, hot-folder que se recupera sozinha, relatórios CSV tolerantes a arquivo danificado, envio TCP ao PrintExp com prazo e detecção de troca do arquivo, atualizador com conferência dupla do instalador e diagnóstico com dados pessoais mascarados. Aviso de atualização da 0.8.110 e contas mantidos; formato PRT inalterado. [Notas](docs/releases/v0.8.111.md).
 - **0.8.110:** Aviso de atualização: o AutoRIP procura versão nova ao abrir e a cada 6 horas, baixa e confere o instalador e pede no painel para atualizar. Não instala mais sozinho; recusa instalar durante um RIP e abre de novo depois de instalar. [Notas](docs/releases/v0.8.110.md).

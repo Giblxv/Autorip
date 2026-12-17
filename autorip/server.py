@@ -3150,6 +3150,27 @@ class H(BaseHTTPRequestHandler):
         except ValueError:
             return False
 
+    def _confirm_current(self, data):
+        """Pede a senha de quem está logado antes de mexer em contas.
+
+        Uma sessão aberta (celular esquecido, foto do QR) não basta para trocar
+        senhas nem cadastrar ou remover contas. Devolve True quando a senha
+        confere; senão já respondeu com o erro e devolve False.
+        """
+        current = APP.accounts.current()
+        if not current:
+            self._send(403, {"error": "Entre com uma conta para fazer isso."})
+            return False
+        if self._login_limited():
+            self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
+            return False
+        ok = APP.accounts.verify(current, data.get("current", "")) is not None
+        self._record_login(ok)
+        if not ok:
+            # 403, não 401: 401 trancaria o painel por causa de uma senha digitada errada.
+            self._send(403, {"error": "Confirme com a sua senha atual."})
+        return ok
+
     def _account_post(self, path):
         accounts = APP.accounts
         if path == "/api/account/auto":
@@ -3193,6 +3214,9 @@ class H(BaseHTTPRequestHandler):
                     self._record_login(ok)
                     if not ok:
                         return self._send(401, {"error": "Informe a senha atual do painel para criar a primeira conta."})
+            elif not first:
+                if not self._confirm_current(data):
+                    return None
             name = accounts.create(data.get("name"), data.get("password"))
             APP.log(f"Conta criada: {name}")
             result = {"ok": True, "account": name, "accounts": accounts.names()}
@@ -3233,19 +3257,28 @@ class H(BaseHTTPRequestHandler):
             target = accounts.canonical(target)
             if target is None:
                 raise ValueError("Conta não encontrada.")
-            if current and target == current:
-                # A própria senha: confirma a atual (sessão aberta num celular esquecido não basta).
-                if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
-                ok = accounts.verify(current, data.get("current", "")) is not None
-                self._record_login(ok)
-                if not ok:
-                    return self._send(403, {"error": "senha atual incorreta"})   # 401 trancaria o painel
+            # Sempre a senha de quem está logado, também para redefinir a senha
+            # esquecida de outra conta: sem isso, uma sessão aberta num celular
+            # esquecido trocaria a senha de qualquer conta e entraria nela.
+            if not self._confirm_current(data):
+                return None
             name = accounts.set_password(target, data.get("new"))
-            APP.log(f"Conta: senha de {name} trocada" + (f" por {current}" if current and current != name else ""))
-            return self._send(200, {"ok": True, "account": name})
+            removed = 0
+            if name == current:
+                # Trocou a própria senha: os outros aparelhos saem (quem trocou continua).
+                incoming = self.headers.get("X-Token", "")
+                removed = accounts.revoke_others(incoming)
+                with APP.lock:
+                    removed += APP.tokens.keep_only(incoming)
+            APP.log(f"Conta: senha de {name} trocada" + (f" por {current}" if current != name else "")
+                    + (f"; {removed} outro(s) aparelho(s) desconectado(s)" if removed else ""))
+            return self._send(200, {"ok": True, "account": name, "removed": removed})
         if path == "/api/account/remove":
             if not self._auth(): return self._send(401, {"error": "login"})
-            accounts.remove(self._json(max_bytes=2048).get("name"))
+            data = self._json(max_bytes=8192)
+            if not self._confirm_current(data):
+                return None
+            accounts.remove(data.get("name"))
             return self._send(200, {"ok": True, "accounts": accounts.names()})
         return self._send(404, {"error": "nao encontrado"})
 
