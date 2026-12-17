@@ -337,7 +337,11 @@ def test_historico_tenta_bloqueio_transitorio_do_wal(tmp_path, monkeypatch):
     worker.update = lambda **values: loaded.append(values["jobs"])
     worker.message = lambda message: pytest.fail(message)
     monkeypatch.setattr(service_module.sqlite3, "connect", connect)
-    monkeypatch.setattr(service_module.time, "sleep", sleeps.append)
+    # ``service_module.time`` é o módulo ``time`` do processo: threads de fundo de
+    # outros testes também dormem por ele. Só as pausas deste teste entram na conta.
+    caller, real_sleep = threading.get_ident(), service_module.time.sleep
+    monkeypatch.setattr(service_module.time, "sleep", lambda seconds: sleeps.append(seconds)
+                        if threading.get_ident() == caller else real_sleep(seconds))
 
     worker._history({"state_db": str(database)})
 
