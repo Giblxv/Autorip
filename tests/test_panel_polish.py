@@ -94,3 +94,8 @@ def test_busca_do_historico_ignora_acentos():
     assert 'normalize("NFD").replace(/[\\u0300-\\u036f]/g,"")' in HTML
     assert "foldText(row.dataset.name).includes(q)" in HTML
     assert 'Nada com "${raw}" no histórico.' in HTML  # mostra o que a pessoa digitou
+
+
+def test_registro_rola_pelo_teclado_e_copiar_tem_contexto():
+    assert '<div class="logbox" id="log" tabindex="0" role="region" aria-label="Registro de eventos' in HTML
+    assert 'onclick="copyLog()" aria-label="Copiar registro"' in HTML
