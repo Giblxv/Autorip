@@ -303,7 +303,11 @@ class JobCancelled(Exception):
     """Cancelamento cooperativo sem publicar um PRT parcial."""
 
 
-_DAMAGED_IMAGE_HINTS = ("truncated", "broken", "corrupt", "decoder", "unrecognized data stream", "premature end")
+_DAMAGED_IMAGE_HINTS = ("truncated", "broken", "corrupt", "decoder error", "decoding error",
+                        "unrecognized data stream", "premature end")
+# Falta de codec no Pillow ("decoder X not available", "WEBP support not installed") é
+# problema da instalação, não do arquivo: reexportar não resolveria; mantém o texto original.
+_MISSING_CODEC_HINTS = ("not available", "support not installed")
 
 
 def operator_image_error(exc):
@@ -311,6 +315,8 @@ def operator_image_error(exc):
 
     O Pillow descreve o problema em inglês e com o caminho interno do arquivo;
     o operador precisa saber o que fazer. O detalhe técnico continua no registro."""
+    if any(hint in str(exc).lower() for hint in _MISSING_CODEC_HINTS):
+        return None
     if isinstance(exc, Image.UnidentifiedImageError):
         return ("Não é uma imagem válida (arquivo corrompido ou em outro formato). "
                 "Exporte a arte de novo em PNG e envie outra vez.")

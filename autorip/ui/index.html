@@ -215,7 +215,7 @@ function pruneThumbnails(){
 }
 const poll=createPoller(async obsolete=>{try{const {ok,d,stale}=await api("/api/state");if(stale||obsolete())return;if(!ok)throw new Error("estado indisponível");connection(true);$("sw").disabled=false;
  if(d===appliedState){setText("autoTxt",d.auto?"LIGADO — vigiando a pasta":"Desligado");return}
- hasPass=d.has_pass;hasAccounts=Boolean(d.has_accounts||(d.accounts&&d.accounts.length));accountsError=d.accounts_error||"";accountNames=d.accounts||[];setBrand(d.brand,d.has_logo);setText("ver","v"+d.version);
+ const loginShape=[hasPass,hasAccounts,accountsError].join("|");hasPass=d.has_pass;hasAccounts=Boolean(d.has_accounts||(d.accounts&&d.accounts.length));accountsError=d.accounts_error||"";accountNames=d.accounts||[];if(!token&&$("dlg").open&&$("loginBox").style.display!=="none"&&loginShape!==[hasPass,hasAccounts,accountsError].join("|"))renderLogin();setBrand(d.brand,d.has_logo);setText("ver","v"+d.version);
  if(d.locked){lockPanel();requireLogin();return}
  showAccount(d.account||"");
  showUpdate(d.update);
@@ -379,12 +379,14 @@ const SCHEMA=[["h","Pastas e perfil"],["icc_path","Perfil ICC (caminho completo)
 ["h","Integrações de pedidos"],["webhook_url","Webhook (URL, recebe JSON ao concluir)","t",1],["trello_key","Trello — API key","p"],["trello_token","Trello — token","p"],["trello_in_list","Trello — ID da lista de ENTRADA (anexos viram arte)","t"],["trello_out_list","Trello — ID da lista de PRONTOS","t"],["notion_token","Notion — token","p"],["notion_db","Notion — ID do banco (título: Name)","t"],["jira_url","Jira — URL (https://empresa.atlassian.net)","t"],["jira_email","Jira — e-mail","t"],["jira_token","Jira — API token","p"],["jira_project","Jira — chave do projeto","t"],
 ["h","Agentes de IA"],["@ai_accounts"],["anthropic_key","Chave Anthropic anterior (opcional)","p",1],["anthropic_model","Modelo Anthropic anterior","t"],
  ["h","Modo automático"],["auto_mode","Ligar automático ao abrir","b"],["hold_new_jobs","Segurar trabalhos novos até eu liberar (cada arte entra pausada; ▶ Liberar ou ▶ Liberar tudo inicia o RIP)","b"],["hold_release_time","Liberar os segurados sozinho às (HH:MM, ex.: 22:30; vazio = só pelo botão)","t"],["auto_update","Avisar quando sair versão nova no GitHub (baixa e confere; só instala quando você clicar em Atualizar agora)","b"],["poll_seconds","Intervalo de vigia (s)","n"]];
-function openCfg(){if(!$("dlg").open)$("dlg").showModal();$("lmsg").textContent="";if(token){showCfg()}else{$("loginBox").style.display="";$("cfgBox").style.display="none";
+function openCfg(){if(!$("dlg").open)$("dlg").showModal();$("lmsg").textContent="";if(token){showCfg()}else{$("loginBox").style.display="";$("cfgBox").style.display="none";renderLogin()}}
+// Redesenha o login quando /api/state chega depois dele (ex.: contas descobertas após a janela abrir).
+function renderLogin(){
  $("acctList").replaceChildren(...accountNames.map(name=>{const o=document.createElement("option");o.value=name;return o}));
  if(!$("acctInput").value&&accountNames.length===1)$("acctInput").value=accountNames[0];
  $("loginTxt").textContent=(accountsError?`⚠ ${accountsError}. `:"")+(hasAccounts?"Entre com a sua conta para usar o AutoRIP. Depois do primeiro login o computador fica logado até alguém clicar em Sair.":"Primeiro acesso: crie a sua conta (nome que vai no índice das impressões e senha de pelo menos 8 caracteres).");
  $("dlgTitle").textContent=hasAccounts?"👤 Entrar":"👤 Criar conta";$("loginBtn").textContent=hasAccounts?"Entrar":"Criar conta";
- $("pw2box").style.display=hasAccounts?"none":"";$("pwOldBox").style.display=!hasAccounts&&hasPass?"":"none"}}
+ $("pw2box").style.display=hasAccounts?"none":"";$("pwOldBox").style.display=!hasAccounts&&hasPass?"":"none"}
 let sessionResolving=true;
 function requireLogin(){if(!sessionResolving&&!token&&!appClosed&&!$("dlg").open)openCfg()}
 function showAccount(name){accountName=name;const b=$("acctBtn");if(!b)return;b.hidden=!name;setText("acctLabel",name)}

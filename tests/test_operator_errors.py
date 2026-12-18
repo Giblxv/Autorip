@@ -19,6 +19,8 @@ UI = Path(server.__file__).resolve().parent / "ui"
     (OSError("image file is truncated (12 bytes not processed)"), "incompleta ou corrompida"),
     (OSError("Truncated File Read"), "incompleta ou corrompida"),
     (SyntaxError("broken PNG file"), "incompleta ou corrompida"),
+    (OSError("decoder error -2"), "incompleta ou corrompida"),
+    (OSError("decoding error when reading image file"), "incompleta ou corrompida"),
 ])
 def test_erros_de_imagem_viram_instrucao_para_o_operador(exc, expected):
     message = server.operator_image_error(exc)
@@ -31,6 +33,8 @@ def test_erros_de_imagem_viram_instrucao_para_o_operador(exc, expected):
     PermissionError(13, "Permission denied"),
     ValueError("largura invalida"),
     RuntimeError("truncated"),
+    OSError("decoder libtiff not available"),                 # Pillow sem o codec: problema da instalação
+    Image.UnidentifiedImageError("cannot identify image file 'a.webp' because WEBP support not installed"),
 ])
 def test_outros_erros_mantem_a_mensagem_original(exc):
     assert server.operator_image_error(exc) is None
@@ -83,4 +87,6 @@ def test_primeiro_acesso_diz_criar_conta_e_impresso_aponta_o_historico():
     assert '$("dlgTitle").textContent=hasAccounts?"👤 Entrar":"👤 Criar conta"' in html
     assert '$("loginBtn").textContent=hasAccounts?"Entrar":"Criar conta"' in html
     assert '$("dlgTitle").textContent="⚙ Configurações"' in html
+    # /api/state pode chegar depois do login aberto: o login é redesenhado com as contas reais.
+    assert "function renderLogin()" in html and "loginShape!==" in html
     assert "foi para o Histórico de impressos" in html
