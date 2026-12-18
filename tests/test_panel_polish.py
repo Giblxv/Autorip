@@ -99,3 +99,10 @@ def test_busca_do_historico_ignora_acentos():
 def test_registro_rola_pelo_teclado_e_copiar_tem_contexto():
     assert '<div class="logbox" id="log" tabindex="0" role="region" aria-label="Registro de eventos' in HTML
     assert 'onclick="copyLog()" aria-label="Copiar registro"' in HTML
+
+
+def test_soltar_arquivo_fora_da_area_nao_abre_a_imagem_por_cima_do_painel():
+    assert 'window.addEventListener("dragover",e=>{if(hasFiles(e)&&!dz.contains(e.target)){e.preventDefault();e.dataTransfer.dropEffect="none"}})' in HTML
+    assert 'window.addEventListener("drop",e=>{done();if(hasFiles(e)&&!dz.contains(e.target)){e.preventDefault();' in HTML
+    rule = _rule("body.dragging-files #drop")
+    assert "var(--m)" in rule and "var(--y)" in rule

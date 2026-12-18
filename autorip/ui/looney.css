@@ -40,7 +40,9 @@ main>section,.grid>label{min-width:0}
 .sw.on{background:var(--c);border-color:var(--c)}.sw.on::after{transform:translateX(32px);background:var(--k)}
 .paths{margin-top:16px;font:12px/1.9 "Cascadia Code",Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}.paths b{font-family:inherit;color:var(--text);font-weight:600}
 #drop{margin-top:8px;padding:25px 14px;border:2px dashed var(--c);border-radius:14px;text-align:center;background:#10282b;font-size:18px;transition:background .15s,border-color .15s}
-#drop small{display:inline-block;margin-top:6px;color:var(--muted)}#drop.over{background:#263919;border-color:var(--y)}#drop input[type=file]{display:none}
+#drop small{display:inline-block;margin-top:6px;color:var(--muted)}#drop.over{background:#263919;border-color:var(--y)}
+/* Arquivo sendo arrastado pela página: mostra onde soltar (contorno magenta de registro). */
+body.dragging-files #drop{border-color:var(--y);box-shadow:0 0 0 4px var(--m)}#drop input[type=file]{display:none}
 .row{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:10px}
 input[type=text],input[type=number],input[type=password],select{width:100%;min-width:0;max-width:100%;padding:9px 10px;color:var(--text);background:var(--paper);border:1px solid var(--line);border-radius:9px;font-size:15px}
 input[type=checkbox]{accent-color:var(--c)}input::placeholder{color:#af9dc9}
