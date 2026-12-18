@@ -47,3 +47,10 @@ def test_secoes_recolhiveis_parecem_clicaveis_e_tem_alvo_minimo():
     assert "min-height:36px" in summary and "display:flex" in summary and "color:var(--text)" in summary
     assert "transform:rotate(90deg)" in _rule(".fold[open]>summary::before")
     assert "#printedBox summary{" not in CSS and "#doneBox summary{" not in CSS
+
+
+def test_botoes_repetidos_tem_nome_acessivel_unico():
+    # Leitor de tela/Tab: "Abrir", "Abrir" e "✔ Impresso" sem contexto não dizem o que vão fazer.
+    assert 'data-folder="hot_folder" aria-label="Abrir pasta de entrada"' in HTML
+    assert 'data-folder="output_folder" aria-label="Abrir pasta de saída"' in HTML
+    assert 'done.setAttribute("aria-label","Marcar "+p.name+" como impresso")' in HTML

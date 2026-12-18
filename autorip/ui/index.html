@@ -16,7 +16,7 @@
  <section>
   <div class="card h-m"><h2><i>Automático</i></h2>
    <div class="auto"><button type="button" class="sw" id="sw" role="switch" aria-label="Modo automático" aria-checked="false" onclick="toggleAuto()"></button><div id="autoTxt" style="font-size:24px"></div></div>
-   <div class="paths"><b>Pasta de entrada:</b> <span id="pin"></span> <button type="button" class="sm open-folder" data-folder="hot_folder" hidden>Abrir</button><br><b>Saída (.PRT):</b> <span id="pout"></span> <button type="button" class="sm open-folder" data-folder="output_folder" hidden>Abrir</button><br><b>Perfil ICC:</b> <span id="picc"></span></div>
+   <div class="paths"><b>Pasta de entrada:</b> <span id="pin"></span> <button type="button" class="sm open-folder" data-folder="hot_folder" aria-label="Abrir pasta de entrada" hidden>Abrir</button><br><b>Saída (.PRT):</b> <span id="pout"></span> <button type="button" class="sm open-folder" data-folder="output_folder" aria-label="Abrir pasta de saída" hidden>Abrir</button><br><b>Perfil ICC:</b> <span id="picc"></span></div>
   </div>
   <div class="card h-c" style="margin-top:24px"><h2><i>Manual</i></h2>
    <div id="drop">🖨️ Escolha arquivos do telefone ou arraste a arte aqui (PNG, TIFF, JPEG ou WebP)<br><small style="font-size:15px">Prefira PNG com transparência real para o branco automático.</small><br><br><button class="c" onclick="openUpload()">Escolher arquivos</button>
@@ -297,7 +297,7 @@ function renderPrints(items){const key=JSON.stringify(items);if(key===printsKey)
    const group=document.createElement("div");group.className="gr";const name=document.createElement("div");name.className="nm";name.textContent=p.name;
    const badge=document.createElement("span");badge.className="nx";badge.textContent="próximo";name.append(" ",badge);
    const age=document.createElement("small");group.append(name,age);const buttons=document.createElement("div");buttons.className="bt";
-   const done=document.createElement("button");done.className="sm c";done.textContent="✔ Impresso";done.dataset.action="printed";done.onclick=()=>markPrinted(p.name);
+   const done=document.createElement("button");done.className="sm c";done.textContent="✔ Impresso";done.dataset.action="printed";done.setAttribute("aria-label","Marcar "+p.name+" como impresso");done.onclick=()=>markPrinted(p.name);
    const del=document.createElement("button");del.className="sm m";del.textContent="🗑";del.title="Remover da fila (pede senha)";del.setAttribute("aria-label","Remover "+p.name+" da fila");del.dataset.action="delete";del.onclick=()=>delPrint(p.name);
    const inkButton=document.createElement("button");inkButton.className="sm y";inkButton.textContent="💧";inkButton.title="Estimar tinta e filme deste PRT";inkButton.setAttribute("aria-label","Estimar tinta e filme de "+p.name);inkButton.dataset.action="ink";inkButton.onclick=()=>showInk(p.name,inkButton);
    buttons.append(inkButton,done,del);row.append(im,group,buttons);entry={signature,row,badge,age,mtime:p.mtime,prefix:`${p.width_cm.toFixed(1)} × ${p.height_cm.toFixed(1)} cm · ${p.mb} MB · há `};printRows.set(p.name,entry);
