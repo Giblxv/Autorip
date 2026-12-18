@@ -131,7 +131,11 @@ const thumbnailCache=new Map(),thumbnailPending=new Map(),thumbnailQueue=new Map
 const THUMBNAIL_WORKERS=4,THUMBNAIL_CACHE_LIMIT=64,THUMBNAIL_CACHE_BYTES=8*1024*1024;
 let thumbnailCacheBytes=0;
 const thumbnailObserver=typeof IntersectionObserver!=="undefined"?new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting)activateThumbnail(entry.target)},{rootMargin:"160px"}):null;
-function notify(message){if(appClosed)return;$("notice").textContent=message;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$("notice").textContent="",6000)}
+// Tempo proporcional ao texto (6–15 s); pausa com o ponteiro em cima e fecha com um toque.
+function hideNotice(){clearTimeout(noticeTimer);$("notice").textContent=""}
+function armNotice(ms){clearTimeout(noticeTimer);noticeTimer=setTimeout(hideNotice,ms)}
+function notify(message){if(appClosed)return;$("notice").textContent=message;armNotice(Math.min(15000,Math.max(6000,String(message).length*70)))}
+{const n=$("notice");n.title="Toque para fechar";n.onclick=hideNotice;n.onpointerenter=()=>clearTimeout(noticeTimer);n.onpointerleave=()=>{if(n.textContent)armNotice(4000)}}
 function renderHTTPIncomplete(metrics){
  const node=$("httpIncomplete");if(!node)return;
  const value=(key)=>{const n=Number(metrics?.[key]);return Number.isSafeInteger(n)&&n>=0?n:0};

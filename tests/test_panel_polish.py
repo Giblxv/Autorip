@@ -82,3 +82,9 @@ def test_contadores_das_filas_dizem_o_que_contam():
     rule = _rule(".cnt[data-unit]::after")
     assert 'attr(data-unit)' in rule and "var(--muted)" in rule
     assert _contrast(_var("muted"), _var("raised")) >= 4.5
+
+
+def test_aviso_dura_conforme_o_texto_pausa_e_fecha():
+    assert "Math.min(15000,Math.max(6000,String(message).length*70))" in HTML
+    assert "n.onclick=hideNotice" in HTML and "n.onpointerenter=()=>clearTimeout(noticeTimer)" in HTML
+    assert "cursor:pointer" in _rule("#notice:not(:empty)")

@@ -23,6 +23,7 @@ header .sp{flex:1}header small{color:var(--muted);font:12px "Cascadia Code",Cons
 #connection.stale{color:var(--y);background:#302811;border-color:#66521c}
 #notice{position:fixed;right:20px;bottom:20px;z-index:100;max-width:min(90vw,440px);padding:14px 18px;border:1px solid var(--c);border-radius:12px;background:var(--raised);box-shadow:4px 4px 0 var(--k);overflow-wrap:anywhere}
 #notice:empty{display:none}
+#notice:not(:empty){cursor:pointer}
 main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);align-items:start;gap:24px;padding:28px;max-width:1440px;margin:auto}
 main:focus{outline:3px solid var(--c);outline-offset:-8px}
 main>section,.grid>label{min-width:0}
