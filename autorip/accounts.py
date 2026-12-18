@@ -1,13 +1,15 @@
 """Contas de operador do AutoRIP (ex.: Gabriel, Thomas, Jhonatan).
 
 Tudo fica em ``accounts.json`` na pasta de dados do programa: as contas (senha
-com PBKDF2 e sal próprio), a conta logada neste computador e as sessões
-persistentes. O arquivo guarda só o SHA-256 de cada token de sessão: quem lê o
+com PBKDF2 e sal próprio; a senha é opcional), a conta logada neste computador
+e as sessões persistentes. O arquivo guarda só o SHA-256 de cada token de sessão: quem lê o
 arquivo não consegue reaproveitar uma sessão.
 
 Uma conta fica logada até alguém clicar em "Sair": reiniciar o programa não
-pede a senha de novo. Sair desloga o computador e todos os aparelhos ligados a
-ele (o celular segue a conta do PC), para a próxima pessoa entrar com a sua.
+pede a senha de novo. Uma sessão sem uso por IDLE_SECONDS (30 dias) deixa de
+valer, e trocar a própria senha encerra as sessões dos outros aparelhos. Sair
+desloga o computador e todos os aparelhos ligados a ele (o celular segue a
+conta do PC), para a próxima pessoa entrar com a sua.
 """
 import contextlib
 import copy
@@ -28,6 +30,8 @@ MAX_SESSIONS = 64
 PBKDF2_ROUNDS = 200_000
 PAIR_SECONDS = 10 * 60        # QR do celular: vale 10 minutos até ser usado
 ACTIVE_SECONDS = 10 * 60      # aparelho "ativo": usou a sessão nos últimos 10 minutos
+IDLE_SECONDS = 30 * 24 * 3600 # sessão sem uso por 30 dias deixa de valer (igual às sessões antigas)
+LAST_SAVE_SECONDS = 3600      # o último uso vai para o arquivo no máximo uma vez por hora
 
 
 class AccountsReadOnly(RuntimeError):
@@ -47,12 +51,32 @@ def clean_name(value):
 
 
 def _check_password(password):
-    if not isinstance(password, str) or not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
-        raise ValueError(f"A senha precisa ter entre {MIN_PASSWORD_LENGTH} e {MAX_PASSWORD_LENGTH} caracteres.")
+    """Senha vazia é permitida (conta sem senha); fora isso, entre MIN e MAX caracteres."""
+    if password is None:
+        password = ""
+    if not isinstance(password, str) or (password and not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH):
+        raise ValueError(f"A senha precisa ter entre {MIN_PASSWORD_LENGTH} e {MAX_PASSWORD_LENGTH} caracteres "
+                         "(ou fique em branco para a conta não ter senha).")
+    return password
+
+
+def _password_record(password):
+    """(sal, hash) da senha; conta sem senha guarda os dois vazios."""
+    if not password:
+        return "", ""
+    salt = secrets.token_hex(16)
+    return salt, _hash_password(password, salt)
 
 
 def _hash_password(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), PBKDF2_ROUNDS).hex()
+
+
+def _number(value):
+    """Instante salvo no arquivo; qualquer coisa que não seja número vira 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return 0
+    return int(value)
 
 
 def _token_digest(token):
@@ -132,7 +156,10 @@ class Accounts:
         if isinstance(sessions, dict) and result["current"]:
             for digest, info in list(sessions.items())[-MAX_SESSIONS:]:
                 if isinstance(digest, str) and len(digest) == 64 and isinstance(info, dict):
-                    entry = {"created": info.get("created", 0)}
+                    entry = {"created": _number(info.get("created"))}
+                    last = _number(info.get("last"))
+                    if last:
+                        entry["last"] = last
                     for flag in ("pc", "pending"):
                         if info.get(flag) is True:
                             entry[flag] = True
@@ -204,6 +231,14 @@ class Accounts:
             phones = sum(1 for d in active if not sessions[d].get("pc"))
             return phones + (1 if len(active) > phones else 0)     # o computador conta uma vez
 
+    def has_password(self, name):
+        """True se a conta ``name`` tem senha (conta inexistente também conta como True)."""
+        if not isinstance(name, str):
+            return True
+        with self._lock:
+            item = self._find(name.strip())
+            return item is None or bool(item["hash"])
+
     def canonical(self, name):
         """Nome cadastrado que corresponde a ``name`` (mesma normalização do cadastro) ou None."""
         try:
@@ -224,15 +259,14 @@ class Accounts:
     # ---- alterações ----
     def create(self, name, password):
         name = clean_name(name)
-        _check_password(password)
-        salt = secrets.token_hex(16)
+        salt, digest = _password_record(_check_password(password))
         with self._lock:
             if self._find(name) is not None:
                 raise ValueError(f"Já existe uma conta chamada {name}.")
             if len(self._data["accounts"]) >= MAX_ACCOUNTS:
                 raise ValueError(f"O limite é de {MAX_ACCOUNTS} contas.")
             with self._change() as data:
-                data["accounts"].append({"name": name, "salt": salt, "hash": _hash_password(password, salt)})
+                data["accounts"].append({"name": name, "salt": salt, "hash": digest})
         return name
 
     def remove(self, name):
@@ -246,10 +280,13 @@ class Accounts:
                 data["accounts"].remove(item)
 
     def set_password(self, name, password):
-        """Troca a senha de ``name``; as sessões abertas continuam valendo."""
-        _check_password(password)
-        salt = secrets.token_hex(16)
-        digest = _hash_password(password, salt)
+        """Troca a senha de ``name``.
+
+        Senha vazia tira a senha da conta. Não mexe nas sessões: quem troca a
+        própria senha chama ``revoke_others`` em seguida para derrubar os outros
+        aparelhos.
+        """
+        salt, digest = _password_record(_check_password(password))
         with self._lock:
             item = self._find(clean_name(name))
             if item is None:
@@ -268,6 +305,9 @@ class Accounts:
             if item is None:
                 return None
             salt, expected, canonical = item["salt"], item["hash"], item["name"]
+        if not expected:
+            # Conta sem senha: entra com a senha em branco (o servidor só aceita isso no próprio PC).
+            return canonical if password == "" else None
         try:
             ok = secrets.compare_digest(expected, _hash_password(password, salt))
         except ValueError:
@@ -299,6 +339,7 @@ class Accounts:
                 return None
             with self._change():
                 self._drop_expired_pairings()
+                self._drop_idle()
                 token = self._new_session(pc, pending)
         return token
 
@@ -308,6 +349,17 @@ class Accounts:
         for digest in [d for d, info in sessions.items()
                        if info.get("pending") and now - info.get("created", 0) > PAIR_SECONDS]:
             del sessions[digest]
+
+    def _last_use(self, digest, info):
+        return max(self._seen.get(digest, 0), _number(info.get("last")), _number(info.get("created")))
+
+    def _drop_idle(self):
+        now = self.clock()
+        sessions = self._data["sessions"]
+        for digest in [d for d, info in sessions.items()
+                       if not info.get("pending") and now - self._last_use(d, info) > IDLE_SECONDS]:
+            del sessions[digest]
+            self._seen.pop(digest, None)
 
     def _new_session(self, pc=False, pending=False):
         token = secrets.token_hex(32)
@@ -326,7 +378,7 @@ class Accounts:
             # Sai a sessão usada há mais tempo (não a criada primeiro): o painel
             # aberto agora nunca é derrubado por QRs gerados ou aberturas do PC.
             victim = min((d for d in sessions if d != digest),
-                         key=lambda d: self._seen.get(d, sessions[d].get("created", 0)))
+                         key=lambda d: self._last_use(d, sessions[d]))
             del sessions[victim]
         return token
 
@@ -349,7 +401,23 @@ class Accounts:
                             del data["sessions"][digest]["pending"]   # QR usado: vira sessão normal
                 if expired:
                     return None
-            self._seen[digest] = self.clock()
+            now = self.clock()
+            if now - self._last_use(digest, info) > IDLE_SECONDS:
+                # Sem uso há mais de 30 dias (celular esquecido, QR antigo): pede login de novo.
+                self._seen.pop(digest, None)
+                with contextlib.suppress(OSError, AccountsReadOnly):
+                    with self._change() as data:
+                        data["sessions"].pop(digest, None)
+                return None
+            self._seen[digest] = now
+            if now - _number(info.get("last")) > LAST_SAVE_SECONDS:
+                # Guarda o último uso de hora em hora: o prazo de 30 dias continua
+                # valendo depois de fechar e abrir o programa.
+                with contextlib.suppress(OSError, AccountsReadOnly):
+                    with self._change() as data:
+                        entry = data["sessions"].get(digest)
+                        if entry is not None:
+                            entry["last"] = int(now)
             return self._data["current"]
 
     def revoke_others(self, keep_token):

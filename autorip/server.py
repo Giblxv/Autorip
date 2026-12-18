@@ -3217,6 +3217,32 @@ class H(BaseHTTPRequestHandler):
         except ValueError:
             return False
 
+    def _confirm_current(self, data):
+        """Pede a senha de quem está logado antes de mexer em contas.
+
+        Uma sessão aberta (celular esquecido, foto do QR) não basta para trocar
+        senhas nem cadastrar ou remover contas. Conta sem senha só muda contas
+        no próprio computador. Devolve True quando a senha
+        confere; senão já respondeu com o erro e devolve False.
+        """
+        current = APP.accounts.current()
+        if not current:
+            self._send(403, {"error": "Entre com uma conta para fazer isso."})
+            return False
+        if not APP.accounts.has_password(current) and not self._is_loopback_client():
+            # Conta sem senha não tem o que confirmar: aí mudar contas só no próprio computador.
+            self._send(403, {"error": "A sua conta não tem senha: mude as contas pelo computador do AutoRIP."})
+            return False
+        if self._login_limited():
+            self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
+            return False
+        ok = APP.accounts.verify(current, data.get("current", "")) is not None
+        self._record_login(ok)
+        if not ok:
+            # 403, não 401: 401 trancaria o painel por causa de uma senha digitada errada.
+            self._send(403, {"error": "Confirme com a sua senha atual."})
+        return ok
+
     def _account_post(self, path):
         accounts = APP.accounts
         if path == "/api/account/auto":
@@ -3237,6 +3263,10 @@ class H(BaseHTTPRequestHandler):
             self._record_login(name is not None)
             if name is None:
                 return self._send(401, {"error": "conta ou senha incorreta"})
+            if not accounts.has_password(name) and not self._is_loopback_client():
+                # Conta sem senha: pela rede só entra pelo QR do celular, nunca só com o nome.
+                return self._send(403, {"error": "Esta conta não tem senha: entre pelo computador do AutoRIP "
+                                                 "ou pelo QR do celular."})
             with APP.lock:
                 APP.tokens.clear()          # quem entrou com a senha antiga do painel sai junto
             token = accounts.login(name, pc=self._is_loopback_client())
@@ -3252,14 +3282,18 @@ class H(BaseHTTPRequestHandler):
                     # accounts.json corrompido: "primeiro acesso" só no próprio computador,
                     # para ninguém na rede tomar a estação enquanto as contas estão perdidas.
                     return self._send(403, {"error": "As contas do AutoRIP precisam de atenção no computador do AutoRIP."})
-                if APP.has_pass():
-                    # Instalação que já tinha senha do painel: a primeira conta exige essa senha.
+                if APP.has_pass() and not self._is_loopback_client():
+                    # Instalação que já tinha senha do painel: pela rede, a primeira conta
+                    # exige essa senha. No próprio computador ela é opcional.
                     if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
                     legacy = data.get("panel_password", "")
                     ok = isinstance(legacy, str) and len(legacy) <= MAX_PASSWORD_LENGTH and APP.check_pass(legacy)
                     self._record_login(ok)
                     if not ok:
                         return self._send(401, {"error": "Informe a senha atual do painel para criar a primeira conta."})
+            elif not first:
+                if not self._confirm_current(data):
+                    return None
             name = accounts.create(data.get("name"), data.get("password"))
             APP.log(f"Conta criada: {name}")
             result = {"ok": True, "account": name, "accounts": accounts.names()}
@@ -3300,19 +3334,28 @@ class H(BaseHTTPRequestHandler):
             target = accounts.canonical(target)
             if target is None:
                 raise ValueError("Conta não encontrada.")
-            if current and target == current:
-                # A própria senha: confirma a atual (sessão aberta num celular esquecido não basta).
-                if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
-                ok = accounts.verify(current, data.get("current", "")) is not None
-                self._record_login(ok)
-                if not ok:
-                    return self._send(403, {"error": "senha atual incorreta"})   # 401 trancaria o painel
+            # Sempre a senha de quem está logado, também para redefinir a senha
+            # esquecida de outra conta: sem isso, uma sessão aberta num celular
+            # esquecido trocaria a senha de qualquer conta e entraria nela.
+            if not self._confirm_current(data):
+                return None
             name = accounts.set_password(target, data.get("new"))
-            APP.log(f"Conta: senha de {name} trocada" + (f" por {current}" if current and current != name else ""))
-            return self._send(200, {"ok": True, "account": name})
+            removed = 0
+            if name == current:
+                # Trocou a própria senha: os outros aparelhos saem (quem trocou continua).
+                incoming = self.headers.get("X-Token", "")
+                removed = accounts.revoke_others(incoming)
+                with APP.lock:
+                    removed += APP.tokens.keep_only(incoming)
+            APP.log(f"Conta: senha de {name} trocada" + (f" por {current}" if current != name else "")
+                    + (f"; {removed} outro(s) aparelho(s) desconectado(s)" if removed else ""))
+            return self._send(200, {"ok": True, "account": name, "removed": removed})
         if path == "/api/account/remove":
             if not self._auth(): return self._send(401, {"error": "login"})
-            accounts.remove(self._json(max_bytes=2048).get("name"))
+            data = self._json(max_bytes=8192)
+            if not self._confirm_current(data):
+                return None
+            accounts.remove(data.get("name"))
             return self._send(200, {"ok": True, "accounts": accounts.names()})
         return self._send(404, {"error": "nao encontrado"})
 

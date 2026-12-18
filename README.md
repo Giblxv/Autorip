@@ -1,4 +1,4 @@
-# AutoRIP 0.8.115 — automação de pré-impressão DTF / DTF UV
+# AutoRIP 0.8.116 — automação de pré-impressão DTF / DTF UV
 
 O AutoRIP organiza uma etapa de pré-impressão: importa artes raster, converte cores, prepara a base branca e gera arquivos `.PRT` para fluxo com PrintExp. Ele não substitui o software/driver do fabricante e **o formato PRT deste projeto foi inferido de uma referência, não de uma especificação oficial**. Antes de produção, valide em uma impressora de teste: abertura no PrintExp, ordem de canais, dimensão, escala, branco, orientação e densidade. Comece com material de baixo custo; o arquivo pode não ser compatível com todo equipamento.
 
@@ -126,6 +126,7 @@ compatível; o AutoRIP não baixa modelos automaticamente.
 
 Resumo da campanha de 01–02/12/2026 (v0.8.45 → v0.8.59: medições com artes realistas, o que foi descartado e próximos candidatos): [CAMPANHA-DESEMPENHO-2026-12](docs/refinements/CAMPANHA-DESEMPENHO-2026-12.md).
 
+- **0.8.116:** A senha não se apaga mais enquanto se digita na tela de entrar e a senha da conta é opcional (conta sem senha entra só no computador do AutoRIP ou pelo QR). Contas mais seguras: trocar senha (inclusive a de outra conta), cadastrar e remover conta pedem a senha de quem está logado; trocar a própria senha desconecta os outros aparelhos; sessão sem uso por 30 dias pede login de novo. O aviso do QR do celular diz que ele entra na conta por 10 minutos.
 - **0.8.115:** Painel mais claro no balcão e no celular: observação do pedido em etiqueta amarela legível, seções recolhíveis com cara de botão, contadores que dizem o que contam ("4 a imprimir", "0 / 100 na fila"), selo "Modo offline" que não parece queda do servidor, miniatura carregando em retícula CMYK, apagar PRT afastado do ✔ Impresso e avisando que é definitivo, aviso que dura conforme o texto (pausa e fecha com um toque), busca do histórico sem acento, registro rolável pelo teclado, arquivo solto fora da área não abre por cima do painel, Configurações perguntam antes de descartar alterações e caixas de seleção com alvo de toque.
 - **0.8.114:** Erros que o operador entende: arte corrompida ou cortada mostra o que fazer em português (sem mensagem técnica nem caminho interno), o envio pelo painel aceita WebP como anuncia, o primeiro acesso diz "Criar conta" e marcar como impresso avisa que o arquivo foi para o histórico.
 - **0.8.113:** Envio ao PrintExp por TCP sem impressão duplicada por engano: o próprio servidor recusa reenviar um trabalho já enviado (ou cujo envio parou depois de passar dados) sem a confirmação do operador, valendo para qualquer aparelho, mesmo com a tela desatualizada.
