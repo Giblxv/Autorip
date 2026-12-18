@@ -107,3 +107,31 @@ def test_historico_ordena_pela_hora_da_impressao(app, sample_png):
         pytest.fail(f"{old} sumiu da saída antes de ser marcado como impresso.\n{report}\n"
                     "Log:\n" + "\n".join(app.log_lines[-30:]))
     assert [item["name"] for item in app.list_printed()][:2] == [old, new]
+
+
+def test_pronto_so_aparece_quando_a_arte_ja_aceita_novo_pedido(app, sample_png, monkeypatch):
+    """Causa da falha rara do teste acima: "pronto" saía antes de liberar a arte.
+
+    Nesse intervalo, pedir de novo a mesma arte devolvia o trabalho já terminado e o
+    novo RIP era ignorado sem aviso (o 2º RIP "voltava" com o PRT do 1º)."""
+    import threading
+    from conftest import wait_for_job
+    entered, release = threading.Event(), threading.Event()
+    original = app._report
+    def slow_report(kind, *args, **kwargs):
+        if kind == "RIP":
+            entered.set()
+            assert release.wait(10)
+        return original(kind, *args, **kwargs)
+    monkeypatch.setattr(app, "_report", slow_report)
+    first = app.enqueue(sample_png, move_to_done=False)
+    assert entered.wait(30)
+    assert first["status"] != "pronto"                  # PRT publicado, arte ainda não liberada
+    assert app.enqueue(sample_png, move_to_done=False) is first
+    release.set()
+    wait_for_job(first)
+    assert first["status"] == "pronto"
+    second = app.enqueue(sample_png, move_to_done=False)
+    assert second is not first
+    wait_for_job(second)
+    assert second["status"] == "pronto" and second["out"] != first["out"]

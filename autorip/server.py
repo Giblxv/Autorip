@@ -1531,9 +1531,16 @@ class App:
         self._disk_cache = (now, warning)
         return warning
 
-    def _release_source(self, path):
+    def _release_source(self, path, job=None, finish=None):
+        """Libera a arte para um novo pedido; ``finish`` (ex.: status final) entra no mesmo instante.
+
+        Anunciar "pronto"/"erro" antes de liberar deixava uma janela em que um novo
+        pedido da mesma arte recebia de volta o trabalho já terminado, e o RIP pedido
+        era ignorado sem aviso."""
         source_key = _source_key(path)
         with self.lock:
+            if job is not None and finish:
+                job.update(finish)
             self.queued_sources.discard(source_key)
             job = self.source_jobs.pop(source_key, None)
             if job:
@@ -1653,8 +1660,9 @@ class App:
             job = next((item for item in self.jobs if item.get("id") == job_id), None)
             if job is None:
                 raise KeyError("Trabalho não encontrado.")
-            if job.get("status") in ("pronto", "erro", "cancelado"):
+            if job.get("status") in ("pronto", "erro", "cancelado") or job.get("out"):
                 # Relatório e integrações já foram gravados: mudar só o cartão os deixaria divergentes.
+                # ``out`` existe desde a publicação do PRT, um pouco antes de o status virar "pronto".
                 raise ValueError("A observação só pode mudar antes de o trabalho terminar.")
             if clean:
                 job["note"] = clean
@@ -1948,10 +1956,10 @@ class App:
             self._note_retry_width(job, width_cm)
             self._archive_input(path, settings.error_folder, job, "pasta de erros")
         with self.lock:
-            job.update(status="cancelado", error=message, progress=job.get("progress", 0.0))
+            job.update(error=message, progress=job.get("progress", 0.0))
         self.log(f"CANCELADO {job['name']}: {message}")
         self._report("Cancelado", job["name"], note=job.get("note", ""), operator=job.get("operator", ""))
-        self._release_source(path)
+        self._release_source(path, job, {"status": "cancelado"})
         self._finish_output_use()
 
     def _worker(self):
@@ -2068,7 +2076,7 @@ class App:
                     except OSError as marker_error:
                         self.log(f"Aviso: falha ao gravar marcador de recuperação ({type(marker_error).__name__}).")
                 with self.lock:
-                    job.update(status="erro", error=(operator_image_error(e) or str(e))[:500])
+                    job["error"] = (operator_image_error(e) or str(e))[:500]
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
                 self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started,
                              note=job.get("note", ""), operator=job.get("operator", ""))
@@ -2076,7 +2084,7 @@ class App:
                 if archive_source:
                     self._note_retry_width(job, width_cm)
                     self._archive_input(path, settings.error_folder, job, "pasta de erros")
-                self._release_source(path)
+                self._release_source(path, job, {"status": "erro"})
                 self._finish_output_use()
                 continue
 
@@ -2090,7 +2098,7 @@ class App:
                                 prepared=source_preview.take())
             with self.lock:
                 job["thumb"] = thumb
-                job.update(status="pronto", progress=1.0, out=out, size=job_size_summary(info))
+                job.update(progress=1.0, out=out, size=job_size_summary(info))   # "pronto" só ao liberar a arte
                 job.pop("eta", None)
             rip_seconds = time.monotonic() - rip_started
             with self.lock:
@@ -2130,7 +2138,7 @@ class App:
                     with self.lock:
                         job["archive_pending"] = True
                     self.log(f"Recuperacao pendente; entrada preservada em processamento: {job['name']}")
-            self._release_source(path)
+            self._release_source(path, job, {"status": "pronto"})
             self._finish_output_use()
 
     def _request_integration_shutdown(self):
