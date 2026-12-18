@@ -37,3 +37,13 @@ def test_observacao_do_pedido_e_etiqueta_legivel():
     assert "color:var(--k)" in note and "background:var(--y)" in note and "border:2px solid var(--k)" in note
     assert _contrast(_var("k"), _var("y")) >= 7
     assert "font-size:12px" in _rule(".job small")
+
+
+def test_secoes_recolhiveis_parecem_clicaveis_e_tem_alvo_minimo():
+    """Antes: texto cinza de 21px de altura, sem cara de controle."""
+    for box in ("doneBox", "errorBox", "printedBox"):
+        assert f'<details id="{box}" class="fold"' in HTML
+    summary = _rule(".fold>summary")
+    assert "min-height:36px" in summary and "display:flex" in summary and "color:var(--text)" in summary
+    assert "transform:rotate(90deg)" in _rule(".fold[open]>summary::before")
+    assert "#printedBox summary{" not in CSS and "#doneBox summary{" not in CSS
