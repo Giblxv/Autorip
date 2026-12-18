@@ -10,9 +10,12 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-mobi
   const ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(stderr||'Harness timeout')),20000);lines.once('line',line=>{clearTimeout(timer);resolve(JSON.parse(line))})});
   browser=await chromium.launch({headless:true,executablePath:process.env.AUTORIP_CHROMIUM,args:process.env.AUTORIP_NO_SANDBOX==='1'?['--no-sandbox']:[]});
   const errors=[],requests=[];
-  async function phone(){const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'});const page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(10000);await page.goto(ready.url);await page.waitForFunction(()=>typeof openUpload==='function'&&typeof selectUploadFiles==='function');return page}
+  async function phone(){const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'});const page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(10000);await page.goto(ready.url);await page.waitForFunction(()=>typeof openUpload==='function'&&typeof selectUploadFiles==='function');
+   // Sem sessão salva o painel abre o login sozinho; o teste fecha e começa pelo botão de envio.
+   await page.waitForFunction(()=>!sessionResolving);await page.evaluate(()=>{if($('dlg').open)$('dlg').close()});return page}
   const page=await phone();await page.waitForFunction(()=>document.querySelector('#connection').textContent.includes('conectado'));
-  await page.locator('#openUpload').click();await page.locator('#pw').fill('senha-telefone');await page.locator('#pw2').fill('senha-telefone');await page.getByRole('button',{name:'Entrar',exact:true}).click();
+  await page.locator('#openUpload').click();assert.equal(await page.locator('#dlgTitle').textContent(),'👤 Criar conta');
+  await page.locator('#acctInput').fill('Telefone');await page.locator('#pw').fill('senha-telefone');await page.locator('#pw2').fill('senha-telefone');await page.getByRole('button',{name:'Criar conta',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#uploadDlg').open);
   page.on('request',request=>{if(new URL(request.url()).pathname==='/api/upload')requests.push(request.url())});
   const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#pickUploadFiles').click()]);assert(chooser.isMultiple());
@@ -28,7 +31,7 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-mobi
   // Dois aparelhos adicionais fazem login e enviam artes de mesmo nome.
   const phones=await Promise.all([phone(),phone()]);
   await Promise.all(phones.map(async mobile=>{
-   const response=await mobile.request.post(ready.url+'/api/login',{data:{password:'senha-telefone'}});assert.equal(response.status(),200);const {token}=await response.json();
+   const response=await mobile.request.post(ready.url+'/api/account/login',{data:{name:'Telefone',password:'senha-telefone'}});assert.equal(response.status(),200);const {token}=await response.json();
    await mobile.evaluate(async value=>{stopPolling();token=value;await poll(true)},token);
    await mobile.locator('#openUpload').click();const [picker]=await Promise.all([mobile.waitForEvent('filechooser'),mobile.locator('#pickUploadPhotos').click()]);
    await picker.setFiles(ready.upload_fixture);await mobile.locator('#sendUpload').click();await mobile.waitForFunction(()=>document.querySelector('#uploadStatus').textContent.includes('1 arquivo(s) enviado(s)'));

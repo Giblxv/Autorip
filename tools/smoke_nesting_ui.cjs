@@ -16,7 +16,10 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{p
    const page=await browser.newPage({viewport,reducedMotion:'reduce',acceptDownloads:true}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(10000);
    try{
     await page.addInitScript(()=>{const create=URL.createObjectURL,revoke=URL.revokeObjectURL;window.activeSVG=new Set();URL.createObjectURL=blob=>{const url=create(blob);if(blob.type==='image/svg+xml')activeSVG.add(url);return url};URL.revokeObjectURL=url=>{activeSVG.delete(url);revoke(url)}});
-    await page.goto(ready.url);if(authenticated)await page.evaluate(async()=>{token='queue-browser-token';await poll(true)});
+    await page.goto(ready.url);
+    // Sem sessão salva o painel abre o login sozinho; fecha para o clique abaixo decidir o que abre.
+    await page.waitForFunction(()=>!sessionResolving);await page.evaluate(()=>{if($('dlg').open)$('dlg').close()});
+    if(authenticated)await page.evaluate(async()=>{token='queue-browser-token';await poll(true)});
     await page.locator('#openSheet').click();
     if(authenticated)await page.waitForFunction(()=>document.querySelectorAll('#sheetSources tr').length===2);
     await fn(page);assert.deepEqual(errors,[]);results.push({name,passed:true});

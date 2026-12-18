@@ -52,8 +52,8 @@ function selectUploadFiles(files){
  if(uploadRunning){notify("Aguarde o envio atual terminar.");return}
  if(!token){openUpload();return}
  const selected=Array.from(files);if(!selected.length)return;
- const invalid=selected.find(file=>!/^.+\.(png|jpe?g|tiff?)$/i.test(file.name)||!file.size);
- if(invalid){notify("Selecione arquivos PNG, JPEG ou TIFF válidos e não vazios.");return}
+ const invalid=selected.find(file=>!/^.+\.(png|jpe?g|tiff?|webp)$/i.test(file.name)||!file.size);
+ if(invalid){notify("Selecione arquivos PNG, JPEG, TIFF ou WebP válidos e não vazios.");return}
  uploadFiles=selected;$("file").value=$("uploadPhotos").value="";
  $("uploadProgress").hidden=true;$("uploadProgress").value=0;
  $("uploadStatus").textContent="Confira os arquivos e toque em Enviar para a fila de RIP.";openUpload();
