@@ -106,3 +106,10 @@ def test_soltar_arquivo_fora_da_area_nao_abre_a_imagem_por_cima_do_painel():
     assert 'window.addEventListener("drop",e=>{done();if(hasFiles(e)&&!dz.contains(e.target)){e.preventDefault();' in HTML
     rule = _rule("body.dragging-files #drop")
     assert "var(--m)" in rule and "var(--y)" in rule
+
+
+def test_opcoes_das_configuracoes_tem_alvo_de_toque():
+    assert "width:18px" in _rule("input[type=checkbox]")
+    assert "min-height:28px" in _rule("#dlg label:has(>input[type=checkbox])")
+    coarse = CSS.split("@media(pointer:coarse){", 1)[1]
+    assert "#dlg label:has(>input[type=checkbox]){min-height:44px}" in coarse

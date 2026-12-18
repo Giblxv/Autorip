@@ -45,7 +45,10 @@ main>section,.grid>label{min-width:0}
 body.dragging-files #drop{border-color:var(--y);box-shadow:0 0 0 4px var(--m)}#drop input[type=file]{display:none}
 .row{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:10px}
 input[type=text],input[type=number],input[type=password],select{width:100%;min-width:0;max-width:100%;padding:9px 10px;color:var(--text);background:var(--paper);border:1px solid var(--line);border-radius:9px;font-size:15px}
-input[type=checkbox]{accent-color:var(--c)}input::placeholder{color:#af9dc9}
+input[type=checkbox]{accent-color:var(--c);width:18px;height:18px;vertical-align:middle}
+/* Opções das Configurações: a linha inteira é o alvo (≥ 24px no mouse, ≥ 44px no toque). */
+#dlg label:has(>input[type=checkbox]){display:flex;align-items:center;gap:10px;min-height:28px}
+#dlg label>input[type=checkbox]{flex:none;margin:0}input::placeholder{color:#af9dc9}
 #jobs{max-height:min(65vh,680px);overflow-y:auto;overscroll-behavior-y:contain;scrollbar-gutter:stable;padding:6px}
 #queuePreparing,.queue-hint{font-size:13px;color:var(--muted)}#queuePreparing:not(:empty){margin-bottom:8px}.queue-hint{margin:-4px 0 12px}
 .job{margin:8px 0;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--raised);overflow:hidden;font-size:14px;overflow-wrap:anywhere}
@@ -170,4 +173,5 @@ dialog[open]::backdrop{animation:backdropIn 240ms var(--ease) both}
 .update-bar:not([hidden]){animation:noticeIn var(--t-enter) var(--ease) both}
 @media(prefers-reduced-motion:reduce){.update-bar:not([hidden]){animation:none!important}}
 /* Toque (celular/tablet): alvos de pelo menos 44 px; o mouse mantém o painel compacto. */
-@media(pointer:coarse){button,select,input:not([type=checkbox]):not([type=radio]):not([type=range]),summary{min-height:44px}.sm,.job-actions button,.hot-file button,header button{min-height:44px}.pq .bt button{min-width:44px}.sw{height:44px;min-height:44px}}
+@media(pointer:coarse){button,select,input:not([type=checkbox]):not([type=radio]):not([type=range]),summary{min-height:44px}
+#dlg label:has(>input[type=checkbox]){min-height:44px}input[type=checkbox]{width:22px;height:22px}.sm,.job-actions button,.hot-file button,header button{min-height:44px}.pq .bt button{min-width:44px}.sw{height:44px;min-height:44px}}
