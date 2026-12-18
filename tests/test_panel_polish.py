@@ -1,0 +1,39 @@
+"""Série de ajustes do painel (identidade CMYK, legibilidade, teclado, celular)."""
+import re
+from pathlib import Path
+
+from autorip import server
+
+UI = Path(server.__file__).resolve().parent / "ui"
+CSS = (UI / "looney.css").read_text(encoding="utf-8")
+HTML = (UI / "index.html").read_text(encoding="utf-8")
+
+
+def _rule(selector):
+    match = re.search(re.escape(selector) + r"\{([^}]*)\}", CSS)
+    assert match, f"regra {selector} ausente"
+    return match.group(1)
+
+
+def _luminance(hex_color):
+    value = hex_color.lstrip("#")
+    channels = [int(value[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    lin = [c / 12.92 if c <= .03928 else ((c + .055) / 1.055) ** 2.4 for c in channels]
+    return .2126 * lin[0] + .7152 * lin[1] + .0722 * lin[2]
+
+
+def _contrast(a, b):
+    la, lb = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (la + .05) / (lb + .05)
+
+
+def _var(name):
+    return re.search(r"--" + name + r":(#[0-9a-fA-F]{6})", CSS).group(1)
+
+
+def test_observacao_do_pedido_e_etiqueta_legivel():
+    """Antes: texto quase preto (--k) direto no cartão roxo, 1,2:1."""
+    note = _rule(".job-note")
+    assert "color:var(--k)" in note and "background:var(--y)" in note and "border:2px solid var(--k)" in note
+    assert _contrast(_var("k"), _var("y")) >= 7
+    assert "font-size:12px" in _rule(".job small")
