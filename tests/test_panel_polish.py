@@ -62,3 +62,9 @@ def test_selo_offline_diz_que_e_o_modo_e_nao_queda_do_servidor():
     assert 'o.textContent="📴 Modo offline"' in HTML
     tag = HTML.split('<span id="off"', 1)[1].split(">", 1)[0]
     assert "integrações externas" in tag and "RIP e a impressão seguem" in tag
+
+
+def test_miniatura_carregando_mostra_reticula_e_nao_imagem_quebrada():
+    rule = _rule(".pq img:not([src]),#jobs img:not([src])")
+    assert "content:url(" in rule and "color:transparent" in rule
+    assert "var(--c)" in rule and "var(--m)" in rule  # retícula ciano/magenta
