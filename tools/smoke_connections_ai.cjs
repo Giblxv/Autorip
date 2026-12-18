@@ -13,6 +13,7 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-conn
   const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'}),errors=[],statuses=[];
   page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(10000);
   await page.goto(ready.url);await page.waitForFunction(()=>typeof renderAiAccounts==='function');
+  await page.waitForFunction(()=>!sessionResolving);await page.evaluate(()=>{if($('dlg').open)$('dlg').close()});
   await page.evaluate(async()=>{stopPolling();token='queue-browser-token';await poll(true)});
   page.on('response',response=>{if(/^\/api\/(state|prints|hot-files)$/.test(new URL(response.url()).pathname))statuses.push(response.status())});
   const bytes=await page.evaluate(async()=>{await Promise.all([poll(true),pollPrints(true),pollHotFiles(true)]);let transferred=0;
@@ -42,7 +43,7 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-conn
   await page.getByRole('button',{name:'Próximas',exact:true}).click();
   assert.equal(await page.locator('.ai-key').last().inputValue(),'new-private-key-gemini');
   await page.getByRole('button',{name:'Salvar',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('#cmsg').textContent.includes('Salvo'));
+  await page.waitForFunction(()=>document.querySelector('#cmsg').textContent.includes('Configurações salvas'));
   await page.waitForFunction(()=>document.querySelector('#aiAccountCount').textContent.includes('141 contas'));
   const settings=await(await page.request.get(ready.url+'/api/settings',{headers:{'X-Token':'queue-browser-token'}})).json();
   assert.equal(settings.ai_accounts.length,141);assert(settings.ai_accounts.every(account=>account.has_key&&!account.key));
@@ -71,8 +72,8 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-conn
   await page.locator('#mobileDisable').click();await page.waitForFunction(()=>document.querySelector('#mobileQrUrl').textContent==='');assert.equal(posts,2);
   await page.evaluate(()=>{qrDlg.close();lockPanel()});
   await page.getByRole('button',{name:'📱 Conectar celular',exact:true}).click();
-  await page.locator('#pw').fill('senha-de-teste');await page.locator('#pw2').fill('senha-de-teste');
-  await page.getByRole('button',{name:'Entrar',exact:true}).click();
+  await page.locator('#acctInput').fill('Balcao');await page.locator('#pw').fill('senha-de-teste');await page.locator('#pw2').fill('senha-de-teste');
+  await page.getByRole('button',{name:'Criar conta',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#qrDlg').open&&document.querySelector('#mobileHost').options.length===2);
   assert(!(await page.locator('#dlg').evaluate(dialog=>dialog.open)));
   assert.deepEqual(errors,[]);

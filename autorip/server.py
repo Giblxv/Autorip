@@ -303,6 +303,40 @@ class JobCancelled(Exception):
     """Cancelamento cooperativo sem publicar um PRT parcial."""
 
 
+_DAMAGED_IMAGE_HINTS = ("truncated", "broken", "corrupt", "decoder error", "decoding error",
+                        "unrecognized data stream", "premature end")
+# Falta de codec no Pillow ("decoder X not available", "WEBP support not installed") é
+# problema da instalação, não do arquivo: reexportar não resolveria; mantém o texto original.
+_MISSING_CODEC_HINTS = ("not available", "support not installed")
+
+
+def operator_image_error(exc):
+    """Mensagem em português para uma arte ilegível, ou ``None`` se não for o caso.
+
+    O Pillow descreve o problema em inglês e com o caminho interno do arquivo;
+    o operador precisa saber o que fazer. O detalhe técnico continua no registro."""
+    if any(hint in str(exc).lower() for hint in _MISSING_CODEC_HINTS):
+        return None
+    if isinstance(exc, Image.UnidentifiedImageError):
+        return ("Não é uma imagem válida (arquivo corrompido ou em outro formato). "
+                "Exporte a arte de novo em PNG e envie outra vez.")
+    if isinstance(exc, SyntaxError) or (isinstance(exc, OSError) and exc.errno is None
+                                        and any(hint in str(exc).lower() for hint in _DAMAGED_IMAGE_HINTS)):
+        return ("A imagem está incompleta ou corrompida (cópia ou download interrompido?). "
+                "Copie ou exporte o arquivo de novo e envie outra vez.")
+    return None
+
+
+class AlreadySent(ValueError):
+    """O trabalho já foi (ou pode ter sido) enviado ao PrintExp; reenviar pede confirmação.
+
+    ``previous``: horário da última tentativa, que o painel devolve ao confirmar."""
+
+    def __init__(self, message, previous):
+        super().__init__(message)
+        self.previous = previous
+
+
 def _stamp_printed(path):
     """Mover preserva a data do arquivo; o histórico de impressos ordena pela hora da impressão."""
     try:
@@ -1070,8 +1104,14 @@ class App:
             request_path = path + ".request.json"
             try:
                 handler._save_request_body(temporary, MAX_UPLOAD_BYTES)
-                with Image.open(temporary) as image:
-                    image.verify()
+                try:
+                    with Image.open(temporary) as image:
+                        image.verify()
+                except (OSError, SyntaxError) as exc:
+                    message = operator_image_error(exc)
+                    if message is None:
+                        raise
+                    raise ValueError(message) from exc   # o painel já mostra o nome do arquivo
                 # Persista a medida ANTES de tornar a imagem visível à recuperação.
                 request = {"version": 1, "width_cm": width, "sha256": file_sha256(temporary)}
                 if note:
@@ -1491,9 +1531,16 @@ class App:
         self._disk_cache = (now, warning)
         return warning
 
-    def _release_source(self, path):
+    def _release_source(self, path, job=None, finish=None):
+        """Libera a arte para um novo pedido; ``finish`` (ex.: status final) entra no mesmo instante.
+
+        Anunciar "pronto"/"erro" antes de liberar deixava uma janela em que um novo
+        pedido da mesma arte recebia de volta o trabalho já terminado, e o RIP pedido
+        era ignorado sem aviso."""
         source_key = _source_key(path)
         with self.lock:
+            if job is not None and finish:
+                job.update(finish)
             self.queued_sources.discard(source_key)
             job = self.source_jobs.pop(source_key, None)
             if job:
@@ -1505,8 +1552,13 @@ class App:
                     self.jobs.append(job)
             self.jobs[:] = self._retained_jobs(MAX_JOB_HISTORY)
 
-    def send_to_printexp(self, job_id):
-        """Experimental: manda o PRT de um trabalho pronto ao receptor TCP do PrintExp."""
+    def send_to_printexp(self, job_id, again=None):
+        """Experimental: manda o PRT de um trabalho pronto ao receptor TCP do PrintExp.
+
+        Reenviar um trabalho já enviado (ou cujo envio parou depois de passar dados)
+        só com ``again`` igual ao horário da última tentativa, o que o operador viu e
+        confirmou: o servidor confere, não só o painel, porque outro aparelho ou uma
+        tela desatualizada podem não saber de um envio mais recente."""
         with self.settings_lock:
             settings = self.s
             enabled, host, port = settings.printexp_tcp_send, settings.printexp_host, settings.printexp_port
@@ -1522,16 +1574,30 @@ class App:
         if not self.printexp_send_lock.acquire(blocking=False):
             raise RuntimeError("Um envio ao PrintExp já está em andamento; aguarde.")
         try:
+            with self.lock:
+                previous = job.get("printexp_sent") or job.get("printexp_unconfirmed")
+                incomplete = not job.get("printexp_sent")
+            if previous and again != previous:
+                what = "teve um envio interrompido" if incomplete else "já foi enviado"
+                raise AlreadySent(f"{name} {what} ao PrintExp às {previous}. Confira a fila do PrintExp: "
+                                  "enviar de novo pode imprimir duas vezes.", previous)
+            if previous:
+                self.log(f"PrintExp TCP: reenvio confirmado de {name} (anterior às {previous})")
             self.log(f"PrintExp TCP: enviando {name} para {host}:{port}…")
             try:
                 result = printexp_tcp.send_file(path, host, port)
             except printexp_tcp.SendError as exc:
                 self.log(f"PrintExp TCP: FALHOU {name}: {exc}")
+                if exc.sent:                        # a última tentativa é a que o operador precisa conferir
+                    with self.lock:
+                        job["printexp_unconfirmed"] = time.strftime("%H:%M:%S")
+                        job.pop("printexp_sent", None)
                 raise ValueError(str(exc)) from exc
             self.log(printexp_tcp.summary(name, result))
             self._report("Enviado ao PrintExp (TCP)", name, os.path.basename(path), seconds=result.get("seconds"))
             with self.lock:
                 job["printexp_sent"] = time.strftime("%H:%M:%S")
+                job.pop("printexp_unconfirmed", None)
             return result
         finally:
             self.printexp_send_lock.release()
@@ -1594,8 +1660,9 @@ class App:
             job = next((item for item in self.jobs if item.get("id") == job_id), None)
             if job is None:
                 raise KeyError("Trabalho não encontrado.")
-            if job.get("status") in ("pronto", "erro", "cancelado"):
+            if job.get("status") in ("pronto", "erro", "cancelado") or job.get("out"):
                 # Relatório e integrações já foram gravados: mudar só o cartão os deixaria divergentes.
+                # ``out`` existe desde a publicação do PRT, um pouco antes de o status virar "pronto".
                 raise ValueError("A observação só pode mudar antes de o trabalho terminar.")
             if clean:
                 job["note"] = clean
@@ -1889,10 +1956,10 @@ class App:
             self._note_retry_width(job, width_cm)
             self._archive_input(path, settings.error_folder, job, "pasta de erros")
         with self.lock:
-            job.update(status="cancelado", error=message, progress=job.get("progress", 0.0))
+            job.update(error=message, progress=job.get("progress", 0.0))
         self.log(f"CANCELADO {job['name']}: {message}")
         self._report("Cancelado", job["name"], note=job.get("note", ""), operator=job.get("operator", ""))
-        self._release_source(path)
+        self._release_source(path, job, {"status": "cancelado"})
         self._finish_output_use()
 
     def _worker(self):
@@ -2009,7 +2076,7 @@ class App:
                     except OSError as marker_error:
                         self.log(f"Aviso: falha ao gravar marcador de recuperação ({type(marker_error).__name__}).")
                 with self.lock:
-                    job.update(status="erro", error=str(e)[:500])
+                    job["error"] = (operator_image_error(e) or str(e))[:500]
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
                 self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started,
                              note=job.get("note", ""), operator=job.get("operator", ""))
@@ -2017,7 +2084,7 @@ class App:
                 if archive_source:
                     self._note_retry_width(job, width_cm)
                     self._archive_input(path, settings.error_folder, job, "pasta de erros")
-                self._release_source(path)
+                self._release_source(path, job, {"status": "erro"})
                 self._finish_output_use()
                 continue
 
@@ -2031,7 +2098,7 @@ class App:
                                 prepared=source_preview.take())
             with self.lock:
                 job["thumb"] = thumb
-                job.update(status="pronto", progress=1.0, out=out, size=job_size_summary(info))
+                job.update(progress=1.0, out=out, size=job_size_summary(info))   # "pronto" só ao liberar a arte
                 job.pop("eta", None)
             rip_seconds = time.monotonic() - rip_started
             with self.lock:
@@ -2071,7 +2138,7 @@ class App:
                     with self.lock:
                         job["archive_pending"] = True
                     self.log(f"Recuperacao pendente; entrada preservada em processamento: {job['name']}")
-            self._release_source(path)
+            self._release_source(path, job, {"status": "pronto"})
             self._finish_output_use()
 
     def _request_integration_shutdown(self):
@@ -3653,11 +3720,17 @@ class H(BaseHTTPRequestHandler):
                 return
             if u.path == "/api/printexp/send":
                 if not self._auth(): return self._send(401, {"error": "login"})
-                job_id = self._json(max_bytes=2048).get("id")
+                data = self._json(max_bytes=2048)
+                job_id = data.get("id")
                 if not isinstance(job_id, str):
                     raise ValueError("Informe o trabalho.")
+                again = data.get("again")
+                if again is not None and not isinstance(again, str):
+                    raise ValueError("Confirmação de reenvio inválida.")
                 try:
-                    return self._send(200, APP.send_to_printexp(job_id))
+                    return self._send(200, APP.send_to_printexp(job_id, again=again))
+                except AlreadySent as exc:
+                    return self._send(409, {"error": str(exc), "code": "already_sent", "previous": exc.previous})
                 except RuntimeError as exc:
                     return self._send(429, {"error": str(exc)})
             if u.path == "/api/jobs/control":

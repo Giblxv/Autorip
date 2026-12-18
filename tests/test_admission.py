@@ -119,7 +119,8 @@ def test_failed_upload_releases_slot_and_removes_partial_files(idle_app, sample_
         handler._save_request_body = fail
     elif failure == 'sidecar':
         monkeypatch.setattr(server, 'write_json_atomic', fail)
-    with pytest.raises(OSError):
+    # Arte ilegível é erro do pedido (400 com instrução ao operador); E/S continua OSError.
+    with pytest.raises(ValueError if failure == 'image' else OSError):
         idle_app.receive_upload(handler, 'failed.png', '2.54')
     assert not idle_app._admission_reservations and not idle_app.queued_sources
     assert not list(Path(idle_app.inbox).iterdir())
