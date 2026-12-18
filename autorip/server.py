@@ -303,6 +303,24 @@ class JobCancelled(Exception):
     """Cancelamento cooperativo sem publicar um PRT parcial."""
 
 
+_DAMAGED_IMAGE_HINTS = ("truncated", "broken", "corrupt", "decoder", "unrecognized data stream", "premature end")
+
+
+def operator_image_error(exc):
+    """Mensagem em português para uma arte ilegível, ou ``None`` se não for o caso.
+
+    O Pillow descreve o problema em inglês e com o caminho interno do arquivo;
+    o operador precisa saber o que fazer. O detalhe técnico continua no registro."""
+    if isinstance(exc, Image.UnidentifiedImageError):
+        return ("Não é uma imagem válida (arquivo corrompido ou em outro formato). "
+                "Exporte a arte de novo em PNG e envie outra vez.")
+    if isinstance(exc, SyntaxError) or (isinstance(exc, OSError) and exc.errno is None
+                                        and any(hint in str(exc).lower() for hint in _DAMAGED_IMAGE_HINTS)):
+        return ("A imagem está incompleta ou corrompida (cópia ou download interrompido?). "
+                "Copie ou exporte o arquivo de novo e envie outra vez.")
+    return None
+
+
 class AlreadySent(ValueError):
     """O trabalho já foi (ou pode ter sido) enviado ao PrintExp; reenviar pede confirmação.
 
@@ -1080,8 +1098,14 @@ class App:
             request_path = path + ".request.json"
             try:
                 handler._save_request_body(temporary, MAX_UPLOAD_BYTES)
-                with Image.open(temporary) as image:
-                    image.verify()
+                try:
+                    with Image.open(temporary) as image:
+                        image.verify()
+                except (OSError, SyntaxError) as exc:
+                    message = operator_image_error(exc)
+                    if message is None:
+                        raise
+                    raise ValueError(message) from exc   # o painel já mostra o nome do arquivo
                 # Persista a medida ANTES de tornar a imagem visível à recuperação.
                 request = {"version": 1, "width_cm": width, "sha256": file_sha256(temporary)}
                 if note:
@@ -2038,7 +2062,7 @@ class App:
                     except OSError as marker_error:
                         self.log(f"Aviso: falha ao gravar marcador de recuperação ({type(marker_error).__name__}).")
                 with self.lock:
-                    job.update(status="erro", error=str(e)[:500])
+                    job.update(status="erro", error=(operator_image_error(e) or str(e))[:500])
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
                 self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started,
                              note=job.get("note", ""), operator=job.get("operator", ""))
