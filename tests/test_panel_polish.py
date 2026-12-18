@@ -120,3 +120,8 @@ def test_fechar_configuracoes_com_alteracao_pede_confirmacao():
     assert ';cfgBaseline=cfgSnapshot()}' in HTML  # retrato tirado ao terminar de montar (e após salvar)
     assert '$("dlg").addEventListener("cancel"' in HTML  # Esc também pergunta
     assert "Descartar as alterações não salvas das Configurações?" in HTML
+
+
+def test_rotulos_do_envio_ficam_junto_do_proprio_campo():
+    rule = _rule("#uploadDlg label")
+    assert "display:block" in rule and "margin:16px 0 6px" in rule  # 16px acima > 6px até o campo
