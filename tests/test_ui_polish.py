@@ -50,3 +50,9 @@ def test_animacoes_novas_so_usam_transform_opacidade_e_cor():
     keyframes = re.findall(r"@keyframes \w+\{(.*?)\}\}", block, re.S)
     props = set(re.findall(r"([a-z-]+):", " ".join(keyframes)))
     assert props <= {"opacity", "transform", "background-color"}, props
+
+
+def test_observacao_do_trabalho_legivel_no_cartao_escuro():
+    # O cartão da fila usa fundo var(--raised); texto var(--k) (quase preto) sumia.
+    rule = re.search(r"\.job-note\{([^}]*)\}", _css()).group(1)
+    assert "color:var(--y)" in rule
