@@ -88,3 +88,9 @@ def test_aviso_dura_conforme_o_texto_pausa_e_fecha():
     assert "Math.min(15000,Math.max(6000,String(message).length*70))" in HTML
     assert "n.onclick=hideNotice" in HTML and "n.onpointerenter=()=>clearTimeout(noticeTimer)" in HTML
     assert "cursor:pointer" in _rule("#notice:not(:empty)")
+
+
+def test_busca_do_historico_ignora_acentos():
+    assert 'normalize("NFD").replace(/[\\u0300-\\u036f]/g,"")' in HTML
+    assert "foldText(row.dataset.name).includes(q)" in HTML
+    assert 'Nada com "${raw}" no histórico.' in HTML  # mostra o que a pessoa digitou
