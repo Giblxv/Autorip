@@ -125,3 +125,8 @@ def test_fechar_configuracoes_com_alteracao_pede_confirmacao():
 def test_rotulos_do_envio_ficam_junto_do_proprio_campo():
     rule = _rule("#uploadDlg label")
     assert "display:block" in rule and "margin:16px 0 6px" in rule  # 16px acima > 6px até o campo
+
+
+def test_convite_para_arrastar_some_no_toque():
+    assert '<span class="drag-hint"> ou arraste a arte aqui</span>' in HTML
+    assert "@media(pointer:coarse) and (hover:none){.drag-hint{display:none}}" in CSS

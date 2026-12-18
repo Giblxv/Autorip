@@ -41,6 +41,8 @@ main>section,.grid>label{min-width:0}
 .paths{margin-top:16px;font:12px/1.9 "Cascadia Code",Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}.paths b{font-family:inherit;color:var(--text);font-weight:600}
 #drop{margin-top:8px;padding:25px 14px;border:2px dashed var(--c);border-radius:14px;text-align:center;background:#10282b;font-size:18px;transition:background .15s,border-color .15s}
 #drop small{display:inline-block;margin-top:6px;color:var(--muted)}#drop.over{background:#263919;border-color:var(--y)}
+/* No toque não existe arrastar arquivo: o convite some e fica só "Escolha arquivos". */
+@media(pointer:coarse) and (hover:none){.drag-hint{display:none}}
 /* Arquivo sendo arrastado pela página: mostra onde soltar (contorno magenta de registro). */
 body.dragging-files #drop{border-color:var(--y);box-shadow:0 0 0 4px var(--m)}#drop input[type=file]{display:none}
 .row{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:10px}
