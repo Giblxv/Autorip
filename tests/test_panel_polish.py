@@ -54,3 +54,11 @@ def test_botoes_repetidos_tem_nome_acessivel_unico():
     assert 'data-folder="hot_folder" aria-label="Abrir pasta de entrada"' in HTML
     assert 'data-folder="output_folder" aria-label="Abrir pasta de saída"' in HTML
     assert 'done.setAttribute("aria-label","Marcar "+p.name+" como impresso")' in HTML
+
+
+def test_selo_offline_diz_que_e_o_modo_e_nao_queda_do_servidor():
+    # "OFFLINE" ao lado de "Servidor local conectado" parecia contradição.
+    assert '"📴 OFFLINE"' not in HTML
+    assert 'o.textContent="📴 Modo offline"' in HTML
+    tag = HTML.split('<span id="off"', 1)[1].split(">", 1)[0]
+    assert "integrações externas" in tag and "RIP e a impressão seguem" in tag
