@@ -19,7 +19,8 @@ jobs:
   pytest:
     name: Testes ${{ matrix.os }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # No Windows só o pytest já leva ~14 min; com a preparação, 15 min cortava jobs que passaram.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

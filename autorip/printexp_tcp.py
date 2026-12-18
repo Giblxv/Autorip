@@ -25,7 +25,14 @@ MAX_REPLY_BYTES = 4096
 
 
 class SendError(RuntimeError):
-    """Mensagem para o painel: o envio não foi feito ou não terminou."""
+    """Mensagem para o painel: o envio não foi feito ou não terminou.
+
+    ``sent``: bytes que o receptor já aceitou. Acima de zero, o PrintExp pode ter
+    recebido o PRT (até inteiro): o painel pede confirmação antes de reenviar."""
+
+    def __init__(self, message, sent=0):
+        super().__init__(message)
+        self.sent = sent
 
 
 def _printable(data):
@@ -100,16 +107,17 @@ def send_file(path, host, port, *, connect=socket.create_connection, reply_secon
                 if (sent != size or _file_signature(before) != _file_signature(after)
                         or _file_signature(os.stat(path)) != initial_signature):
                     raise SendError(f"O arquivo PRT mudou durante o envio ({sent} de {size} bytes enviados). "
-                                    "Não reenvie sem conferir a fila do PrintExp.")
+                                    "Não reenvie sem conferir a fila do PrintExp.", sent=sent)
         except OSError as exc:
             raise SendError(f"O envio parou em {sent} de {size} bytes ({exc.__class__.__name__}): o receptor "
-                            "fechou ou recusou os dados. Não reenvie sem conferir a fila do PrintExp.") from exc
+                            "fechou ou recusou os dados. Não reenvie sem conferir a fila do PrintExp.",
+                            sent=sent) from exc
         try:
             sock.shutdown(socket.SHUT_WR)
         except OSError as exc:
             raise SendError(
                 f"O PRT foi enviado ({sent} de {size} bytes), mas o fim do envio não pôde ser sinalizado "
-                f"({exc.__class__.__name__}). Não reenvie sem conferir a fila do PrintExp."
+                f"({exc.__class__.__name__}). Não reenvie sem conferir a fila do PrintExp.", sent=sent
             ) from exc
         reply_deadline = time.monotonic() + reply_seconds
         try:
