@@ -113,3 +113,10 @@ def test_opcoes_das_configuracoes_tem_alvo_de_toque():
     assert "min-height:28px" in _rule("#dlg label:has(>input[type=checkbox])")
     coarse = CSS.split("@media(pointer:coarse){", 1)[1]
     assert "#dlg label:has(>input[type=checkbox]){min-height:44px}" in coarse
+
+
+def test_fechar_configuracoes_com_alteracao_pede_confirmacao():
+    assert 'onclick="closeCfgDialog()">Fechar</button>' in HTML
+    assert ';cfgBaseline=cfgSnapshot()}' in HTML  # retrato tirado ao terminar de montar (e após salvar)
+    assert '$("dlg").addEventListener("cancel"' in HTML  # Esc também pergunta
+    assert "Descartar as alterações não salvas das Configurações?" in HTML
