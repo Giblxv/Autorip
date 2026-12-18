@@ -74,3 +74,11 @@ def test_apagar_prt_fica_afastado_e_avisa_que_e_definitivo():
     assert "margin-left:16px" in _rule(".pq .bt [data-action=delete]")
     assert "pede senha" not in HTML  # a dica antiga prometia uma senha que não existe
     assert "Não dá para desfazer" in HTML and "use ✔ Impresso" in HTML
+
+
+def test_contadores_das_filas_dizem_o_que_contam():
+    assert '<span class="cnt" id="pqn" data-unit="a imprimir">' in HTML
+    assert '<span class="cnt" id="ripCount" data-unit="na fila"' in HTML
+    rule = _rule(".cnt[data-unit]::after")
+    assert 'attr(data-unit)' in rule and "var(--muted)" in rule
+    assert _contrast(_var("muted"), _var("raised")) >= 4.5

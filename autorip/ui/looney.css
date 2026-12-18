@@ -31,6 +31,8 @@ main>section,.grid>label{min-width:0}
 .h-m h2 i{border-color:var(--m)}.h-y h2 i{border-color:var(--y)}.h-k h2 i{border-color:var(--v)}
 .hd{display:flex;align-items:center;gap:12px;margin-bottom:14px}.hd h2{flex:1;min-width:0;margin:0}
 .cnt{flex:none;padding:2px 10px;border:1px solid var(--line);border-radius:8px;background:var(--raised);font:600 14px/1.6 "Cascadia Code",Consolas,monospace;color:var(--c)}
+/* O contador diz o que conta (o title some no toque e no teclado). */
+.cnt[data-unit]::after{content:" " attr(data-unit);color:var(--muted);font-weight:400}
 .sm{min-height:40px;padding:6px 10px;font-size:13px;border-radius:9px}
 .auto{display:flex;align-items:center;gap:16px}.sw{position:relative;flex:none;width:76px;height:42px;min-height:42px;border-radius:24px;padding:0;background:#4b3c62;border:2px solid var(--line);box-shadow:none}
 .sw::after{content:"";position:absolute;left:5px;top:4px;width:30px;height:30px;border-radius:50%;background:var(--text);transition:transform .18s}
