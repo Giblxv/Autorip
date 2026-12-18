@@ -68,3 +68,9 @@ def test_miniatura_carregando_mostra_reticula_e_nao_imagem_quebrada():
     rule = _rule(".pq img:not([src]),#jobs img:not([src])")
     assert "content:url(" in rule and "color:transparent" in rule
     assert "var(--c)" in rule and "var(--m)" in rule  # retícula ciano/magenta
+
+
+def test_apagar_prt_fica_afastado_e_avisa_que_e_definitivo():
+    assert "margin-left:16px" in _rule(".pq .bt [data-action=delete]")
+    assert "pede senha" not in HTML  # a dica antiga prometia uma senha que não existe
+    assert "Não dá para desfazer" in HTML and "use ✔ Impresso" in HTML
