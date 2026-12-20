@@ -68,8 +68,20 @@ function reset(){
  root.classList.toggle("motion-on",enabled());
  if(!enabled()){onLeave();if(ink)ink.style.translate="";if(glow)glow.style.transform=""}
 }
+// Clique: um anel sai do ponto exato do clique (camada fixa própria; o botão não muda de estilo).
+function onDown(e){
+ if(!enabled()||e.button!==0)return;
+ const b=e.target.closest&&e.target.closest("button,.btn,summary");
+ if(!b||b.disabled)return;
+ const ring=document.createElement("i");ring.className="tap-ring";ring.setAttribute("aria-hidden","true");
+ ring.style.left=e.clientX+"px";ring.style.top=e.clientY+"px";
+ ring.addEventListener("animationend",()=>ring.remove(),{once:true});
+ setTimeout(()=>ring.remove(),800); // garantia se a animação for interrompida
+ document.body.append(ring);
+}
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",setup,{once:true});else setup();
 addEventListener("pointermove",onMove,{passive:true});
+addEventListener("pointerdown",onDown,{passive:true});
 document.documentElement.addEventListener("pointerleave",onLeave);
 addEventListener("blur",onLeave);
 document.addEventListener("visibilitychange",()=>{if(document.hidden&&frame){cancelAnimationFrame(frame);frame=0}});

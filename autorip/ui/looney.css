@@ -205,3 +205,7 @@ main>section>.card:nth-child(n+3){--d:200ms}main>section:nth-child(2)>.card:nth-
 .motion-on #drop::before{padding:2px;inset:-2px;background:radial-gradient(200px circle at calc(var(--mx,50%) + 2px) calc(var(--my,50%) + 2px),var(--y),var(--m) 45%,transparent 75%)}
 .motion-on .job.lit::before,.motion-on #drop.lit::before{opacity:1}
 @media(prefers-reduced-motion:reduce){.job::before,#drop::before{display:none}}
+/* Clique: anel ciano que abre do ponto do clique e some (380 ms, desacelerando). */
+.tap-ring{position:fixed;z-index:130;width:56px;height:56px;margin:-28px 0 0 -28px;border:3px solid var(--c);border-radius:50%;box-shadow:0 0 0 1.5px var(--k),inset 0 0 0 1.5px var(--k);pointer-events:none;animation:tapRing 380ms var(--ease) forwards}
+@keyframes tapRing{from{opacity:1;transform:scale(.2)}45%{opacity:1}to{opacity:0;transform:scale(1)}}
+@media(prefers-reduced-motion:reduce){.tap-ring{display:none}}
