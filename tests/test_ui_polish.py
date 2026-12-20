@@ -50,3 +50,17 @@ def test_animacoes_novas_so_usam_transform_opacidade_e_cor():
     keyframes = re.findall(r"@keyframes \w+\{(.*?)\}\}", block, re.S)
     props = set(re.findall(r"([a-z-]+):", " ".join(keyframes)))
     assert props <= {"opacity", "transform", "background-color"}, props
+
+
+def test_movimento_segue_o_mouse_so_com_mouse_e_sem_reduzir_movimento():
+    js = (UI / "motion.js").read_text(encoding="utf-8")
+    css = (UI / "looney.css").read_text(encoding="utf-8")
+    assert '<script src="/motion.js" defer></script>' in _html()
+    assert "/motion.js" in server.UI_ASSETS
+    # Só com ponteiro fino e sem "reduzir movimento"; o laço para quando assenta e com a aba oculta.
+    assert "(hover:hover) and (pointer:fine)" in js and "prefers-reduced-motion:reduce" in js
+    assert "if(moving)schedule()" in js and "document.hidden" in js
+    assert "passive:true" in js
+    # Tudo que segue o mouse fica atrás de .motion-on e some com "reduzir movimento".
+    assert ".motion-on .card.lit::before" in css
+    assert re.search(r"prefers-reduced-motion:reduce\)\{#glow,\.card::before,\.card::after\{display:none\}", css)

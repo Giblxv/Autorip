@@ -179,3 +179,23 @@ dialog[open]::backdrop{animation:backdropIn 240ms var(--ease) both}
 /* Toque (celular/tablet): alvos de pelo menos 44 px; o mouse mantém o painel compacto. */
 @media(pointer:coarse){button,select,input:not([type=checkbox]):not([type=radio]):not([type=range]),summary{min-height:44px}
 #dlg label:has(>input[type=checkbox]){min-height:44px}input[type=checkbox]{width:22px;height:22px}.sm,.job-actions button,.hot-file button,header button{min-height:44px}.pq .bt button{min-width:44px}.sw{height:44px;min-height:44px}}
+/* Movimento que responde ao mouse (motion.js liga .motion-on só com mouse e sem "reduzir movimento").
+   Corporativo: curva (0.2,0,0,1), nada passa de 400 ms, só transform/opacity e a luz da borda. */
+.motion-on #ink{transition:opacity .9s}
+#glow{position:fixed;left:-320px;top:-320px;z-index:-1;width:640px;height:640px;border-radius:50%;pointer-events:none;opacity:0;background:radial-gradient(circle,#00f5d426 0,#ff2a8512 38%,transparent 68%);transition:opacity .4s var(--ease);will-change:transform}
+.motion-on #glow.on{opacity:1}body.ripping #glow{background:radial-gradient(circle,#ffe6002e 0,#ff2a8516 38%,transparent 68%)}
+.motion-on .card{position:relative;isolation:isolate}
+.motion-on .card::before,.motion-on .card::after{content:"";position:absolute;pointer-events:none;border-radius:inherit;opacity:0;transition:opacity 200ms var(--ease)}
+/* Borda: anel de 2 px acende em ciano→magenta onde o ponteiro está. */
+.motion-on .card::before{inset:-2px;padding:2px;background:radial-gradient(220px circle at calc(var(--mx,50%) + 2px) calc(var(--my,50%) + 2px),var(--c),var(--m) 40%,transparent 72%);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+/* Superfície: um reflexo fraco sob o ponteiro, atrás do conteúdo. */
+.motion-on .card::after{inset:0;z-index:-1;background:radial-gradient(420px circle at var(--mx,50%) var(--my,50%),#00f5d414,transparent 62%)}
+.motion-on .card.lit::before,.motion-on .card.lit::after{opacity:1}
+.motion-on header button{transition:transform var(--t-quick) var(--ease),translate 180ms var(--ease),filter var(--t-quick) var(--ease),box-shadow var(--t-quick) var(--ease),background-color var(--t-quick) var(--ease)}
+/* Entrada: os cartões sobem em cascata quando a abertura some (50 ms entre eles, < 400 ms no total). */
+main>section>.card{animation:cardIn 320ms var(--ease) backwards;animation-delay:calc(.5s + var(--d,0ms))}
+main>section:nth-child(2)>.card{--d:50ms}
+main>section>.card:nth-child(2){--d:100ms}main>section:nth-child(2)>.card:nth-child(2){--d:150ms}
+main>section>.card:nth-child(n+3){--d:200ms}main>section:nth-child(2)>.card:nth-child(n+3){--d:250ms}
+@keyframes cardIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){#glow,.card::before,.card::after{display:none}main>section>.card{animation:none!important}}
