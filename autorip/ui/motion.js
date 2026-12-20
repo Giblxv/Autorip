@@ -12,7 +12,9 @@ const fine=matchMedia("(hover:hover) and (pointer:fine)");
 const calm=matchMedia("(prefers-reduced-motion:reduce)");
 const enabled=()=>fine.matches&&!calm.matches;
 const root=document.documentElement;
-let ink=null,glow=null,frame=0,card=null,magnet=null;
+let ink=null,glow=null,frame=0,magnet=null;
+// Superfícies acesas pelo ponteiro: o cartão e, dentro dele, a linha da fila ou a área de soltar.
+const lit={card:null,item:null};
 // Alvo (onde o ponteiro está) e posição atual, normalizados de -1 a 1.
 const target={x:0,y:0,px:-9999,py:-9999},now={x:0,y:0,px:-9999,py:-9999};
 const EASE=0.12; // fração percorrida por quadro: ~250 ms para assentar a 60 Hz
@@ -40,10 +42,9 @@ function onMove(e){
  target.px=e.clientX;target.py=e.clientY;
  if(now.px<-999){now.px=target.px;now.py=target.py} // primeira entrada: nasce no ponteiro, sem atravessar a tela
  glow&&glow.classList.add("on");
- // Cartão sob o ponteiro: a luz da borda segue o mouse dentro dele.
- const c=e.target.closest&&e.target.closest(".card");
- if(c!==card){if(card)card.classList.remove("lit");card=c;if(card)card.classList.add("lit")}
- if(card){const r=card.getBoundingClientRect();card.style.setProperty("--mx",(e.clientX-r.left).toFixed(0)+"px");card.style.setProperty("--my",(e.clientY-r.top).toFixed(0)+"px")}
+ // Cartão e linha sob o ponteiro: a luz da borda segue o mouse dentro deles.
+ light("card",e.target.closest&&e.target.closest(".card"),e);
+ light("item",e.target.closest&&e.target.closest(".job,#drop"),e);
  // Botões do cabeçalho: puxão de até 3 px na direção do ponteiro.
  const b=e.target.closest&&e.target.closest("header button");
  if(b!==magnet){if(magnet)magnet.style.translate="";magnet=b}
@@ -52,9 +53,14 @@ function onMove(e){
   magnet.style.translate=`${(dx*3).toFixed(1)}px ${(dy*2).toFixed(1)}px`}
  schedule();
 }
+function light(slot,el,e){
+ const old=lit[slot];
+ if(el!==old){if(old)old.classList.remove("lit");lit[slot]=el;if(el)el.classList.add("lit")}
+ if(el&&e){const r=el.getBoundingClientRect();el.style.setProperty("--mx",(e.clientX-r.left).toFixed(0)+"px");el.style.setProperty("--my",(e.clientY-r.top).toFixed(0)+"px")}
+}
 function onLeave(){
  target.x=target.y=0;glow&&glow.classList.remove("on");
- if(card){card.classList.remove("lit");card=null}
+ light("card",null);light("item",null);
  if(magnet){magnet.style.translate="";magnet=null}
  schedule();
 }

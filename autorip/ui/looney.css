@@ -199,3 +199,9 @@ main>section>.card:nth-child(2){--d:100ms}main>section:nth-child(2)>.card:nth-ch
 main>section>.card:nth-child(n+3){--d:200ms}main>section:nth-child(2)>.card:nth-child(n+3){--d:250ms}
 @keyframes cardIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){#glow,.card::before,.card::after{display:none}main>section>.card{animation:none!important}}
+/* Linha da fila e área de soltar: o mesmo anel de luz, por dentro (a linha corta o que vaza). */
+.motion-on .job,.motion-on #drop{position:relative;isolation:isolate}
+.motion-on .job::before,.motion-on #drop::before{content:"";position:absolute;inset:0;padding:1px;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity 160ms var(--ease);background:radial-gradient(160px circle at var(--mx,50%) var(--my,50%),var(--c),var(--v) 45%,transparent 75%);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.motion-on #drop::before{padding:2px;inset:-2px;background:radial-gradient(200px circle at calc(var(--mx,50%) + 2px) calc(var(--my,50%) + 2px),var(--y),var(--m) 45%,transparent 75%)}
+.motion-on .job.lit::before,.motion-on #drop.lit::before{opacity:1}
+@media(prefers-reduced-motion:reduce){.job::before,#drop::before{display:none}}

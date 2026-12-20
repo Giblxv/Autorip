@@ -62,5 +62,5 @@ def test_movimento_segue_o_mouse_so_com_mouse_e_sem_reduzir_movimento():
     assert "if(moving)schedule()" in js and "document.hidden" in js
     assert "passive:true" in js
     # Tudo que segue o mouse fica atrás de .motion-on e some com "reduzir movimento".
-    assert ".motion-on .card.lit::before" in css
+    assert ".motion-on .card.lit::before" in css and ".motion-on .job.lit::before" in css
     assert re.search(r"prefers-reduced-motion:reduce\)\{#glow,\.card::before,\.card::after\{display:none\}", css)
