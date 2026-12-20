@@ -1258,9 +1258,13 @@ def test_hot_folder_em_lote_nao_duplica_rip_nem_perde_metadados(app, sample_png)
     app.s.poll_seconds = .25
     app.auto = True
     deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        if all(os.path.isfile(os.path.join(app.s.done_folder, name + ".png")) for name in names):
-            break
+    # A arte chega em concluídos um instante antes de o trabalho virar "pronto"
+    # (o status só muda ao liberar a fonte): espere pelas duas coisas.
+    def terminou():
+        return (all(os.path.isfile(os.path.join(app.s.done_folder, name + ".png")) for name in names)
+                and len(app.jobs) == 4 and all(job["status"] == "pronto" for job in app.jobs))
+
+    while time.monotonic() < deadline and not terminou():
         time.sleep(.05)
     assert all(os.path.isfile(os.path.join(app.s.done_folder, name + ".png")) for name in names)
     assert len(app.jobs) == 4 and all(job["status"] == "pronto" for job in app.jobs)
