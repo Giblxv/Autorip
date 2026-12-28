@@ -196,7 +196,7 @@ begin
   WipeConfigCheck.Top := CleanRadio.Top + CleanRadio.Height + ScaleY(6);
   WipeConfigCheck.Width := ExistingPage.SurfaceWidth - ScaleX(20);
   WipeConfigCheck.Height := ScaleY(20);
-  WipeConfigCheck.Caption := 'Também apagar configurações, senha do painel e contas das integrações';
+  WipeConfigCheck.Caption := 'Também apagar configurações, contas de acesso, senhas e integrações';
   WipeConfigCheck.Enabled := False;
 
   Note := TNewStaticText.Create(ExistingPage);
@@ -218,7 +218,7 @@ var
   I: Integer;
 begin
   Dir := ExpandConstant('{userappdata}\AutoRIP\');
-  SetArrayLength(Names, 10);
+  SetArrayLength(Names, 16);
   Names[0] := 'autorip.json';
   Names[1] := 'auth.json';
   Names[2] := 'hot_folders.json';
@@ -229,6 +229,12 @@ begin
   Names[7] := 'print-agent.json';
   Names[8] := 'logo.png';
   Names[9] := 'watermark.png';
+  Names[10] := 'accounts.json';
+  Names[11] := 'brand\logo.png';
+  Names[12] := 'brand\watermark.png';
+  Names[13] := 'update_state.json';
+  Names[14] := 'artes_recentes.json';
+  Names[15] := 'printexp_overlay.json';
   Log('AutoRIP-clean-install: removing configuration files from ' + Dir);
   for I := 0 to GetArrayLength(Names) - 1 do
     DeleteFile(Dir + Names[I]);
