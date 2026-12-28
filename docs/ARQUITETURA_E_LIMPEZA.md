@@ -22,10 +22,18 @@ As referências documentais aos resultados brutos foram convertidas para indica�
 - `.gitignore` passou a bloquear campanhas geradas e backups.
 - Novos assets do instalador usam composição psicodélica técnica em CMYK, sem texto gerado por imagem, mantendo o texto nativo do Inno Setup legível.
 
+## Onde cada regra mora
+
+- `journal.py`: o que o journal de um RIP significa, para o painel, o `--watch` e a linha de comando. Mude a regra só ali.
+- `H.GET_ROUTES` e `H.POST_ROUTES`: rotas da API. Toda rota exige login, salvo as de `PUBLIC_GET` e `PUBLIC_POST`.
+- `net_safety.py`: loopback e recusa de redirecionamento para integrações, agente de IA e atualizador.
+- `paths.file_signature`: identidade da arte gravada no journal.
+
 ## Itens deliberadamente mantidos
 
 - O ICC de teste permanece porque testes de cor dependem dele; removê-lo exigiria trocar os testes por uma fixture reproduzível e alteraria a validação de pixels/PRT.
-- `autorip/server.py` continua grande por concentrar HTTP local, fila, autenticação e endpoints. Uma divisão mecânica em vários arquivos teria alto risco de alterar estado compartilhado; a próxima refatoração recomendada é extrair primeiro o roteamento HTTP e os handlers por domínio, com testes de contrato.
+- `autorip/server.py` ainda reúne a fila (`App`) e os endpoints (`H`), que compartilham estado e locks. Leitura de requisições, sessões, métricas, miniaturas e ocultação de dados do diagnóstico ficam em módulos próprios.
+- `native_window.py` e `server.py` ainda se conhecem (import tardio nos dois sentidos): a janela controla o ciclo de vida do servidor e `server.main` escolhe a janela.
 - APIs antigas de `autorip.nesting` permanecem por compatibilidade, embora o painel use `sheet_nesting`.
 
 ## Critério de aceitação

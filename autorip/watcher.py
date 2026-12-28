@@ -8,9 +8,9 @@ from .config import Settings
 from .engine import Rip
 from .paths import (ProcessLock, archive_marker_path, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
-                    file_sha256, find_marked_output, write_json_atomic,
-                    source_signature_matches)
-from .prt import read_header
+                    file_sha256, file_signature, source_signature_matches)
+from .journal import (journal_info, marked_output, never_published, reconcile, require_same_source,
+                      write_output_metadata)
 
 EXTS = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 
@@ -48,11 +48,7 @@ def _signature(path):
     info = os.stat(path, follow_symlinks=False)
     if not stat.S_ISREG(info.st_mode):
         return None
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
-def _stable(path, wait=1.0):
-    return next(_stable_files((path,), wait), None) is not None
+    return file_signature(info)
 
 
 def _stable_files(paths, wait=1.0):
@@ -236,22 +232,6 @@ def _archive_input(source, target, recovery, label, log):
             return False, f"falha no destino ({type(primary).__name__}) e no fallback ({type(fallback).__name__})"
 
 
-def _marker_output_path(marker):
-    path = find_marked_output(marker)
-    if path is None:
-        return None
-    try:
-        read_header(path)
-        return path
-    except (OSError, ValueError, TypeError):
-        return None
-
-
-def _write_metadata(output, info):
-    fields = ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_dots", "n_rows", "has_alpha")
-    write_json_atomic(output + ".meta.json", {key: info[key] for key in fields if key in info}, prefix=".meta.")
-
-
 def _recover_marked(source, s, log, archive_pending, seen):
     marker = read_archive_marker(source)
     if marker is None:
@@ -270,42 +250,21 @@ def _recover_marked(source, s, log, archive_pending, seen):
             archive_pending[source] = (s.error_folder, "pasta de erros", 0, time.monotonic() + 1)
             log(f"[AVISO] Entrada pendente de arquivamento: {message}")
         return True
-    phase = marker["phase"]
-    output = _marker_output_path(marker)
-    expected_hash = marker.get("output_sha256")
-    if phase == "processing" and not expected_hash:
+    if never_published(marker):
         remove_archive_marker(source)
         if seen is not None:
             seen.pop(source, None)
         return False
-    if phase == "processing" and expected_hash and not output:
-        marker.update(phase="error", target="error",
-                      error="Publicacao ambigua: hash preparado, mas a saida correspondente nao foi encontrada.")
-        try: write_archive_marker(source, marker)
-        except OSError: pass
-        phase = "error"
-    elif phase == "processing" and output:
-        marker.update(phase="success", target="done")
-        try: write_archive_marker(source, marker)
-        except OSError: pass
-        phase = "success"
-    elif phase == "error" and output:
-        marker.update(phase="success", target="done")
-        try: write_archive_marker(source, marker)
-        except OSError: pass
-        phase = "success"
-    if phase == "success" and not output:
+    output = marked_output(marker)
+    if marker["phase"] == "success" and not output:
         log(f"[AVISO] PRT do journal nao confere ou nao foi encontrado; {os.path.basename(source)} vai para erros para revisao.")
-        marker.update(phase="error", target="error",
-                      error=("Marcador sem hash verificavel; PRT nao pode ser associado com seguranca."
-                             if not expected_hash else
-                             "PRT correspondente ao hash do journal nao foi encontrado; revisao manual necessaria."))
+    if reconcile(marker, output):
         try: write_archive_marker(source, marker)
         except OSError: pass
-        phase = "error"
+    phase = marker["phase"]
     if phase == "success" and output and isinstance(marker.get("info"), dict) and not marker.get("metadata_written"):
         try:
-            _write_metadata(output, marker["info"])
+            write_output_metadata(output, marker["info"])
             marker["metadata_written"] = True
             write_archive_marker(source, marker)
         except Exception as error:
@@ -397,24 +356,21 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
             write_archive_marker(src, marker)
             log(f"[RIP] {os.path.basename(src)} ...")
             def before_publish(temporary_path, preview, marker=marker, src=src):
-                if _signature(src) != signature:
-                    raise RuntimeError("A arte mudou durante o RIP; o PRT não foi publicado.")
+                require_same_source(signature, _signature(src))
                 marker["output_sha256"] = preview.get("output_sha256") or file_sha256(temporary_path)
-                marker["info"] = {key: preview[key] for key in
-                                   ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")}
+                marker["info"] = journal_info(preview)
                 write_archive_marker(src, marker)
             before_publish.requires_output_sha256 = True
             info = rip.process(src, preferred, before_publish=before_publish)
             out = info.pop("output_path")
             metadata_written = False
             try:
-                _write_metadata(out, info)
+                write_output_metadata(out, info)
                 metadata_written = True
             except Exception as metadata_error:
                 log(f"[AVISO] Metadados auxiliares nao gravados ({type(metadata_error).__name__}).")
             marker.update(phase="success", target="done", output=os.path.basename(out),
-                          info={key: info[key] for key in
-                                ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")},
+                          info=journal_info(info),
                           metadata_written=metadata_written)
             journal_persisted = False
             try:

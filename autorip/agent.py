@@ -6,6 +6,7 @@ import urllib.request
 import dataclasses
 import copy
 from . import ai_accounts
+from .net_safety import NoRedirect
 
 SYSTEM = ("Voce e especialista em RIP e impressao digital DTF e DTF UV (cabecotes Epson i3200, placas Hosonsoft, "
           "software PrintExp, perfis ICC, branco/underbase, meio-tom estocastico). Pesquise na web praticas atuais de "
@@ -20,11 +21,6 @@ _TECHNICAL_FIELDS = (
     "legacy_edges", "auto_rotate", "max_print_width_cm",
 )
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, newurl):
-        return None
 
 
 def safe_settings(s):
@@ -80,7 +76,7 @@ def ask(s, jobs, log_lines, question=None, timeout=120, offline_check=None, prov
                 raise RuntimeError("Modo offline ativado; nenhuma requisição foi enviada.")
             system = SYSTEM + " Apenas sugira; não execute alterações nem ações em contas externas. Não afirme ter pesquisado na web sem uma ferramenta de busca disponível."
             return ai_accounts.ask(account, system, prompt+"\n\nContexto tecnico (JSON):\n"+json.dumps(context,ensure_ascii=False),
-                                   timeout, urllib.request.build_opener(_NoRedirect()))
+                                   timeout, urllib.request.build_opener(NoRedirect()))
     elif provider not in (None,"","auto","anthropic"):
         raise RuntimeError("Adicione uma conta ativa desse provedor em Configurações > Agentes de IA.")
     if not s.anthropic_key:
@@ -97,7 +93,7 @@ def ask(s, jobs, log_lines, question=None, timeout=120, offline_check=None, prov
         data=json.dumps(body).encode(), method="POST",
         headers={"Content-Type": "application/json", "x-api-key": s.anthropic_key,
                  "anthropic-version": "2023-06-01"})
-    opener = urllib.request.build_opener(_NoRedirect())
+    opener = urllib.request.build_opener(NoRedirect())
     with opener.open(request, timeout=timeout) as response:
         length = response.headers.get("Content-Length")
         if length and length.isdigit() and int(length) > MAX_RESPONSE_BYTES:

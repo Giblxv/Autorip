@@ -107,27 +107,6 @@ def reserve_unique_path(folder, name):
             return candidate
 
 
-def reservation_identity(path):
-    info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_size != 0:
-        raise ValueError("O destino nao e um placeholder vazio reservado pelo AutoRIP.")
-    return info.st_dev, info.st_ino
-
-
-def remove_reserved_path(path, identity):
-    if not identity:
-        return False
-    try:
-        info = os.lstat(path)
-        if (stat.S_ISREG(info.st_mode) and info.st_size == 0
-                and (info.st_dev, info.st_ino) == tuple(identity)):
-            os.remove(path)
-            return True
-    except OSError:
-        pass
-    return False
-
-
 def archive_marker_path(source):
     return source + ".autorip.json"
 
@@ -197,6 +176,11 @@ def remove_archive_marker(source):
         return False
 
 
+def file_signature(info):
+    """Identidade de um arquivo; é o formato de ``source_signature`` no journal."""
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def source_signature_matches(source, marker):
     expected = marker.get("source_signature") if isinstance(marker, dict) else None
     if (not isinstance(expected, list) or len(expected) != 5
@@ -208,8 +192,7 @@ def source_signature_matches(source, marker):
         info = os.stat(source, follow_symlinks=False)
         if not stat.S_ISREG(info.st_mode):
             return False
-        actual = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
-        return actual == expected
+        return list(file_signature(info)) == expected
     except OSError:
         return False
 
@@ -397,10 +380,7 @@ def move_unique(source, folder, name=None):
                 target.flush()
                 os.fsync(target.fileno())
             after = os.stat(source, follow_symlinks=False)
-            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns,
-                    before.st_ctime_ns) != (
-                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns,
-                    after.st_ctime_ns):
+            if file_signature(before) != file_signature(after):
                 raise RuntimeError("A origem foi alterada durante o arquivamento.")
             shutil.copystat(source, temporary, follow_symlinks=False)
             destination = _rename_unique(temporary, preferred)
@@ -410,17 +390,12 @@ def move_unique(source, folder, name=None):
             except OSError:
                 _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
                 raise
-            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns,
-                    before.st_ctime_ns) != (
-                    current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns,
-                    current.st_ctime_ns):
+            if file_signature(before) != file_signature(current):
                 _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
                 raise RuntimeError("A origem foi alterada durante o arquivamento.")
         finally:
             try: os.remove(temporary)
             except OSError: pass
-    else:
-        destination_stat = os.lstat(destination)
     try:
         os.remove(source)
     except OSError:
