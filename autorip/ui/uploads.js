@@ -52,9 +52,12 @@ function selectUploadFiles(files){
  if(uploadRunning){notify("Aguarde o envio atual terminar.");return}
  if(!token){openUpload();return}
  const selected=Array.from(files);if(!selected.length)return;
- const invalid=selected.find(file=>!/^.+\.(png|jpe?g|tiff?|webp)$/i.test(file.name)||!file.size);
- if(invalid){notify("Selecione arquivos PNG, JPEG, TIFF ou WebP válidos e não vazios.");return}
- uploadFiles=selected;$("file").value=$("uploadPhotos").value="";
+ const invalid=selected.filter(file=>!/^.+\.(png|jpe?g|tiff?|webp)$/i.test(file.name)||!file.size);
+ const accepted=selected.filter(file=>!invalid.includes(file)),refused=invalid.map(file=>file.name);
+ if(!accepted.length){notify("Selecione arquivos PNG, JPEG, TIFF ou WebP válidos e não vazios.");return}
+ // Um PDF no meio da seleção não descarta as artes boas: diz qual ficou de fora.
+ if(refused.length)notify(`${refused.length===1?"Ficou de fora":"Ficaram de fora"} (use PNG, JPEG, TIFF ou WebP): ${refused.slice(0,3).join(", ")}${refused.length>3?` e mais ${refused.length-3}`:""}.`);
+ uploadFiles=accepted;$("file").value=$("uploadPhotos").value="";
  $("uploadProgress").hidden=true;$("uploadProgress").value=0;
  $("uploadStatus").textContent="Confira os arquivos e toque em Enviar para a fila de RIP.";openUpload();
 }
@@ -67,22 +70,25 @@ async function sendSelectedUploads(){
  const current=()=>!appClosed&&token===session&&epoch===uploadEpoch;
  uploadController=new AbortController();uploadRunning=true;uploadControls();$("wcm").value=width;
  $("uploadProgress").hidden=false;$("uploadProgress").value=0;
- let sent=0,bytes=0;
+ let sent=0,bytes=0,done=0;const failed=[],reasons=[];
  try{
   for(const file of batch){
    if(!current())return;
-   $("uploadStatus").textContent=`Enviando ${sent+1}/${batch.length}: ${file.name}`;
+   $("uploadStatus").textContent=`Enviando ${done+1}/${batch.length}: ${file.name}`;
    const r=await api(`/api/upload?name=${encodeURIComponent(file.name)}&width=${encodeURIComponent(width)}${note?`&note=${encodeURIComponent(note)}`:""}`,{
     method:"POST",body:file,signal:uploadController.signal,
     onUploadProgress:event=>{if(!current())return;const loaded=Math.min(event.loaded,file.size);$("uploadProgress").value=(bytes+loaded)/total;
-     $("uploadStatus").textContent=loaded>=file.size?`Validando ${sent+1}/${batch.length} e adicionando à fila: ${file.name}`:
-      `Enviando ${sent+1}/${batch.length}: ${file.name} · ${humanSize(loaded)} de ${humanSize(file.size)}`}
+     $("uploadStatus").textContent=loaded>=file.size?`Validando ${done+1}/${batch.length} e adicionando à fila: ${file.name}`:
+      `Enviando ${done+1}/${batch.length}: ${file.name} · ${humanSize(loaded)} de ${humanSize(file.size)}`}
    });
    if(!current()||r.stale)return;
-   if(!r.ok){$("uploadStatus").textContent=`${sent} de ${batch.length} enviado(s). ${file.name}: ${r.d.error||"Falha no envio; confira a fila antes de tentar novamente."}`;return}
-   sent++;bytes+=file.size;uploadFiles.shift();$("uploadProgress").value=bytes/total;
+   // Arte recusada (corrompida, grande demais): as outras continuam. Fila cheia, disco ou rede param tudo.
+   if([400,413,415,422].includes(r.status)&&batch.length>1){failed.push(file);reasons.push(`${file.name}: ${r.d.error||"recusado"}`);done++;bytes+=file.size;uploadFiles.shift();$("uploadProgress").value=bytes/total;continue}
+   if(!r.ok){uploadFiles=[...failed,...uploadFiles];$("uploadStatus").textContent=`${sent} de ${batch.length} enviado(s). ${file.name}: ${r.d.error||"Falha no envio; confira a fila antes de tentar novamente."}`;return}
+   sent++;done++;bytes+=file.size;uploadFiles.shift();$("uploadProgress").value=bytes/total;
   }
-  if(current()){$("uploadStatus").textContent=`${sent} arquivo(s) enviado(s) e adicionado(s) à fila de RIP.`;notify("Artes recebidas pelo AutoRIP.")}
+  if(current()&&failed.length){uploadFiles=failed;$("uploadStatus").textContent=`${sent} de ${batch.length} enviado(s). Não entrou: ${reasons.join(" · ")}`;notify(`${failed.length} ${failed.length===1?"arte não entrou":"artes não entraram"} na fila. Veja o motivo na janela de envio.`)}
+  else if(current()){$("uploadStatus").textContent=`${sent} arquivo(s) enviado(s) e adicionado(s) à fila de RIP.`;notify("Artes recebidas pelo AutoRIP.")}
  }finally{
   if(current()){uploadController=null;uploadRunning=false;renderUploadSelection();poll(true)}
  }

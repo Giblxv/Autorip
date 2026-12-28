@@ -121,11 +121,12 @@ body.ripping #head{opacity:1;animation:headPass 1.6s cubic-bezier(.45,0,.55,1) i
 #peDiag[hidden]{display:none}
 #openPrintExp[hidden]{display:none}
 #printedBox{margin-top:12px}.printed-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--raised);font-size:13px;overflow-wrap:anywhere}
-.report-line{margin:8px 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 0}
+.report-line{margin:8px 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+#reportDay{padding:6px 8px;border-radius:10px;border:2px solid var(--muted);background:transparent;color:inherit;font:inherit;color-scheme:dark}
 
 .job .job-repeated{margin-left:6px;font-size:12px;font-weight:700;color:#fbbf24}
 #daySummary{margin-left:10px;color:var(--muted);font-variant-numeric:tabular-nums}
-#printedFilter{width:100%;max-width:320px;margin:4px 0 8px;padding:8px 10px;border-radius:10px;border:2px solid var(--muted);background:transparent;color:inherit;font:inherit}
+#printedFilter,#doneFilter{width:100%;max-width:320px;margin:4px 0 8px;padding:8px 10px;border-radius:10px;border:2px solid var(--muted);background:transparent;color:inherit;font:inherit}
 .printed-row[hidden]{display:none}
 .printed-row button{flex-shrink:0;white-space:nowrap}
 .queue-eta{margin-left:8px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}

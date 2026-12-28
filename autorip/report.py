@@ -128,6 +128,13 @@ def _report_rows(text, *, allow_unterminated=True):
             yield row
 
 
+def month_csv(home, month):
+    """CSV (texto) com o mês ``AAAA-MM`` inteiro."""
+    if not isinstance(month, str) or not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", month):
+        raise ValueError("Informe o mês como AAAA-MM.")
+    return _period_csv(home, month)
+
+
 def day_csv(home, day):
     """CSV (texto) só com as linhas do dia ``AAAA-MM-DD``; vazio além do cabeçalho se nada houve."""
     if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
@@ -136,7 +143,11 @@ def day_csv(home, day):
         date.fromisoformat(day)
     except ValueError as exc:
         raise ValueError("Informe uma data real no formato AAAA-MM-DD.") from exc
-    path = os.path.join(_folder(home), day[:7] + ".csv")
+    return _period_csv(home, day)
+
+
+def _period_csv(home, period):
+    path = os.path.join(_folder(home), period[:7] + ".csv")
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
     writer.writerow(HEADER)
@@ -165,7 +176,7 @@ def day_csv(home, day):
                         row += [""] * (len(HEADER) - len(row))
                     if len(row) != len(HEADER):
                         continue
-                    if row[0].startswith(day) and len(row[0]) >= 19:
+                    if row[0].startswith(period) and len(row[0]) >= 19:
                         writer.writerow(row)
             finally:
                 csv.field_size_limit(previous_limit)
@@ -181,13 +192,23 @@ def _parse_number(text):
         return None
 
 
+def month_summary(home, month):
+    """Os mesmos totais de ``day_summary`` para o mês ``AAAA-MM``."""
+    summary = _summary(month_csv(home, month))
+    return dict(month=month, **summary)
+
+
 def day_summary(home, day):
     """Totais do dia: RIPs, impressos (painel + agente), reimpressões e m² de filme impresso.
 
     ``by_account`` separa RIPs e impressos pela coluna Conta (linhas sem conta,
     inclusive as de versões antigas, não entram nessa divisão)."""
-    rows = list(csv.reader(io.StringIO(day_csv(home, day).lstrip("\ufeff")), delimiter=";"))[1:]
-    summary = dict(day=day, rips=0, printed=0, reprints=0, errors=0, cancelled=0, film_m2=0.0)
+    return dict(day=day, **_summary(day_csv(home, day)))
+
+
+def _summary(text):
+    rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff")), delimiter=";"))[1:]
+    summary = dict(rips=0, printed=0, reprints=0, errors=0, cancelled=0, film_m2=0.0)
     by_account = {}
     for row in rows:
         if len(row) < 6:
