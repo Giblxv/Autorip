@@ -86,7 +86,7 @@ def _process_manual_file(source, rip, s, width_cm=None, force=False):
                 marker["output"] = os.path.basename(output)
             info = marker.get("info") or {}
             if not marker.get("metadata_written") and (info or already_done):
-                write_output_metadata(output, info)
+                write_output_metadata(output, info, recovering=True)
                 marker["metadata_written"] = changed = True
             if changed:
                 write_json_atomic(journal, marker)

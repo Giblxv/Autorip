@@ -29,7 +29,7 @@ from .imaging import Image
 from .http_request import (MAX_JSON_DEPTH, MAX_REQUEST_HEADER_BYTES, MAX_REQUEST_HEADER_FIELDS,  # noqa: F401
                            _DeadlineHeaderReader, _is_ascii_decimal, _validate_json_depth,
                            _validate_request_framing, _validate_request_headers, parse_json_object)
-from .journal import (INFO_FIELDS, SOURCE_DPI_FIELDS, marked_output, never_published, reconcile,
+from .journal import (INFO_FIELDS, SOURCE_DPI_FIELDS, marked_output, never_published, new_print_id, reconcile,
                       require_same_source, write_output_metadata)
 from .net_safety import is_loopback_host
 from .redaction import _redact_diagnostic_log
@@ -691,7 +691,7 @@ class App:
                         recovered_note = _clean_note(marker.get("note", ""))
                     except ValueError:
                         recovered_note = ""
-                    self._write_output_metadata(output, info, recovered_note, _marker_operator(marker))
+                    self._write_output_metadata(output, info, recovered_note, _marker_operator(marker), True)
                     marker["metadata_written"] = True
                     write_archive_marker(source, marker)
                 except Exception as metadata_error:
@@ -2020,9 +2020,9 @@ class App:
             if im is not None:
                 im.close()
 
-    def _write_output_metadata(self, prt_path, info, note="", operator=""):
+    def _write_output_metadata(self, prt_path, info, note="", operator="", recovering=False):
         # A observação e a conta de quem enviou acompanham o PRT até o histórico de impressos.
-        write_output_metadata(prt_path, info, note=note, operator=operator)
+        write_output_metadata(prt_path, info, recovering=recovering, note=note, operator=operator)
 
     @staticmethod
     def _load_output_metadata(prt_path):
@@ -2253,12 +2253,12 @@ class App:
                     os.remove(temporary)
                 except OSError:
                     pass
-            sidecar = source + ".meta.json"
-            if os.path.isfile(sidecar) and not os.path.islink(sidecar) and not os.path.lexists(final + ".meta.json"):
-                try:
-                    shutil.copyfile(sidecar, final + ".meta.json")
-                except OSError:
-                    pass
+            # A cópia é idêntica à impressa: o identificador novo diz ao agente que é outro pedido.
+            try:
+                write_json_atomic(final + ".meta.json",
+                                  {**self._load_output_metadata(source), "print_id": new_print_id()}, prefix=".meta.")
+            except OSError as error:
+                self.log(f"Aviso: metadados da reimpressão não foram gravados ({type(error).__name__}).")
             by_name = os.path.join(self.home, "thumbs", "by_name")
             old_thumb = os.path.join(by_name, os.path.splitext(name)[0] + ".jpg")
             new_thumb = os.path.join(by_name, os.path.splitext(os.path.basename(final))[0] + ".jpg")

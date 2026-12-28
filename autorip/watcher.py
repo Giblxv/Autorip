@@ -264,7 +264,7 @@ def _recover_marked(source, s, log, archive_pending, seen):
     phase = marker["phase"]
     if phase == "success" and output and isinstance(marker.get("info"), dict) and not marker.get("metadata_written"):
         try:
-            write_output_metadata(output, marker["info"])
+            write_output_metadata(output, marker["info"], recovering=True)
             marker["metadata_written"] = True
             write_archive_marker(source, marker)
         except Exception as error:

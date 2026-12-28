@@ -292,7 +292,7 @@ def test_falha_no_log_em_disco_nao_impede_monitoramento(config_file, monkeypatch
 
     service = AgentService(config_file, runner=runner)
     monkeypatch.setattr(
-        "agent.service.logging.FileHandler",
+        "agent.print_agent.file_handler",
         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("disco indisponível")),
     )
     try:

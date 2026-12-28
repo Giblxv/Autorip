@@ -4,6 +4,11 @@ Cada caminho guarda o journal do seu jeito e avisa quem o usa; o que o journal
 significa (qual PRT é dele, se o trabalho terminou, o que fica registrado) é
 decidido só aqui, para uma correção valer nos três.
 """
+import json
+import os
+import re
+import secrets
+
 from .paths import find_marked_output, write_json_atomic
 from .prt import read_header
 
@@ -16,10 +21,31 @@ def journal_info(info):
     return {key: info[key] for key in INFO_FIELDS}
 
 
-def write_output_metadata(output, info, **extra):
-    """Grava o sidecar ``.meta.json`` do PRT; ``extra`` vazio não é gravado."""
+def new_print_id():
+    """Identifica um pedido de impressão; o agente usa para não confundir reimpressão com repetição."""
+    return secrets.token_hex(16)
+
+
+def _saved_print_id(output):
+    try:
+        path = output + ".meta.json"
+        if os.path.islink(path) or os.path.getsize(path) > 4096:
+            return None
+        with open(path, encoding="utf-8") as source:
+            value = json.load(source).get("print_id")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
+
+
+def write_output_metadata(output, info, recovering=False, **extra):
+    """Grava o sidecar ``.meta.json`` do PRT; ``extra`` vazio não é gravado.
+
+    ``recovering`` refaz o sidecar de um RIP interrompido: o pedido é o mesmo, então
+    o ``print_id`` já gravado continua valendo."""
     metadata = {key: info[key] for key in INFO_FIELDS + SOURCE_DPI_FIELDS if key in info}
     metadata.update({key: value for key, value in extra.items() if value})
+    metadata["print_id"] = (_saved_print_id(output) if recovering else None) or new_print_id()
     write_json_atomic(output + ".meta.json", metadata, prefix=".meta.")
 
 

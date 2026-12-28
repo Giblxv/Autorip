@@ -193,7 +193,7 @@ class AgentService:
             return
         try:
             Path(target).parent.mkdir(parents=True, exist_ok=True)
-            handler = logging.FileHandler(target, encoding="utf-8")
+            handler = core.file_handler(target)
         except OSError as exc:
             self.message(f"Arquivo de log indisponível; operação continuará sem log em disco: {exc}")
             return
