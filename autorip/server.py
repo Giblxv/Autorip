@@ -15,6 +15,8 @@ from .watermarks import WatermarkCache
 from .layout import LayoutItem, inspect_image, layout_to_svg, sheet_height
 from .nesting import nest_layout, utilization
 from .config import Settings
+from .config_recovery import keep_copy, load_settings
+from .event_log import EventLog
 from .engine import Rip
 from .prt import read_header
 from .prints import PrintCatalog
@@ -55,6 +57,14 @@ DUPLICATE_WINDOW_SECONDS = 24 * 3600
 MAX_RECENT_ART = 500
 MOBILE_ADDRESS_CHECK_SECONDS = 30.0
 UNSUPPORTED_CHECK_SECONDS = 10.0
+FOLDER_CHECK_SECONDS = 5.0
+OUTPUT_RETRY_SECONDS = 2.0
+# Pastas de produção conferidas o tempo todo: (ajuste, nome na tela).
+WATCHED_FOLDERS = (("hot_folder", "entrada"), ("output_folder", "saída"), ("printed_folder", "impressos"),
+                   ("done_folder", "concluídos"), ("error_folder", "erros"))
+DIAGNOSTIC_LOG_LINES = 400
+# Abaixo disto a arte impressa começa a mostrar serrilhado a uma distância normal de leitura.
+LOW_PRINT_DPI = 150
 UNSUPPORTED_EXTS = (".pdf", ".psd", ".psb", ".ai", ".eps", ".cdr", ".svg", ".gif", ".bmp", ".heic", ".heif", ".avif",
                     ".zip", ".rar", ".7z")
 MAX_LOG_BYTES = 5 * 1024 * 1024
@@ -62,6 +72,7 @@ MAX_DONE_LISTING = 60
 RECENT_ART_FILE = "artes_recentes.json"
 MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 LOW_DISK_BYTES = 3 * 1024 ** 3
+REDO_RESERVE_BYTES = 128 * 1024 ** 2
 DISK_CHECK_SECONDS = 15.0
 PRINTED_CLEANUP_SECONDS = 3600.0
 RIP_TIME_SAMPLES = 20
@@ -263,7 +274,33 @@ def job_size_summary(info):
             summary[key] = info[key]
     if "source_dpi_x" in summary:
         summary["source_dpi_assumed"] = bool(info.get("source_dpi_assumed"))
+    if isinstance(info.get("print_dpi"), (int, float)):
+        summary["print_dpi"] = info["print_dpi"]
+    for key in ("rotated", "opaque"):
+        if info.get(key):
+            summary[key] = True
     return summary
+
+
+def art_warnings(info, white=True):
+    """O que o operador precisa ver antes de gastar filme: fundo impresso e arte sem resolução."""
+    warnings = []
+    if info.get("opaque") and white:
+        warnings.append("a arte não tem transparência: o fundo inteiro será impresso, com branco atrás")
+    dpi = info.get("print_dpi")
+    if isinstance(dpi, (int, float)) and 0 < dpi < LOW_PRINT_DPI:
+        warnings.append(f"resolução baixa no tamanho impresso ({dpi:.0f} dpi): pode sair serrilhada")
+    return warnings
+
+
+def folder_error(folder):
+    """Motivo pelo qual a pasta não pode ser usada agora ("" = tudo certo); recria a que foi apagada."""
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with os.scandir(folder):
+            return ""
+    except OSError as exc:
+        return operator_os_error(exc) or "A pasta não abre. Confira se a unidade ou a rede está conectada."
 
 
 def _parse_width_cm(value):
@@ -421,8 +458,12 @@ class App:
         self.cfg_path = os.path.join(self.home, "autorip.json")
         self.auth_path = os.path.join(self.home, "auth.json")
         self.hot_history_path = os.path.join(self.home, "hot_folders.json")
-        self.s = Settings.load(self.cfg_path, base=self.home)
+        self.events = EventLog(self.home)
+        self.s, config_notice = load_settings(self.cfg_path, base=self.home)
         self.s.validate()
+        self.config_notice = config_notice
+        if os.path.isfile(self.cfg_path):
+            keep_copy(self.cfg_path)
         self.ai_provider_summary = ai_accounts.summary(self.s)
         self.rip = Rip(self.s)
         self._watermark_cache = WatermarkCache()
@@ -485,9 +526,14 @@ class App:
             pass
         self.inbox = os.path.join(self.home, "manual"); os.makedirs(self.inbox, exist_ok=True)
         self.processing_folder = os.path.join(self.s.hot_folder, ".autorip_processing")
-        for d in (self.s.hot_folder, self.s.output_folder, self.s.printed_folder, self.s.done_folder, self.s.error_folder):
-            os.makedirs(d, exist_ok=True)
-        os.makedirs(self.processing_folder, exist_ok=True)
+        # Travas que serve() não conseguiu pegar porque a pasta estava fora do ar.
+        self._locks_missing = set()
+        self.folder_problems = []
+        self._check_folders()
+        if not folder_error(self.s.hot_folder):
+            os.makedirs(self.processing_folder, exist_ok=True)
+        if config_notice:
+            self.log("ERRO: " + config_notice)
         if self.rip.icc_error:
             self.log(self.rip.icc_error)
         elif not self.s.icc_path:
@@ -563,6 +609,67 @@ class App:
     def log(self, msg):
         with self.lock:
             self.log_lines.append(time.strftime("%H:%M:%S ") + msg); self.log_lines[:] = self.log_lines[-200:]
+        events = self.__dict__.get("events")
+        if events is not None:
+            events.write(msg)
+
+    def _log_failure(self, what, error):
+        """Falha que se repete a cada varredura: uma linha quando começa, outra quando passa.
+
+        Sem isso, uma pasta de rede fora do ar enchia o registro e apagava o resto do dia."""
+        known = self.__dict__.setdefault("_repeated_failures", {})
+        text = None if error is None else f"{type(error).__name__}: {error}"
+        if known.get(what) == text:
+            return
+        if text is None:
+            known.pop(what, None)
+            self.log(f"Voltou ao normal: {what}")
+        else:
+            known[what] = text
+            self.log(f"Falha {what}: {operator_os_error(error) or text}")
+
+    def _check_folders(self, now=None):
+        """Pasta de produção em rede ou pen drive fora do ar: avisa no painel e volta sozinha."""
+        now = time.monotonic() if now is None else now
+        if now < getattr(self, "_folder_check_at", 0.0):
+            return self.folder_problems
+        self._folder_check_at = now + FOLDER_CHECK_SECONDS
+        with self.settings_lock:
+            folders = [(key, label, getattr(self.s, key)) for key, label in WATCHED_FOLDERS]
+        problems = []
+        for key, label, folder in folders:
+            error = folder_error(folder)
+            if not error and key in self._locks_missing:
+                error = self._take_missing_lock(key, folder)
+            if error:
+                problems.append(dict(key=key, folder=label, path=folder, error=error))
+        before = {item["key"]: item for item in self.folder_problems}
+        after = {item["key"]: item for item in problems}
+        for key, item in after.items():
+            if before.get(key) != item:
+                self.log(f"ERRO: pasta de {item['folder']} fora do ar ({item['path']}). {item['error']}")
+        for key, item in before.items():
+            if key not in after:
+                self.log(f"Pasta de {item['folder']} voltou; o trabalho continua.")
+        self.folder_problems = problems
+        return problems
+
+    def _take_missing_lock(self, key, folder):
+        name, locks = ((".autorip.watch.lock", self._watch_locks) if key == "hot_folder"
+                       else (".autorip.output.lock", self._output_locks))
+        try:
+            lock = ProcessLock(os.path.join(folder, name)).acquire()
+        except RuntimeError:
+            return "Outro AutoRIP já está usando esta pasta. Feche o outro ou escolha outra pasta nos Ajustes."
+        except OSError as exc:
+            return operator_os_error(exc) or "A pasta não aceita gravação."
+        with self.settings_lock:
+            locks.append(lock)
+        self._locks_missing.discard(key)
+        return ""
+
+    def _folder_blocked(self, *keys):
+        return any(item["key"] in keys for item in self.__dict__.get("folder_problems") or ())
 
     @staticmethod
     def _output_lock_key(folder):
@@ -946,6 +1053,13 @@ class App:
             folder = os.path.realpath(self.s.done_folder)
         source = self._named_file(folder, name, "Arquivo nao encontrado na pasta de concluidos.")
         safe_name = safe_filename(name)
+        with self.settings_lock:
+            hot_folder = self.s.hot_folder
+        needed = os.path.getsize(source)
+        if shutil.disk_usage(hot_folder).free < needed + REDO_RESERVE_BYTES:
+            raise InsufficientStorageError(
+                f"Falta espaço para copiar {safe_name} de volta à fila ({needed / 1024 ** 2:.0f} MB). "
+                "Libere espaço no disco da pasta de entrada.")
         with self._reserve_admission() as reservation:
             os.makedirs(self.processing_folder, exist_ok=True)
             # Cópia oculta (.part, ignorada pela varredura) e publicação sem sobrescrever.
@@ -1067,6 +1181,50 @@ class App:
         with self._reserve_admission() as reservation:
             claimed = move_unique(source, processing, os.path.basename(source))
             return self.enqueue(claimed, width, move_to_done=True, _reservation=reservation)
+
+    def _enqueue_batch(self, sources, enqueue_one):
+        """Põe várias artes na fila; para na fila cheia e conta o que ficou para trás."""
+        added, left = 0, 0
+        for index, source in enumerate(sources):
+            try:
+                enqueue_one(source)
+                added += 1
+            except QueueFullError:
+                left += len(sources) - index
+                break
+            except (OSError, ValueError):
+                left += 1                         # sumiu ou está aberta em outro programa
+        return {"added": added, "left": left}
+
+    def enqueue_all_hot(self, width_value=""):
+        """RIP de todas as artes da pasta de entrada, na ordem da lista, com a mesma largura."""
+        width = _parse_width_cm(width_value)
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.hot_folder)
+        processing = os.path.join(folder, ".autorip_processing")
+        paths = [os.path.join(folder, item["file"]) for item in self._scan_hot_files(folder, with_file=True)]
+        stable = [path for path, _ in _stable_files(paths, wait=0.5)]
+        result = self._enqueue_batch(stable, lambda path: self._enqueue_hot_source(path, processing, width))
+        result["left"] += len(paths) - len(stable)      # ainda sendo copiadas para a pasta
+        self.log(f"Pasta de entrada: {result['added']} arte(s) na fila" + (f" com {width:g} cm" if width else ""))
+        return result
+
+    def enqueue_all_errors(self, width_value=""):
+        """Devolve à fila todas as artes da pasta de erros (queda de energia, disco cheio, pasta fora do ar)."""
+        _parse_width_cm(width_value)                    # largura errada é do pedido, não de cada arte
+        items = self.list_error_files()
+        return self._enqueue_batch(items, lambda item: self.enqueue_error_file(item["file"], width_value, item["where"]))
+
+    def clear_finished(self):
+        """Tira da lista os trabalhos terminados; nenhum arquivo é apagado."""
+        with self.lock:
+            gone = [job for job in self.jobs if job.get("id") not in self.job_controls
+                    and job.get("status") in ("pronto", "erro", "cancelado")]
+            ids = {job["id"] for job in gone}
+            self.jobs[:] = [job for job in self.jobs if job["id"] not in ids]
+            for job_id in ids:
+                self.__dict__.get("_retry_sources", {}).pop(job_id, None)
+        return {"removed": len(gone)}
 
     def _queue_used(self):
         """Com self.lock adquirido: inclui entradas ainda não publicadas na fila."""
@@ -1696,10 +1854,56 @@ class App:
             with contextlib.suppress(Exception):
                 step()
 
+    def _hold_for_output(self, item):
+        """Pasta de saída fora do ar: a arte espera na fila em vez de ir para a pasta de erros."""
+        with self.settings_lock:
+            folder = self.s.output_folder
+        error = folder_error(folder)
+        job = item[0]
+        waiting = f"Esperando a pasta de saída voltar. {error}"
+        with self.lock:
+            control = self.job_controls.get(job["id"])
+            if not error or control is None or control["cancel"].is_set() or control["pause"].is_set():
+                if job.pop("waiting_output", False):
+                    job["error"] = ""
+                return False
+            if not job.get("waiting_output"):
+                self.log(f"Fila: {job['name']} espera a pasta de saída voltar.")
+            job.update(waiting_output=True, error=waiting)
+            with self.q.mutex:
+                self.q.queue.appendleft(item)
+                self.q.not_empty.notify()
+        self._working = None
+        time.sleep(OUTPUT_RETRY_SECONDS)
+        return True
+
+    def _requeue_without_output(self, item, control, settings, error):
+        """A pasta de saída caiu no meio do RIP: a arte recomeça quando ela voltar, sem passar por erros."""
+        job, path = item[0], item[1]
+        if (not isinstance(error, OSError) or control is None or not os.path.isfile(path) or os.path.islink(path)
+                or not folder_error(settings.output_folder)):
+            return False
+        remove_archive_marker(path)
+        with self.lock:
+            if control["cancel"].is_set() or control["pause"].is_set():
+                return False
+            job.update(status="fila", progress=0.0, waiting_output=True,
+                       error="A pasta de saída caiu no meio do RIP. A arte recomeça sozinha quando a pasta voltar.")
+            job.pop("eta", None)
+            control["queued"] = True
+            with self.q.mutex:
+                self.q.queue.appendleft(item)
+                self.q.not_empty.notify()
+        self.log(f"Fila: a pasta de saída caiu durante {job['name']}; a arte recomeça quando ela voltar.")
+        self._finish_output_use()
+        return True
+
     def _process_queue(self):
         while True:
             self._working = self._work_output = None
             job, path, width_cm, move = self._working = self.q.get()
+            if self._hold_for_output((job, path, width_cm, move)):
+                continue
             with self.lock:
                 control = self.job_controls.get(job["id"])
                 if control is None or not control["queued"]:
@@ -1801,6 +2005,8 @@ class App:
                 continue
             except Exception as e:
                 source_preview.close()
+                if self._requeue_without_output((job, path, width_cm, move), control, settings, e):
+                    continue
                 # Nao cria journal fantasma nem arquivamento pendente para uma
                 # entrada removida enquanto aguardava o worker.
                 archive_source = move and os.path.isfile(path) and not os.path.islink(path)
@@ -1831,9 +2037,12 @@ class App:
                 self.log(f"Aviso: metadados auxiliares nao foram gravados ({type(metadata_error).__name__}).")
             thumb = self._thumb(job["id"], path, output_name=os.path.splitext(os.path.basename(out))[0], settings=settings,
                                 prepared=source_preview.take())
+            warnings = art_warnings(info, settings.white_enabled)
             with self.lock:
                 job["thumb"] = thumb
                 job.update(progress=1.0, out=out, size=job_size_summary(info))   # "pronto" só ao liberar a arte
+                if warnings:
+                    job["warnings"] = warnings
                 job.pop("eta", None)
             rip_seconds = time.monotonic() - rip_started
             with self.lock:
@@ -1843,6 +2052,8 @@ class App:
             self.log(f"OK: {os.path.basename(out)}  {info['width_cm']:.2f} x {info['height_cm']:.2f} cm"
                      f"{' (girada 90° para usar a largura da folha)' if info.get('rotated') else ''}"
                      f"{source_dpi_note(info)}")
+            for warning in warnings:
+                self.log(f"Confira {job['name']} antes de imprimir: {warning}")
             services = integrations.enabled_services(settings)
             outbox_handled = not services
             try:
@@ -1988,30 +2199,19 @@ class App:
         while True:
             if wake.consume_reconciliation():
                 self.log("[RECUPERACAO] Varredura completa após eventos perdidos na hot-folder.")
-            try:
-                self._scan_inputs()
-            except Exception as e:
-                self.log(f"Falha ao observar hot-folder: {type(e).__name__}: {e}")
-            try:
-                self._scheduled_release()
-            except Exception as e:
-                self.log(f"Falha na liberação programada: {type(e).__name__}: {e}")
-            try:
-                self._watch_printed()
-            except Exception as e:
-                self.log(f"Falha ao observar a pasta de impressos: {type(e).__name__}: {e}")
-            try:
-                self._clean_printed()
-            except Exception as e:
-                self.log(f"Falha na limpeza de impressos antigos: {type(e).__name__}: {e}")
-            try:
-                self._check_unsupported_files()
-            except Exception as e:
-                self.log(f"Falha ao conferir a pasta de entrada: {type(e).__name__}: {e}")
-            try:
-                self._check_mobile_address()
-            except Exception as e:
-                self.log(f"Falha ao conferir o acesso pelo celular: {type(e).__name__}: {e}")
+            for what, step in (("ao conferir as pastas", self._check_folders),
+                               ("ao observar a pasta de entrada", self._scan_inputs),
+                               ("na liberação programada", self._scheduled_release),
+                               ("ao observar a pasta de impressos", self._watch_printed),
+                               ("na limpeza de impressos antigos", self._clean_printed),
+                               ("ao conferir a pasta de entrada", self._check_unsupported_files),
+                               ("ao conferir o acesso pelo celular", self._check_mobile_address)):
+                try:
+                    step()
+                except Exception as e:
+                    self._log_failure(what, e)
+                else:
+                    self._log_failure(what, None)
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
                 hot_folder = self.s.hot_folder
@@ -2025,6 +2225,8 @@ class App:
             wake.wait(max(0.5, poll_seconds))
 
     def _scan_inputs(self):
+        if self._folder_blocked("hot_folder"):
+            return
         self._retry_archive_pending()
         with self.settings_lock:
             settings = self.s
@@ -2060,7 +2262,7 @@ class App:
                     self.enqueue(p, move_to_done=True, _recovery=True)
                 except QueueFullError:
                     continue
-        if auto and self._has_capacity():
+        if auto and self._has_capacity() and not self._folder_blocked("output_folder"):
             candidates = (os.path.join(settings.hot_folder, n)
                           for n in sorted(os.listdir(settings.hot_folder))
                           if n.lower().endswith(EXTS))
@@ -2234,6 +2436,8 @@ class App:
                     frozen=bool(getattr(sys, "frozen", False)), libraries=versions,
                     queue=dict(used=queue_used, limit=MAX_PENDING_JOBS, jobs=jobs),
                     prints_waiting=waiting, disk=disk, settings=settings, icc_profile=icc_profile, log=log,
+                    log_file=[_redact_diagnostic_log(line) for line in self.events.tail(DIAGNOSTIC_LOG_LINES)],
+                    folder_problems=[dict(folder=item["folder"], error=item["error"]) for item in self.folder_problems],
                     integrations=self._integration_status(),
                     hot_folder=HOT_FOLDER_METRICS.snapshot(),
                     trello=integrations.TRELLO_METRICS.snapshot(),
@@ -2547,6 +2751,7 @@ class App:
                 if candidate_hot != current_hot:
                     self._save_hot_history(history)
                 candidate.save(self.cfg_path)
+                keep_copy(self.cfg_path)
             except BaseException:
                 if new_watch_lock:
                     new_watch_lock.release()
@@ -3053,6 +3258,7 @@ class H(BaseHTTPRequestHandler):
                                     queue_used=queue_used, queue_limit=MAX_PENDING_JOBS, queue_eta=queue_eta,
                                     queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
                                     unsupported=APP.unsupported_files[:20],
+                                    folder_problems=APP.folder_problems, config_notice=APP.config_notice,
                                     ai_providers=getattr(APP,"ai_provider_summary",[]),
                                     account=APP.accounts.current(), accounts=APP.accounts.names(),
                                     update=APP.update_summary()),
@@ -3088,13 +3294,22 @@ class H(BaseHTTPRequestHandler):
         return self._send(200, body, "application/json; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="autorip-diagnostico-{time.strftime("%Y-%m-%d-%H%M")}.json"'})
 
+    def _get_log(self, u):
+        """Registro completo guardado em disco, com data, para procurar o que houve em outro dia."""
+        return self._send(200, APP.events.text().encode("utf-8"), "text/plain; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="autorip-registro-{time.strftime("%Y-%m-%d")}.txt"'})
+
     def _get_report_summary(self, u):
         query = parse_qs(u.query)
         month = query.get("month", [""])[0]
         try:
-            if month:
-                return self._send(200, report.month_summary(APP.home, month))
-            return self._send(200, report.day_summary(APP.home, query.get("day", [time.strftime("%Y-%m-%d")])[0]))
+            summary = (report.month_summary(APP.home, month) if month
+                       else report.day_summary(APP.home, query.get("day", [time.strftime("%Y-%m-%d")])[0]))
+            with APP.settings_lock:
+                price = APP.s.film_price_per_m2
+            if price > 0:
+                summary["film_cost"] = round(summary["film_m2"] * price, 2)
+            return self._send(200, summary)
         except (ValueError, OSError) as exc:
             return self._send(400, {"error": str(exc)})
 
@@ -3171,6 +3386,7 @@ class H(BaseHTTPRequestHandler):
         "/api/prints/ink": _get_prints_ink,
         "/api/report": _get_report,
         "/api/diagnostics": _get_diagnostics,
+        "/api/log": _get_log,
         "/api/report/summary": _get_report_summary,
         "/api/prints/history": _get_prints_history,
         "/api/done-files": _get_done_files,
@@ -3433,6 +3649,16 @@ class H(BaseHTTPRequestHandler):
             raise ValueError("Informe o nome do arquivo da hot folder.")
         return self._send(202, APP.enqueue_hot_file(name, width))
 
+    def _post_hot_files_enqueue_all(self, u):
+        return self._send(202, APP.enqueue_all_hot(self._requested_width(self._json(max_bytes=8192))))
+
+    def _post_error_files_enqueue_all(self, u):
+        return self._send(202, APP.enqueue_all_errors(self._requested_width(self._json(max_bytes=8192))))
+
+    def _post_jobs_clear(self, u):
+        self._json(max_bytes=2048)
+        return self._send(200, APP.clear_finished())
+
     def _post_upload(self, u):
         q = parse_qs(u.query)
         name = safe_filename(q.get("name", ["arte.png"])[0])
@@ -3555,6 +3781,9 @@ class H(BaseHTTPRequestHandler):
         "/api/done-files/redo": _post_done_files_redo,
         "/api/error-files/enqueue": _post_error_files_enqueue,
         "/api/hot-files/enqueue": _post_hot_files_enqueue,
+        "/api/hot-files/enqueue-all": _post_hot_files_enqueue_all,
+        "/api/error-files/enqueue-all": _post_error_files_enqueue_all,
+        "/api/jobs/clear": _post_jobs_clear,
         "/api/upload": _post_upload,
         "/api/login": _post_login,
         "/api/logout": _post_logout,
@@ -3633,7 +3862,7 @@ def serve(port=8765, open_browser=True, status_callback=None):
         report("Carregando configuração local…")
         home_lock.acquire()
         home = home_dir()
-        initial = Settings.load(os.path.join(home, "autorip.json"), base=home)
+        initial, notice = load_settings(os.path.join(home, "autorip.json"), base=home)
         hot_folders = [os.path.normcase(os.path.realpath(initial.hot_folder))]
         try:
             with open(os.path.join(home, "hot_folders.json"), encoding="utf-8") as source:
@@ -3643,10 +3872,22 @@ def serve(port=8765, open_browser=True, status_callback=None):
                                    if isinstance(path, str) and os.path.isabs(path) and os.path.isdir(path))
         except (OSError, ValueError):
             pass
+        missing = set()                    # pasta fora do ar não impede abrir: a trava entra quando ela voltar
         for folder in dict.fromkeys(hot_folders):
-            watch_locks.append(ProcessLock(os.path.join(folder, ".autorip.watch.lock")).acquire())
-        output_locks.append(ProcessLock(os.path.join(initial.output_folder, ".autorip.output.lock")).acquire())
+            try:
+                watch_locks.append(ProcessLock(os.path.join(folder, ".autorip.watch.lock")).acquire())
+            except OSError:
+                if folder == hot_folders[0]:
+                    missing.add("hot_folder")
+        try:
+            output_locks.append(ProcessLock(os.path.join(initial.output_folder, ".autorip.output.lock")).acquire())
+        except OSError:
+            missing.add("output_folder")
         APP = App()
+        if notice:
+            APP.config_notice = notice
+            APP.log("ERRO: " + notice)
+        APP._locks_missing |= missing
         APP._instance_lock = home_lock
         APP._watch_locks.extend(watch_locks)
         APP._output_locks.extend(output_locks)

@@ -218,7 +218,7 @@ var
   I: Integer;
 begin
   Dir := ExpandConstant('{userappdata}\AutoRIP\');
-  SetArrayLength(Names, 16);
+  SetArrayLength(Names, 19);
   Names[0] := 'autorip.json';
   Names[1] := 'auth.json';
   Names[2] := 'hot_folders.json';
@@ -235,9 +235,13 @@ begin
   Names[13] := 'update_state.json';
   Names[14] := 'artes_recentes.json';
   Names[15] := 'printexp_overlay.json';
+  Names[16] := 'autorip.json.copia';
+  Names[17] := 'registro.log';
+  Names[18] := 'registro.log.1';
   Log('AutoRIP-clean-install: removing configuration files from ' + Dir);
   for I := 0 to GetArrayLength(Names) - 1 do
     DeleteFile(Dir + Names[I]);
+  DelTree(Dir + 'autorip.json.danificado-*', False, True, False);
 end;
 
 { Desinstala a versão anterior sem perguntas e espera terminar. O desinstalador

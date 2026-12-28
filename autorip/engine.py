@@ -1562,6 +1562,7 @@ class Rip:
             load_options["native_opaque"] = True
         im, has_alpha, source_dpi_x, source_dpi_y = loader(png_path, **load_options)
         source_dpi_assumed = bool(getattr(im, "info", {}).get(SOURCE_DPI_ASSUMED))
+        opaque = not has_alpha or getattr(im, "mode", "") == "RGB"   # sem nada transparente: o fundo também imprime
         try:
             rotated = False
             if s.auto_rotate and isinstance(im, Image.Image) and im.width > 0 and im.height > 0:
@@ -1583,6 +1584,7 @@ class Rip:
             art_rows = int(round(physical_ratio * w_cm / 2.54 * s.dpi_y))
             if n_dots <= 0 or art_rows <= 0:
                 raise ValueError("A largura ou a resolucao escolhida gera uma arte sem pixels de saida; aumente as medidas.")
+            print_dpi = round(im.width * 2.54 / w_cm, 1)     # resolução da arte no tamanho impresso
             top = int(round(s.margin_top_in * s.dpi_y)); bot = int(round(s.margin_bottom_in * s.dpi_y))
             n_rows = top + art_rows + bot
             if n_rows <= 0 or n_rows >= 2**32 or n_dots >= 2**32:
@@ -1686,7 +1688,8 @@ class Rip:
                               dpi_y=s.dpi_y, has_alpha=has_alpha,
                               source_dpi_x=round(float(source_dpi_x), 2),
                               source_dpi_y=round(float(source_dpi_y), 2),
-                              source_dpi_assumed=source_dpi_assumed, rotated=rotated)
+                              source_dpi_assumed=source_dpi_assumed, rotated=rotated,
+                              print_dpi=print_dpi, opaque=opaque)
                 if before_publish:
                     preview = dict(result)
                     if wants_digest:
