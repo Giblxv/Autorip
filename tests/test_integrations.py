@@ -567,7 +567,7 @@ def test_outbox_preserva_canal_pendente_apos_desativacao_parcial(tmp_path, monke
     integrations.outbox_add(str(tmp_path), {"id": "pending", "name": "arte.png"}, {})
     calls = []
 
-    def notify(s, job, info, log, offline_check=None, already_sent=()):
+    def notify(s, job, info, log, offline_check=None, already_sent=(), **_):
         missing = set(integrations.enabled_services(s)) - set(already_sent)
         calls.append(missing)
         return {name: name == "webhook" for name in missing}

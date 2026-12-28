@@ -1,6 +1,7 @@
 """Integracoes opcionais, downloads limitados e outbox duravel para operacao DTF."""
 import base64
 import json
+import math
 import os
 import secrets
 import tempfile
@@ -26,6 +27,56 @@ _OUTBOX_LOCK = threading.RLock()
 _OUTBOX_FLUSH_LOCK = threading.Lock()
 _TRELLO_SEEN_LIMIT = 10000  # evita crescimento infinito do registro de anexos
 OUTBOX_COUNT_CACHE_SECONDS = 5.0
+
+
+class Backoff:
+    """Espaça as novas tentativas de um destino que segue falhando.
+
+    A primeira falha pode ser um tropeço e é repetida logo; a partir da segunda a
+    espera dobra até ``limit``. Fica só na memória: reabrir o programa tenta tudo de novo."""
+
+    def __init__(self, limit, first=30.0, clock=None):
+        self.limit, self.first = limit, first
+        self._clock = clock or (lambda: time.monotonic())
+        self._lock = threading.Lock()
+        self._entries = {}
+
+    def ready(self, key):
+        with self._lock:
+            entry = self._entries.get(key)
+            return entry is None or self._clock() >= entry[1]
+
+    def failed(self, key):
+        """Registra a falha e devolve quantos segundos esperar."""
+        with self._lock:
+            now = self._clock()
+            for old in [item for item, (_, until) in self._entries.items() if now - until > 2 * self.limit]:
+                del self._entries[old]
+            count = min(self._entries.get(key, (0, 0))[0] + 1, 32)
+            delay = 0.0 if count == 1 else min(self.limit, self.first * 2 ** (count - 2))
+            self._entries[key] = (count, now + delay)
+            return delay
+
+    def succeeded(self, key):
+        with self._lock:
+            self._entries.pop(key, None)
+
+
+_SERVICE_BACKOFF = Backoff(300.0)            # serviço fora do ar ou senha recusada
+_ITEM_BACKOFF = Backoff(3600.0)              # aviso ou anexo que o serviço recusa
+
+
+def _refused_item(exc):
+    """O serviço está no ar, mas recusou este aviso: os outros ainda podem passar."""
+    return isinstance(exc, urllib.error.HTTPError) and exc.code in (400, 409, 413, 415, 422)
+
+
+def _service_key(s, name):
+    """Trocar endereço, conta ou destino nos Ajustes vale como serviço novo, sem espera."""
+    fields = {"webhook": ("webhook_url",), "Trello": ("trello_base", "trello_key", "trello_token", "trello_out_list"),
+              "Notion": ("notion_base", "notion_token", "notion_db"),
+              "Jira": ("jira_url", "jira_email", "jira_token", "jira_project")}[name]
+    return name, hash(tuple(getattr(s, field, "") for field in fields))
 
 
 def _content_length(value, limit):
@@ -153,7 +204,7 @@ def _is_offline(s, offline_check=None):
         return True
 
 
-def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
+def notify_done(s, job, info, log=print, offline_check=None, already_sent=(), on_failure=None):
     """Tenta cada canal configurado de forma independente e informa o que foi confirmado."""
     required = _enabled(s)
     results = {name: False for name in required}
@@ -162,7 +213,7 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
         return results
 
     filename = safe_filename(job.get("name", "arte"))
-    out_name = os.path.basename(job.get("out", ""))
+    out_name = os.path.basename(job.get("out") or "")
     title = f"RIP pronto: {filename}"
     desc = f"{info.get('width_cm', 0):.2f} x {info.get('height_cm', 0):.2f} cm\nArquivo: {out_name}"
     repeated = job.get("repeated_of")
@@ -185,7 +236,10 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
             log(f"Integracao {name}: enviado")
         except Exception as exc:
             # Nao imprimir URLs, cabecalhos ou query strings que podem conter credenciais.
-            log(f"Integracao {name}: falhou ({type(exc).__name__})")
+            detail = f" {exc.code}" if isinstance(exc, urllib.error.HTTPError) else ""
+            log(f"Integracao {name}: falhou ({type(exc).__name__}{detail})")
+            if on_failure is not None:
+                on_failure(name, exc)
 
     if "webhook" in required:
         payload = dict(event="rip_done", name=filename, out=out_name,
@@ -354,6 +408,9 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
         url = attachment["url"]
         if identifier in seen or not name.lower().endswith(IMG):
             continue
+        retry_key = (seen_home, identifier)
+        if not _ITEM_BACKOFF.ready(retry_key):
+            continue
         if not _allowed_attachment_url(url, allow_loopback=allow_loopback):
             log("Trello: anexo ignorado (URL nao permitida)")
             continue
@@ -370,8 +427,11 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
                 TRELLO_METRICS.attachment_download_failure()
                 # Um anexo invalido nao bloqueia os proximos; falhas no disco
                 # ao publicar/registrar recibos permanecem fatais.
-                log(f"Trello: anexo ignorado por falha no download ({type(exc).__name__}).")
+                delay = _ITEM_BACKOFF.failed(retry_key)
+                log(f"Trello: anexo ignorado por falha no download ({type(exc).__name__}): {name}"
+                    + (f"; nova tentativa em {math.ceil(delay / 60)} min." if delay else "."))
                 continue
+            _ITEM_BACKOFF.succeeded(retry_key)
             if _is_offline(s, offline_check):
                 continue
             destination = publish_unique_file(temporary, os.path.join(s.hot_folder, name))
@@ -482,6 +542,13 @@ class OutboxCounter:
 def outbox_add(home, job, info, *, services=None):
     with _OUTBOX_LOCK:
         items = outbox_load(home)
+        if len(items) >= MAX_OUTBOX_ITEMS and services is not None:
+            # Avisos que só esperam um serviço já retirado dos Ajustes não podem
+            # travar os novos para sempre: saem os mais antigos deles.
+            stuck = [item for item in items if item.get("required")
+                     and not (set(item["required"]) - set(item.get("sent", []))) & set(services)]
+            drop = {id(item) for item in stuck[:len(items) - MAX_OUTBOX_ITEMS + 1]}
+            items = [item for item in items if id(item) not in drop]
         if len(items) >= MAX_OUTBOX_ITEMS:
             raise ValueError("A outbox atingiu o limite de 1024 avisos; drene os destinos antes de adicionar novos.")
         job_id = job.get("id")
@@ -544,6 +611,8 @@ def outbox_flush(s, home, log=print, offline_check=None):
             return 0
         updates = {}
         completed_ids = set()
+        # Serviço fora do ar: não insiste com cada aviso guardado (um tempo limite por aviso).
+        paused = {name for name in active if not _SERVICE_BACKOFF.ready(_service_key(s, name))}
         for item in items:
             if _is_offline(s, offline_check):
                 break
@@ -555,8 +624,23 @@ def outbox_flush(s, home, log=print, offline_check=None):
             if required.issubset(sent):
                 completed_ids.add(item["id"])
                 continue
-            results = notify_done(s, job, info, log, offline_check=offline_check, already_sent=sent)
-            sent.update(name for name, ok in results.items() if ok)
+            waiting = {name for name in active - sent - paused if not _ITEM_BACKOFF.ready((home, item["id"], name))}
+            if active <= sent | paused | waiting:
+                continue
+
+            def failure(name, exc, item=item):
+                if _refused_item(exc):
+                    _ITEM_BACKOFF.failed((home, item["id"], name))
+                else:
+                    paused.add(name)
+                    _SERVICE_BACKOFF.failed(_service_key(s, name))
+
+            results = notify_done(s, job, info, log, offline_check=offline_check,
+                                  already_sent=sent | paused | waiting, on_failure=failure)
+            for name, ok in results.items():
+                if ok:
+                    sent.add(name)
+                    _SERVICE_BACKOFF.succeeded(_service_key(s, name))
             if required.issubset(sent):
                 completed_ids.add(item["id"])
             else:
