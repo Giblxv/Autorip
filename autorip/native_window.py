@@ -31,6 +31,9 @@ LOCALIZATION = {
     "windows.fileFilter.otherFiles": "Outros tipos de arquivo",
 }
 SERVER_START_TIMEOUT = 120
+SMOKE_SCRIPT_TIMEOUT = 30
+PANEL_READY_JS = ("typeof doLogin === 'function' && typeof sessionResolving !== 'undefined' "
+                  "&& sessionResolving === false")
 GEOMETRY_FILE = "window.json"
 DEFAULT_SIZE = (1280, 860)
 MIN_SIZE = (420, 560)
@@ -267,7 +270,15 @@ def run_native(smoke_report=None):
             report["title"] = window.evaluate_js("document.title")
             report["panel_found"] = bool(window.evaluate_js(
                 "Boolean(document.getElementById('jobs') && document.getElementById('hotFiles'))"))
-            report["passed"] = report["url_is_local"] and report["panel_found"]
+            # O HTML aparece mesmo com o script do painel quebrado (v0.8.116): só vale
+            # como aberto quando o script rodou e o painel terminou de procurar a sessão.
+            deadline = time.monotonic() + SMOKE_SCRIPT_TIMEOUT
+            while not (ready := bool(window.evaluate_js(PANEL_READY_JS))) and time.monotonic() < deadline:
+                time.sleep(0.25)
+            report["panel_script"] = ready
+            if not ready:
+                report["reason"] = "o script do painel não rodou até o fim"
+            report["passed"] = report["url_is_local"] and report["panel_found"] and ready
             report["stage"] = "painel carregado"
         except Exception as exc:
             report["reason"] = repr(exc)

@@ -193,6 +193,22 @@ def test_smoke_registra_painel_carregado(monkeypatch, local_server, tmp_path):
     assert webview.windows[0].options["confirm_close"] is False
 
 
+def test_smoke_reprova_painel_com_script_quebrado(monkeypatch, local_server, tmp_path):
+    """v0.8.116: o HTML carregava, mas um erro de sintaxe impedia todo o script do painel."""
+    def loads(module, func):
+        window = module.windows[0]
+        window.scripts[native_window.PANEL_READY_JS] = False
+        window.events.loaded.fire()
+        func()
+
+    monkeypatch.setattr(native_window, "load_webview", lambda: fake_webview(loads))
+    monkeypatch.setattr(native_window, "SMOKE_SCRIPT_TIMEOUT", 0)
+    report = tmp_path / "native.json"
+    assert native_window.run_native(smoke_report=str(report)) is True
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["panel_found"] is True and data["panel_script"] is False and data["passed"] is False
+
+
 def test_windows_nao_recebe_icone_png(monkeypatch, local_server):
     """System.Drawing.Icon não aceita PNG: no WinForms isso derruba o processo."""
     def user_closes(module, func):

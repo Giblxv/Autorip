@@ -1,4 +1,5 @@
-// QR contém somente a URL LAN. Senhas e tokens continuam fora do QR.
+// O QR leva a URL LAN e, no fragmento #pair=, uma sessão da conta logada que vale
+// 10 minutos até o primeiro uso. Senhas nunca vão no QR.
 let mobileQrUrl="", mobileQrObjectUrl="", mobileQrRequest=0;
 window.pendingMobileConnect=false;
 
@@ -18,7 +19,7 @@ async function renderMobileQR(request){
  mobileQrObjectUrl=URL.createObjectURL(new Blob([r.d.svg],{type:"image/svg+xml"}));
  $("mobileQr").src=mobileQrObjectUrl;$("mobileQr").style.display="block";
  $("mobileQrUrl").textContent=r.d.url;
- $("mobileQrMessage").textContent="Acesso ativo. Escaneie o QR e faça login no telefone.";
+ $("mobileQrMessage").textContent="Acesso ativo. O QR entra na sua conta pelos próximos 10 minutos: não compartilhe a imagem.";
 }
 
 async function showMobileQR(){

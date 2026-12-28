@@ -74,7 +74,10 @@ def test_fluxo_completo_pelo_painel(panel, app):  # noqa: F811
     assert request(panel, "/api/settings", headers={"X-Token": first})[0] == 200
     # Sem login, ninguém cadastra a segunda conta.
     assert post(panel, "/api/account/create", {"name": "Thomas", "password": "12345678"})[0] == 401
-    status, d = post(panel, "/api/account/create", {"name": "Thomas", "password": "12345678"}, first)
+    # Logado, ainda precisa confirmar com a própria senha (sessão esquecida não basta).
+    assert post(panel, "/api/account/create", {"name": "Thomas", "password": "12345678"}, first)[0] == 403
+    status, d = post(panel, "/api/account/create",
+                     {"name": "Thomas", "password": "12345678", "current": "12345678"}, first)
     assert status == 200 and d["accounts"] == ["Gabriel", "Thomas"] and "token" not in d
     # O computador reabre o programa e continua logado sem senha.
     status, d = post(panel, "/api/account/auto", {})
@@ -91,7 +94,8 @@ def test_fluxo_completo_pelo_painel(panel, app):  # noqa: F811
     assert json.loads(request(panel, "/api/settings", headers={"X-Token": d["token"]})[1])["_account"] == "Thomas"
 
 
-def test_primeira_conta_exige_senha_antiga_do_painel(panel, app):  # noqa: F811
+def test_primeira_conta_exige_senha_antiga_do_painel(panel, app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(server.H, "_is_loopback_client", lambda self: False)   # pela rede
     app.set_pass("senha-antiga")
     payload = {"name": "Gabriel", "password": "12345678"}
     assert post(panel, "/api/account/create", payload)[0] == 401
@@ -227,7 +231,7 @@ def test_cartao_do_trabalho_mostra_a_conta():
 
 
 def test_trocar_a_propria_senha_exige_a_atual(panel, app):  # noqa: F811
-    """Ciclo 63: a própria senha só muda com a atual; a sessão aberta continua valendo."""
+    """Ciclo 63: a própria senha só muda com a atual; quem trocou continua logado."""
     status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
     token = d["token"]
     assert post(panel, "/api/account/password", {"new": "nova-senha"})[0] == 401          # sem login
@@ -243,8 +247,11 @@ def test_trocar_a_propria_senha_exige_a_atual(panel, app):  # noqa: F811
 def test_redefinir_senha_esquecida_de_outra_conta(panel, app):  # noqa: F811
     status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
     token = d["token"]
-    post(panel, "/api/account/create", {"name": "Thomas", "password": "esqueci1"}, token)
-    status, d = post(panel, "/api/account/password", {"name": "thomas", "new": "senha-nova"}, token)
+    post(panel, "/api/account/create", {"name": "Thomas", "password": "esqueci1", "current": "12345678"}, token)
+    # Redefinir a senha esquecida de outra conta pede a senha de quem está logado.
+    assert post(panel, "/api/account/password", {"name": "thomas", "new": "senha-nova"}, token)[0] == 403
+    status, d = post(panel, "/api/account/password",
+                     {"name": "thomas", "new": "senha-nova", "current": "12345678"}, token)
     assert status == 200 and d["account"] == "Thomas"
     status, d = post(panel, "/api/account/login", {"name": "Thomas", "password": "senha-nova"})
     assert status == 200
@@ -488,7 +495,7 @@ def test_qr_vale_dez_minutos_ate_ser_usado(tmp_path):
     assert accounts.resolve(used) == "Gabriel"               # escaneado a tempo: vira sessão normal
     now[0] += 6 * 60
     assert accounts.resolve(forgotten) is None               # foto velha do QR não entra
-    now[0] += 30 * 24 * 3600
+    now[0] += 20 * 24 * 3600
     assert accounts.resolve(used) == "Gabriel"               # o celular pareado continua logado
     reopened = Accounts(str(tmp_path / "accounts.json"), clock=lambda: now[0])
     assert reopened.resolve(used) == "Gabriel" and reopened.session_count() == 2
@@ -520,11 +527,13 @@ def test_recarregar_o_pc_conta_como_um_aparelho(tmp_path):
 def test_remover_conta_pelo_painel(panel, app):  # noqa: F811
     status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
     token = d["token"]
-    post(panel, "/api/account/create", {"name": "Thomas", "password": "12345678"}, token)
+    post(panel, "/api/account/create", {"name": "Thomas", "password": "12345678", "current": "12345678"}, token)
     assert post(panel, "/api/account/remove", {"name": "Thomas"})[0] == 401
-    assert post(panel, "/api/account/remove", {"name": "Gabriel"}, token)[0] == 400   # a logada fica
+    assert post(panel, "/api/account/remove", {"name": "Thomas"}, token)[0] == 403     # falta a senha atual
+    mine = {"current": "12345678"}
+    assert post(panel, "/api/account/remove", dict(mine, name="Gabriel"), token)[0] == 400   # a logada fica
     assert request(panel, "/api/settings", headers={"X-Token": token})[0] == 200
-    status, d = post(panel, "/api/account/remove", {"name": "thomas"}, token)
+    status, d = post(panel, "/api/account/remove", dict(mine, name="thomas"), token)
     assert status == 200 and d["accounts"] == ["Gabriel"]
     assert post(panel, "/api/account/login", {"name": "Thomas", "password": "12345678"})[0] == 401
     assert Accounts(app.accounts.path).names() == ["Gabriel"]
@@ -572,3 +581,146 @@ def test_celular_nao_perde_o_pareamento_por_falha_de_rede():
     html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
     assert "(!r.ok&&r.status!==401&&!r.stale)){rememberSession(candidate)" in html
     assert "accountsError=d.accounts_error||\"\"" in html
+
+
+def test_sessao_esquecida_nao_toma_as_outras_contas(panel, app):  # noqa: F811
+    """Celular esquecido logado como Gabriel: sem a senha dele, não troca a senha do Thomas
+    (o que permitiria entrar como Thomas e depois trocar a do Gabriel)."""
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    pc = d["token"]
+    post(panel, "/api/account/create", {"name": "Thomas", "password": "thomas-01", "current": "12345678"}, pc)
+    phone = app.accounts.issue()
+    for payload in ({"name": "Thomas", "new": "invasor-1"},
+                    {"name": "Thomas", "new": "invasor-1", "current": "chute-123"},
+                    {"name": "Invasor", "password": "invasor-1"},
+                    {"name": "Invasor", "password": "invasor-1", "current": ""}):
+        path = "/api/account/password" if "new" in payload else "/api/account/create"
+        assert post(panel, path, payload, phone)[0] == 403
+    assert post(panel, "/api/account/remove", {"name": "Thomas"}, phone)[0] == 403
+    assert app.accounts.verify("Thomas", "thomas-01") == "Thomas"
+    assert app.accounts.names() == ["Gabriel", "Thomas"]
+    assert request(panel, "/api/settings", headers={"X-Token": phone})[0] == 200   # 403 não tranca o painel
+
+
+def test_trocar_a_propria_senha_desconecta_os_outros_aparelhos(panel, app):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    pc = d["token"]
+    phone = app.accounts.issue()
+    with app.lock:
+        app.tokens.add("d" * 64)                              # sessão da senha antiga do painel
+    status, d = post(panel, "/api/account/password", {"current": "12345678", "new": "nova-senha"}, pc)
+    assert status == 200 and d["removed"] == 2
+    assert request(panel, "/api/settings", headers={"X-Token": phone})[0] == 401
+    assert request(panel, "/api/settings", headers={"X-Token": "d" * 64})[0] == 401
+    assert request(panel, "/api/settings", headers={"X-Token": pc})[0] == 200
+    assert Accounts(app.accounts.path).session_count() == 1   # gravado no arquivo
+
+
+def test_redefinir_senha_de_outra_conta_nao_derruba_os_aparelhos(panel, app):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": "12345678"})
+    pc = d["token"]
+    post(panel, "/api/account/create", {"name": "Thomas", "password": "esqueci1", "current": "12345678"}, pc)
+    phone = app.accounts.issue()
+    status, d = post(panel, "/api/account/password",
+                     {"name": "Thomas", "new": "senha-nova", "current": "12345678"}, pc)
+    assert status == 200 and d["removed"] == 0
+    assert request(panel, "/api/settings", headers={"X-Token": phone})[0] == 200
+
+
+def test_sessao_sem_uso_por_30_dias_expira(tmp_path):
+    from autorip.accounts import IDLE_SECONDS
+    now = [1000.0]
+    path = str(tmp_path / "accounts.json")
+    accounts = Accounts(path, clock=lambda: now[0])
+    accounts.create("Gabriel", "12345678")
+    pc = accounts.login("Gabriel", pc=True)
+    forgotten = accounts.issue()
+    for _ in range(40):                                       # o PC usa todo dia; o celular ficou na gaveta
+        now[0] += 24 * 3600
+        assert accounts.resolve(pc) == "Gabriel"
+    assert accounts.resolve(forgotten) is None
+    assert accounts.session_count() == 1                      # a sessão vencida sai do arquivo
+    # O último uso vai para o arquivo: reabrir o programa não zera o prazo.
+    now[0] += IDLE_SECONDS - 3600
+    reopened = Accounts(path, clock=lambda: now[0])
+    assert reopened.resolve(pc) == "Gabriel"
+    now[0] += IDLE_SECONDS + 1
+    assert Accounts(path, clock=lambda: now[0]).resolve(pc) is None
+
+
+def test_sessao_antiga_sem_ultimo_uso_conta_desde_a_criacao(tmp_path):
+    """accounts.json gravado por versões anteriores não tem "last": vale a criação."""
+    from autorip.accounts import IDLE_SECONDS, _token_digest
+    path = tmp_path / "accounts.json"
+    accounts = Accounts(str(path), clock=lambda: 1000.0)
+    accounts.create("Gabriel", "12345678")
+    token = accounts.login("Gabriel")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert "last" not in data["sessions"][_token_digest(token)]
+    data["sessions"][_token_digest(token)]["last"] = "texto"   # campo estragado é ignorado
+    path.write_text(json.dumps(data), encoding="utf-8")
+    later = Accounts(str(path), clock=lambda: 1000.0 + IDLE_SECONDS + 1)
+    assert later.resolve(token) is None
+
+
+def test_painel_pede_a_senha_atual_para_mudar_contas():
+    from pathlib import Path
+    body = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+    assert 'body:JSON.stringify({name,password,current})' in body
+    assert 'body:JSON.stringify({name,current})' in body
+    assert "não precisa da atual" not in body
+    script = (Path(server.__file__).parent / "ui" / "mobile-connect.js").read_text(encoding="utf-8")
+    assert "não compartilhe a imagem" in script and "tokens continuam fora do QR" not in script
+
+
+def test_senha_antiga_do_painel_e_opcional_no_proprio_pc(panel, app):  # noqa: F811
+    """17/12: no computador do AutoRIP o primeiro acesso não pede a senha antiga do painel."""
+    app.set_pass("senha-antiga")
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": ""})
+    assert status == 200 and d["account"] == "Gabriel"
+
+
+def test_conta_sem_senha(tmp_path):
+    accounts = Accounts(str(tmp_path / "accounts.json"))
+    accounts.create("Gabriel", "")
+    accounts.create("Thomas", None)
+    assert not accounts.has_password("gabriel") and not accounts.has_password("Thomas")
+    assert accounts.verify("Gabriel", "") == "Gabriel" and accounts.verify("Gabriel", "qualquer1") is None
+    with pytest.raises(ValueError):
+        accounts.create("Jhonatan", "curta")             # com senha, ainda pelo menos 8
+    accounts.set_password("Gabriel", "12345678")
+    assert accounts.has_password("Gabriel") and accounts.verify("Gabriel", "") is None
+    accounts.set_password("Gabriel", "")                 # em branco tira a senha
+    reloaded = Accounts(str(tmp_path / "accounts.json"))
+    assert reloaded.names() == ["Gabriel", "Thomas"] and reloaded.verify("Gabriel", "") == "Gabriel"
+    assert reloaded.has_password("Ninguem")
+
+
+def test_conta_sem_senha_entra_so_no_pc(panel, app, monkeypatch):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": ""})
+    assert status == 200
+    post(panel, "/api/account/logout", {}, d["token"])
+    status, d = post(panel, "/api/account/login", {"name": "Gabriel", "password": ""})
+    assert status == 200 and d["token"]
+    monkeypatch.setattr(server.H, "_is_loopback_client", lambda self: False)
+    status, d = post(panel, "/api/account/login", {"name": "Gabriel", "password": ""})
+    assert status == 403 and "token" not in d
+
+
+def test_conta_sem_senha_muda_contas_so_no_pc(panel, app, monkeypatch):  # noqa: F811
+    status, d = post(panel, "/api/account/create", {"name": "Gabriel", "password": ""})
+    token = d["token"]
+    status, d = post(panel, "/api/account/create", {"name": "Thomas", "password": "", "current": ""}, token)
+    assert status == 200 and d["accounts"] == ["Gabriel", "Thomas"]
+    monkeypatch.setattr(server.H, "_is_loopback_client", lambda self: False)   # sessão vinda da rede
+    status, d = post(panel, "/api/account/password", {"name": "Thomas", "new": "12345678", "current": ""}, token)
+    assert status == 403 and "computador" in d["error"]
+    assert post(panel, "/api/account/remove", {"name": "Thomas", "current": ""}, token)[0] == 403
+    assert app.accounts.names() == ["Gabriel", "Thomas"]
+
+
+def test_painel_aceita_senha_em_branco():
+    from pathlib import Path
+    html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "A senha é opcional" in html and "function onThisPC()" in html
+    assert "hasPass&&!onThisPC()" in html          # senha antiga do painel só pela rede
