@@ -29,7 +29,7 @@ def resources():
 
 class AgentWindow:
     def __init__(self,root,service,auto_start=False):
-        self.root,self.service=root,service;self.revision=None;self.last_jobs=None;self.last_logs=None;self.closing=False
+        self.root,self.service=root,service;self.revision=None;self.last_jobs=None;self.known_reviews=None;self.last_logs=None;self.closing=False
         self.ui_actions=queue.SimpleQueue()
         families={name.casefold():name for name in font.families(root)}
         self.face=next((families[name.casefold()] for name in ("Segoe UI","DejaVu Sans","Liberation Sans","Arial","Nimbus Sans L","Helvetica") if name.casefold() in families),font.nametofont("TkDefaultFont").actual("family"))
@@ -132,8 +132,11 @@ class AgentWindow:
         self.tree.grid(row=0,column=0,sticky="nsew");scroll.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew")
         self.tree.tag_configure("review",foreground=P["pink"]);self.tree.tag_configure("done",foreground=P["cyan"])
         self.tree.bind("<<TreeviewSelect>>",self._job_detail)
-        self.job_detail=self.label(jobs,"Os últimos 200 registros aparecem aqui. Impressões sem confirmação exigem revisão.",9,"muted",wraplength=650,justify="left")
+        self.job_detail=self.label(jobs,"Os últimos 200 registros aparecem aqui. Clique num trabalho em revisão para dizer se ele saiu ou imprimir de novo.",9,"muted",wraplength=650,justify="left")
         self.job_detail.pack(anchor="w",fill="x",pady=(10,0))
+        self.review_actions=tk.Frame(jobs,bg=P["surface"])
+        self.review_done=self.button(self.review_actions,"Já foi impresso",lambda:self.resolve(True));self.review_done.pack(side="left",padx=(0,8))
+        self.review_again=self.button(self.review_actions,"Imprimir de novo",lambda:self.resolve(False),"yellow");self.review_again.pack(side="left")
         jobs.bind("<Configure>",lambda event:self.job_detail.configure(wraplength=max(200,event.width-40)))
         logbox=self.card(right,"Registro de eventos","yellow");logbox.grid(row=1,column=0,sticky="nsew")
         self.log_text=tk.Text(logbox,height=5,wrap="word",bg=P["paper"],fg=P["muted"],insertbackground=P["text"],bd=0,
@@ -158,6 +161,26 @@ class AgentWindow:
         if selected:
             row=next((row for row in self.current.get("jobs",[]) if str(row["id"])==selected[0]),None)
             if row:self.job_detail.configure(text=row.get("error") or f"{row['filename']} · {STATES.get(row['state'],row['state'])}")
+            if row and row["state"]=="revisao_manual":self.review_actions.pack(anchor="w",pady=(10,0))
+            else:self.review_actions.pack_forget()
+        else:self.review_actions.pack_forget()
+
+    def resolve(self,printed):
+        selected=self.tree.selection();row=next((row for row in self.current.get("jobs",[]) if selected and str(row["id"])==selected[0]),None)
+        if not row:return
+        question=(f"{row['filename']} saiu inteiro na impressora?\n\nO arquivo vai para a pasta de impressos e não será impresso de novo." if printed
+                  else f"Imprimir {row['filename']} de novo?\n\nSe a impressão anterior saiu, o filme sai em dobro. Confira a impressora e a lista do PrintExp antes.")
+        if not messagebox.askyesno("Já foi impresso" if printed else "Imprimir de novo",question,parent=self.root):return
+        for button in (self.review_done,self.review_again):button.configure(state="disabled")
+        def work():
+            try:text,failed=self.service.resolve(row["id"],printed),False
+            except Exception as exc:text,failed=core.review_message(exc),True
+            def finish():
+                for button in (self.review_done,self.review_again):button.configure(state="normal")
+                if failed:messagebox.showerror("Agente PrintExp",text,parent=self.root)
+                else:self.job_detail.configure(text=text)
+            self.ui_actions.put(finish)
+        threading.Thread(target=work,name="printexp-review",daemon=True).start()
 
     def _tick(self):
         if self.closing and self.service.closed:self.root.destroy();return
@@ -199,6 +222,9 @@ class AgentWindow:
                 if selected and selected[0] in ids:self.tree.selection_set(selected)
                 if position:self.tree.yview_moveto(position[0])
                 waiting=sum(row["state"]=="aguardando_autorizacao" for row in state["jobs"]);review=sum(row["state"]=="revisao_manual" for row in state["jobs"])
+                reviews={row["id"] for row in state["jobs"] if row["state"]=="revisao_manual"}
+                if self.known_reviews is not None and reviews-self.known_reviews:self.root.bell()
+                self.known_reviews=reviews
                 self.job_summary.configure(text=f"{len(state['jobs'])} registros · {waiting} aguardando · {review} em revisão")
                 self._job_detail()
             if state["logs"]!=self.last_logs:
@@ -267,7 +293,7 @@ class AgentWindow:
         dialog.protocol("WM_DELETE_WINDOW",dismiss);dialog.bind("<Escape>",lambda event:dismiss())
 
     def help(self):
-        messagebox.showinfo("Como usar o agente PrintExp","1. Configure o executável do PrintExp e as pastas.\n2. Teste a conexão; esse teste não imprime.\n3. Inicie o monitoramento no modo seguro.\n4. Depois de calibrar os controles, ative a impressão automática nas configurações.\n\nParar impede os próximos trabalhos e aguarda o atual. Trabalhos em revisão não são reenviados automaticamente.\n\nO agente e o PrintExp devem executar com privilégios compatíveis no Windows. A porta anunciada serve para descoberta; o agente não é um receptor TCP de PRTs.",parent=self.root)
+        messagebox.showinfo("Como usar o agente PrintExp","1. Configure o executável do PrintExp e as pastas.\n2. Teste a conexão; esse teste não imprime.\n3. Inicie o monitoramento no modo seguro.\n4. Depois de calibrar os controles, ative a impressão automática nas configurações.\n\nParar impede os próximos trabalhos e aguarda o atual. Trabalhos em revisão não são reenviados automaticamente: clique no trabalho e escolha Já foi impresso ou Imprimir de novo.\n\nO agente e o PrintExp devem executar com privilégios compatíveis no Windows. A porta anunciada serve para descoberta; o agente não é um receptor TCP de PRTs.",parent=self.root)
 
     def close(self):
         if self.closing:return

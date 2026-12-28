@@ -47,6 +47,7 @@ class EventLog(logging.Handler):
         self.setFormatter(logging.Formatter("%(asctime)s · %(levelname)s · %(message)s",datefmt="%H:%M:%S"))
 
     def emit(self,record):
+        if hasattr(record,"agent_problem"):self.service.update(error=record.agent_problem)
         self.service.message(self.format(record))
 
 
@@ -125,6 +126,17 @@ class AgentService:
 
     def test(self):
         self._submit("test","testando")
+
+    def resolve(self,job_id,printed):
+        """Decisão do operador num trabalho em revisão; vale com o monitoramento ligado ou parado."""
+        with self.lock:
+            if self.closing or self.closed:raise RuntimeError("O agente está encerrado. Abra a interface novamente.")
+            values=dict(self.values)
+        config=core.Config.load(self.path)
+        message=core.resolve_review(config,job_id,printed,self.log)
+        with self.lock:running=self.status in ("iniciando","monitorando","parando")
+        if not running:self.commands.put(("history",values))
+        return message
 
     def _submit(self,command,status):
         with self.lock:

@@ -17,7 +17,7 @@ import tempfile
 import time
 import threading
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,7 @@ from typing import Any
 if not __package__ and not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from autorip import paths as _path_helpers
+from autorip.os_errors import operator_os_error
 from autorip.printexp_network import advertise_receiver, local_ipv4s
 
 try:
@@ -54,6 +55,7 @@ _ERROR_TEXT = re.compile(r"error|erro|failed|falha", re.IGNORECASE)
 _NO_ERROR = re.compile(r"\b(?:0|no|sem|nenhum)\s+(?:errors?|erros?|falhas?)\b|\b(?:errors?|erros?|falhas?)\s*[:=]\s*0\b",
                        re.IGNORECASE)
 STATE_MAINTENANCE_WRITES = 64
+INTERRUPTED_STATES = ("carregando", "carregado", "impressao_solicitada")
 TOKEN_QUERY = 0x0008
 TOKEN_INTEGRITY_LEVEL = 25
 
@@ -238,6 +240,7 @@ class State:
     def __init__(self, path: Path, on_change=None):
         self.on_change=on_change
         self._writes_since_maintenance = 0
+        self._data_version = None
         self.connection = sqlite3.connect(path)
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute(
@@ -327,8 +330,89 @@ class State:
         if self.on_change:
             self.publish()
 
+    def recover_interrupted(self) -> list[str]:
+        """Trabalhos que a queda anterior deixou no meio: vão para revisão, com o que se sabe.
+
+        Só pode rodar com a trava de instância única na mão: qualquer estado de
+        passagem encontrado aqui é de uma execução que já morreu."""
+        rows = self.connection.execute(
+            "SELECT id, filename, state FROM jobs WHERE state IN (?, ?, ?)", INTERRUPTED_STATES).fetchall()
+        for job_id, _name, state in rows:
+            message = ("O agente parou antes de pedir esta impressão. Confira o PrintExp e, se ela não estiver lá, "
+                       "use Imprimir de novo." if state == "carregando" else
+                       "O agente parou no meio desta impressão e não sabe se ela terminou. Confira a impressora antes "
+                       "de escolher Já foi impresso ou Imprimir de novo.")
+            self.connection.execute(
+                "UPDATE jobs SET state='revisao_manual', error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (message, job_id))
+        self.connection.commit()
+        if rows and self.on_change:
+            self.publish()
+        return [row[1] for row in rows]
+
+    def changed_outside(self) -> bool:
+        """Outra conexão (a decisão do operador na janela) gravou desde a última consulta?"""
+        version = self.connection.execute("PRAGMA data_version").fetchone()[0]
+        changed = version != self._data_version
+        self._data_version = version
+        return changed
+
     def close(self) -> None:
         self.connection.close()
+
+
+def resolve_review(config: Config, job_id: int, printed: bool, log: logging.Logger) -> str:
+    """Decisão do operador sobre um trabalho em revisão manual.
+
+    ``printed``: o papel saiu, então o PRT vai para os impressos sem imprimir de
+    novo. Senão, o registro sai do banco e o monitoramento trata o arquivo como
+    um pedido novo. Só vale para quem ainda está em revisão."""
+    with closing(sqlite3.connect(config.state_db, timeout=5)) as connection:
+        row = connection.execute("SELECT filename, path, sha256, state FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None or row[3] != "revisao_manual":
+            raise ValueError("Este trabalho não está mais em revisão. Confira a lista atualizada.")
+        path = Path(row[1])
+        try:
+            same = sha256(path) == row[2]
+        except FileNotFoundError:
+            same = None
+        if printed:
+            if same:
+                destination = move_printed(path, config.printed_folder)
+                move_sidecar(path, destination, log)
+            with connection:
+                connection.execute("UPDATE jobs SET state='concluido', error=NULL, updated_at=CURRENT_TIMESTAMP "
+                                   "WHERE id=? AND state='revisao_manual'", (job_id,))
+            log.info("Marcado como impresso pelo operador: %s", row[0])
+            return f"{row[0]} foi marcado como impresso."
+        if same is None:
+            raise ValueError("O arquivo não está mais na pasta de saída. Use Reimprimir no Histórico de impressos "
+                             "do AutoRIP, ou faça o RIP de novo.")
+        if not same:
+            raise ValueError("O arquivo mudou desde a tentativa anterior; ele será tratado como um trabalho novo.")
+        with connection:
+            connection.execute("DELETE FROM jobs WHERE id=? AND state='revisao_manual'", (job_id,))
+        log.info("Nova impressão autorizada pelo operador: %s", row[0])
+        return f"{row[0]} volta para a impressão na próxima verificação."
+
+
+def folder_problem(folder: Path) -> str:
+    """Motivo pelo qual a pasta não pode ser lida agora ("" = tudo certo)."""
+    try:
+        with os.scandir(folder):
+            return ""
+    except OSError as exc:
+        reason = operator_os_error(exc) or str(exc)
+        return f"A pasta de entrada do agente não abre ({folder}). {reason}"
+
+
+def review_message(exc: BaseException) -> str:
+    """Texto da revisão para o operador; o rastreamento completo fica no log."""
+    if isinstance(exc, OSError) and not isinstance(exc, TimeoutError):
+        return operator_os_error(exc) or f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, (TimeoutError, RuntimeError, ValueError)) and str(exc).strip():
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
 
 
 class PrintExpDriver:
@@ -745,7 +829,7 @@ def process(path: Path, config: Config, state: State, driver: PrintExpDriver, lo
         log.info("Impressão confirmada: %s", destination.name)
         move_sidecar(path, destination, log)
     except Exception as exc:
-        message = f"{type(exc).__name__}: {exc}"
+        message = review_message(exc)
         if printed:
             message = ("Já foi impresso, mas o arquivo não pôde ir para a pasta de impressos. "
                        f"Mova-o você mesmo; não imprima de novo. ({message})")
@@ -775,11 +859,31 @@ def run(config: Config, log: logging.Logger, once: bool = False, stop_event=None
         settled={}                      # impressão automática: arquivos já resolvidos, sem reler
         log.info("PrintExpAgent %s iniciado", VERSION)
         log.info("Monitorando %s", config.output_folder)
+        for name in state.recover_interrupted():
+            log.warning("O agente foi interrompido durante %s; confira na revisão manual.", name)
+        problem = ""
         if on_started and not stop_event.is_set():on_started()
         with (advertise_receiver(config.printexp_port, log) if config.network_discovery and not once else nullcontext()):
             while not stop_event.is_set():
                 scan_started=tracker.clock() if tracker is not None else None
-                files=scan_prts(config.output_folder)
+                # Rede ou pen drive fora do ar: avisa uma vez e volta sozinho quando a pasta voltar.
+                now=folder_problem(config.output_folder) if not once else ""
+                files=[]
+                if not now:
+                    try:files=scan_prts(config.output_folder)
+                    except OSError as exc:
+                        if once:raise
+                        now=f"A pasta de entrada do agente falhou durante a leitura ({config.output_folder}). {operator_os_error(exc) or exc}"
+                if now!=problem:
+                    if now:log.warning("%s O monitoramento continua tentando.",now,extra={"agent_problem":now})
+                    else:log.info("A pasta de entrada do agente voltou; monitoramento normal.",extra={"agent_problem":""})
+                    problem=now
+                if now:
+                    stop_event.wait(config.poll_seconds)
+                    continue
+                if state.changed_outside():
+                    settled.clear()
+                    if on_jobs:state.publish()
                 for path,signature in tracker.ready(files,observed_at=scan_started) if tracker is not None else files:
                     if stop_event.is_set():
                         break
