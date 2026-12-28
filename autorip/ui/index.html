@@ -403,7 +403,7 @@ function renderLogin(){
  if(!$("acctInput").value&&accountNames.length===1)$("acctInput").value=accountNames[0];
  $("loginTxt").textContent=(accountsError?`⚠ ${accountsError}. `:"")+(hasAccounts?"Entre com a sua conta para usar o AutoRIP. Depois do primeiro login o computador fica logado até alguém clicar em Sair.":"Primeiro acesso: crie a sua conta (nome que vai no índice das impressões). A senha é opcional; se usar, pelo menos 8 caracteres.");
  $("dlgTitle").textContent=hasAccounts?"👤 Entrar":"👤 Criar conta";$("loginBtn").textContent=hasAccounts?"Entrar":"Criar conta";
- $("pw2box").style.display=hasAccounts?"none":"";$("pwOldBox").style.display=!hasAccounts&&hasPass&&!onThisPC()?"":"none";$("pw").placeholder=hasAccounts?"senha (em branco se a conta não tem)":"senha (opcional)"}}
+ $("pw2box").style.display=hasAccounts?"none":"";$("pwOldBox").style.display=!hasAccounts&&hasPass&&!onThisPC()?"":"none";$("pw").placeholder=hasAccounts?"senha (em branco se a conta não tem)":"senha (opcional)"}
 function onThisPC(){return["127.0.0.1","localhost","[::1]","::1"].includes(location.hostname)}
 let sessionResolving=true;
 function requireLogin(){if(!sessionResolving&&!token&&!appClosed&&!$("dlg").open)openCfg()}
