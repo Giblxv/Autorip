@@ -218,7 +218,7 @@ var
   I: Integer;
 begin
   Dir := ExpandConstant('{userappdata}\AutoRIP\');
-  SetArrayLength(Names, 19);
+  SetArrayLength(Names, 20);
   Names[0] := 'autorip.json';
   Names[1] := 'auth.json';
   Names[2] := 'hot_folders.json';
@@ -238,6 +238,7 @@ begin
   Names[16] := 'autorip.json.copia';
   Names[17] := 'registro.log';
   Names[18] := 'registro.log.1';
+  Names[19] := 'folha.json';
   Log('AutoRIP-clean-install: removing configuration files from ' + Dir);
   for I := 0 to GetArrayLength(Names) - 1 do
     DeleteFile(Dir + Names[I]);

@@ -15,7 +15,7 @@ expõe a API nova e preserva o encaixe anterior com rectpack.
 6. Exporte a prévia SVG e o planejamento JSON quando necessário.
 
 A largura máxima é 58 cm. O comprimento é calculado a partir das peças. Há até
-100 peças por planejamento, incluindo cópias. O servidor aceita um cálculo por
+300 peças por planejamento, incluindo cópias. O servidor aceita um cálculo por
 vez e responde HTTP 429 se outro estiver em andamento. Nenhum cálculo ou consulta
 adicional fica rodando em segundo plano quando o planejador está fechado.
 
@@ -23,7 +23,14 @@ O cálculo lê somente os cabeçalhos das imagens selecionadas. As fontes contin
 na hot folder e a fila de RIP permanece intacta, inclusive se estiver cheia.
 Se uma arte sair da pasta ou mudar durante a leitura, o painel pede atualização.
 O plano é uma fotografia das medidas lidas; não acompanha alterações posteriores
-nos arquivos. A composição e impressão de uma folha PRT não fazem parte desta etapa.
+nos arquivos.
+
+**Montar folha e mandar para o RIP** junta as artes do plano numa imagem PNG
+transparente, no tamanho calculado, e põe essa folha na fila. A resolução é a da
+arte mais nítida, entre 150 e 600 dpi, reduzida quando a folha passaria de 220
+milhões de pixels. O RIP não gira uma folha montada, porque ela já foi calculada
+para a largura do filme. As artes só saem da entrada (vão para os concluídos)
+quando a opção está marcada e depois que a folha entrou na fila.
 
 O SVG mostra caixas e nomes, sem incorporar os bitmaps. As posições estão em
 centímetros e o JSON conserva largura/altura da peça e sua rotação separadamente.

@@ -40,6 +40,7 @@ SOURCE_ICC_MIN_PIXELS = 4_000_000
 SOURCE_ICC_ROWS = 256
 DEFAULT_SOURCE_DPI = 300.0
 SOURCE_DPI_ASSUMED = "autorip_source_dpi_assumed"
+SHEET_KEY = "AutoRIP-Folha"          # folha já planejada para a largura do filme: não girar
 def _host_cpu_count():
     reported = max(1, os.cpu_count() or 1)
     try:
@@ -690,6 +691,8 @@ class Rip:
                     if dpi_assumed:
                         # Sinaliza ao painel que o tamanho usou o DPI padrão.
                         im.info[SOURCE_DPI_ASSUMED] = True
+                    if source.info.get(SHEET_KEY):
+                        im.info[SHEET_KEY] = True
                 finally:
                     if source is not opened and source is not im:
                         source.close()
@@ -1565,7 +1568,8 @@ class Rip:
         opaque = not has_alpha or getattr(im, "mode", "") == "RGB"   # sem nada transparente: o fundo também imprime
         try:
             rotated = False
-            if s.auto_rotate and isinstance(im, Image.Image) and im.width > 0 and im.height > 0:
+            if (s.auto_rotate and isinstance(im, Image.Image) and im.width > 0 and im.height > 0
+                    and not im.info.get(SHEET_KEY)):
                 natural_cm = width_cm if width_cm is not None else im.width / source_dpi_x * 2.54
                 ratio = (im.height / source_dpi_y) / (im.width / source_dpi_x)
                 if needs_rotation(natural_cm, natural_cm * ratio, s.max_print_width_cm):

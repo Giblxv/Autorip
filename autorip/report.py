@@ -192,6 +192,42 @@ def _parse_number(text):
         return None
 
 
+def _film(row):
+    """Largura e comprimento impressos na linha, em cm; (0, 0) sem medidas que se possam somar."""
+    width, height = _parse_number(row[4]), _parse_number(row[5])
+    if (width is None or height is None or not math.isfinite(width) or not math.isfinite(height)
+            or width <= 0 or height <= 0):
+        return 0.0, 0.0
+    return width, height
+
+
+ARTS_HEADER = ("Arte", "Observação", "Impressões", "Metros de filme", "Filme (m²)", "Custo do filme (R$)")
+
+
+def arts_csv(home, period, price_per_m2=0.0):
+    """Quanto filme cada arte gastou no mês ``AAAA-MM`` ou no dia, para cobrar o cliente.
+
+    Conta só o que foi impresso; reimpressões entram porque também gastam filme."""
+    text = month_csv(home, period) if isinstance(period, str) and len(period) == 7 else day_csv(home, period)
+    arts = {}
+    for row in list(csv.reader(io.StringIO(text.lstrip("\ufeff")), delimiter=";"))[1:]:
+        if not row[1].startswith("Impresso"):
+            continue
+        name = re.sub(r"(?i)\.prt$", "", row[2])
+        entry = arts.setdefault((name, row[7]), [0, 0.0, 0.0])
+        width, height = _film(row)
+        entry[0] += 1
+        entry[1] += height / 100
+        entry[2] += width * height / 10_000
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
+    writer.writerow(ARTS_HEADER)
+    for (name, note), (count, meters, area) in sorted(arts.items(), key=lambda item: (-item[1][2], item[0])):
+        writer.writerow((name, note, count, _number(meters), _number(area),
+                         _number(area * price_per_m2) if price_per_m2 > 0 else ""))
+    return "\ufeff" + out.getvalue()
+
+
 def month_summary(home, month):
     """Os mesmos totais de ``day_summary`` para o mês ``AAAA-MM``."""
     summary = _summary(month_csv(home, month))
@@ -208,7 +244,7 @@ def day_summary(home, day):
 
 def _summary(text):
     rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff")), delimiter=";"))[1:]
-    summary = dict(rips=0, printed=0, reprints=0, errors=0, cancelled=0, film_m2=0.0)
+    summary = dict(rips=0, printed=0, reprints=0, errors=0, cancelled=0, film_m2=0.0, film_m=0.0)
     by_account = {}
     for row in rows:
         if len(row) < 6:
@@ -217,7 +253,7 @@ def _summary(text):
         account = row[8].strip() if len(row) > 8 else ""
         if account.startswith("'"):
             account = account[1:]            # _text neutralizou um nome com cara de fórmula
-        counts = by_account.setdefault(account, {"rips": 0, "printed": 0}) if account else None
+        counts = by_account.setdefault(account, {"rips": 0, "printed": 0, "film_m": 0.0}) if account else None
         if event == "RIP":
             summary["rips"] += 1
             if counts is not None:
@@ -226,13 +262,13 @@ def _summary(text):
             summary["printed"] += 1
             if counts is not None:
                 counts["printed"] += 1
-            width, height = _parse_number(row[4]), _parse_number(row[5])
-            if (width is not None and height is not None and math.isfinite(width)
-                    and math.isfinite(height) and width > 0 and height > 0):
-                area = width * height / 10_000
-                total = summary["film_m2"] + area
-                if math.isfinite(area) and math.isfinite(total):
-                    summary["film_m2"] = total
+            width, height = _film(row)
+            total = summary["film_m2"] + width * height / 10_000
+            if math.isfinite(total):
+                summary["film_m2"] = total
+                summary["film_m"] += height / 100
+                if counts is not None:
+                    counts["film_m"] += height / 100
         elif event == "Reimpressão":
             summary["reprints"] += 1
         elif event == "Erro":
@@ -240,6 +276,9 @@ def _summary(text):
         elif event == "Cancelado":
             summary["cancelled"] += 1
     summary["film_m2"] = round(summary["film_m2"], 3)
+    summary["film_m"] = round(summary["film_m"], 2)
+    for counts in by_account.values():
+        counts["film_m"] = round(counts["film_m"], 2)
     summary["by_account"] = {name: counts for name, counts in sorted(by_account.items(), key=lambda item: item[0].casefold())
                              if counts["rips"] or counts["printed"]}
     return summary

@@ -155,6 +155,7 @@ def test_entrada_fora_do_ar_nao_impede_abrir(tmp_path, monkeypatch):
     home = tmp_path / "casa"
     home.mkdir()
     monkeypatch.setenv("AUTORIP_HOME", str(home))
+    monkeypatch.setattr(server, "DIRECT_CLOSING", False)     # outro teste pode ter fechado a janela antes
     blocker, folder = unreachable(tmp_path, "rede")
     settings = Settings()
     settings.canonicalize_folders(str(home))

@@ -6,6 +6,7 @@ import platform
 import unicodedata
 from collections import deque
 import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
+import re
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from dataclasses import asdict
@@ -17,6 +18,8 @@ from .nesting import nest_layout, utilization
 from .config import Settings
 from .config_recovery import keep_copy, load_settings
 from .event_log import EventLog
+from .keep_awake import KeepAwake
+from .sheet_compose import compose_sheet, save_sheet, sheet_dpi
 from .engine import Rip
 from .prt import read_header
 from .prints import PrintCatalog
@@ -72,6 +75,11 @@ MAX_DONE_LISTING = 60
 RECENT_ART_FILE = "artes_recentes.json"
 MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 LOW_DISK_BYTES = 3 * 1024 ** 3
+MAX_PRINTED_BATCH = 500
+LAST_SHEET_FILE = "folha.json"
+BATCH_IDLE_SECONDS = 8.0
+REQUEST_SUFFIX = ".request.json"
+MAX_SHEET_PIECES = 300
 REDO_RESERVE_BYTES = 128 * 1024 ** 2
 DISK_CHECK_SECONDS = 15.0
 PRINTED_CLEANUP_SECONDS = 3600.0
@@ -293,6 +301,42 @@ def art_warnings(info, white=True):
     return warnings
 
 
+# Cópias pela metade do próprio programa: PRT em gravação, folha, refazer, reimpressão, publicação e anexo.
+_LEFTOVER = re.compile(r"\.(?:.+\.prt|folha|redo|reprint|publish|move|trello)\.[a-z0-9_]{8}\.part", re.IGNORECASE)
+
+
+def remove_leftovers(settings):
+    """Apaga o que uma queda de energia deixou pela metade; devolve quantos arquivos e bytes.
+
+    Só pode rodar com as travas das pastas na mão e antes de a fila começar: aí nenhum
+    desses arquivos está em uso. O original de cada um continua no lugar dele."""
+    count = size = 0
+    folders = {os.path.realpath(path) for path in (settings.output_folder, settings.temp_folder, settings.hot_folder,
+                                                   os.path.join(settings.hot_folder, ".autorip_processing")) if path}
+    for folder in folders:
+        try:
+            with os.scandir(folder) as entries:
+                found = [entry for entry in entries
+                         if _LEFTOVER.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)]
+        except OSError:
+            continue
+        for entry in found:
+            with contextlib.suppress(OSError):
+                length = entry.stat(follow_symlinks=False).st_size
+                os.remove(entry.path)
+                count, size = count + 1, size + length
+    return count, size
+
+
+def _has_art(folder, limit=200):
+    """Há arte solta nesta subpasta? Olha só os primeiros itens, para não pesar em pastas enormes."""
+    try:
+        with os.scandir(folder) as entries:
+            return any(entry.name.lower().endswith(EXTS) for _, entry in zip(range(limit), entries))
+    except OSError:
+        return False
+
+
 def folder_error(folder):
     """Motivo pelo qual a pasta não pode ser usada agora ("" = tudo certo); recria a que foi apagada."""
     try:
@@ -468,6 +512,12 @@ class App:
         self.rip = Rip(self.s)
         self._watermark_cache = WatermarkCache()
         self._layout_lock = threading.Lock()
+        self._compose_lock = threading.Lock()
+        self.hot_subfolders = []
+        self.queue_done = None
+        self._batch = []
+        self._batch_started, self._batch_finished = 0.0, None
+        self._awake = KeepAwake()      # só o processador da fila usa: a trava vale para a thread dele
         self.mobile_access = None
         self.unsupported_files = []
         self.mobile_access_lock = threading.RLock()
@@ -892,7 +942,17 @@ class App:
                 if attempt < 9:
                     time.sleep(0.05)
 
-    def receive_upload(self, handler, name, width_value, note_value=""):
+    def _keep_in_hot_folder(self, path, name):
+        """Guarda a arte enviada na pasta de entrada, sem RIP, para montar uma folha depois."""
+        with self.settings_lock:
+            if self.s.auto_mode:
+                raise ValueError("Desligue o modo automático para guardar artes: com ele ligado, elas vão direto para o RIP.")
+            folder = os.path.realpath(self.s.hot_folder)
+        kept = os.path.basename(move_unique(path, folder))
+        self.log(f"Arte guardada na pasta de entrada: {kept}")
+        return {"kept": kept}
+
+    def receive_upload(self, handler, name, width_value, note_value="", keep=False):
         width = _parse_width_cm(width_value)
         note = _clean_note(note_value)
         raw_length = handler.headers.get("Content-Length", "0")
@@ -921,6 +981,12 @@ class App:
                     if message is None:
                         raise
                     raise ValueError(message) from exc   # o painel já mostra o nome do arquivo
+                if keep:
+                    os.replace(temporary, path)
+                    kept = self._keep_in_hot_folder(path, name)
+                    with contextlib.suppress(OSError):
+                        os.rmdir(folder)
+                    return kept
                 # Persista a medida ANTES de tornar a imagem visível à recuperação.
                 request = {"version": 1, "width_cm": width, "sha256": file_sha256(temporary)}
                 if note:
@@ -1076,6 +1142,7 @@ class App:
                 except OSError:
                     pass
             try:
+                self._keep_request(final, width)
                 job = self.enqueue(final, width, move_to_done=True, _reservation=reservation)
             except BaseException:
                 try:
@@ -1112,6 +1179,71 @@ class App:
 
     def plan_layout(self, data):
         """Planeja uma fotografia da hot folder sem mover ou enfileirar as artes."""
+        return self._plan_layout(data)[0]
+
+    def compose_layout(self, data):
+        """Junta as artes do planejamento numa folha só e põe essa folha na fila de RIP.
+
+        As artes continuam na pasta de entrada, a não ser que o operador peça para
+        tirá-las de lá (``archive``): aí vão para os concluídos depois da folha pronta."""
+        archive = data.get("archive", False) if isinstance(data, dict) else False
+        if type(archive) is not bool:
+            raise ValueError("A opção de tirar as artes da pasta precisa ser sim ou não.")
+        if not self._compose_lock.acquire(blocking=False):
+            raise ValueError("Já existe uma folha sendo montada. Espere ela entrar na fila.")
+        try:
+            plan, items, sources = self._plan_layout(data)
+            width, height = plan["sheet_width_cm"], plan["sheet_height_cm"]
+            dpi = sheet_dpi(items, width, height)
+            with self.settings_lock:
+                processing = os.path.join(os.path.realpath(self.s.hot_folder), ".autorip_processing")
+                done_folder = self.s.done_folder
+                reader = Rip(Settings(**asdict(self.s)))      # leitor próprio: o do RIP pode estar em uso
+            with self._reserve_admission() as reservation:
+                os.makedirs(processing, exist_ok=True)
+                pixels = width * height * (dpi / 2.54) ** 2
+                if shutil.disk_usage(processing).free < pixels * 4 + REDO_RESERVE_BYTES:
+                    raise InsufficientStorageError("Falta espaço no disco da pasta de entrada para montar a folha.")
+
+                def open_art(item):
+                    source, signature = sources[item.name]
+                    if _signature(source) != signature:
+                        raise ValueError(f"A arte {item.name} mudou durante a montagem; calcule o encaixe de novo.")
+                    return reader._load_source(source)[0]
+
+                sheet = compose_sheet(items, width, height, dpi, open_art)
+                fd, staging = tempfile.mkstemp(prefix=".folha.", suffix=".part", dir=processing)
+                try:
+                    with os.fdopen(fd, "wb") as target:
+                        save_sheet(sheet, target, dpi)
+                        target.flush()
+                        os.fsync(target.fileno())
+                    sheet.close()
+                    final = publish_unique_file(
+                        staging, os.path.join(processing, time.strftime("folha-%Y-%m-%d-%H%M.png")))
+                finally:
+                    with contextlib.suppress(OSError):
+                        os.remove(staging)
+                note = f"Folha com {len(items)} peça(s) de {len(sources)} arte(s)"
+                self._keep_request(final, width, note)
+                job = self.enqueue(final, width, move_to_done=True, _reservation=reservation, note=note)
+            left = []
+            if archive:
+                for name, (source, signature) in sources.items():
+                    try:
+                        if _signature(source) != signature:
+                            raise OSError("a arte mudou")
+                        move_unique(source, done_folder)
+                    except OSError:
+                        left.append(name)
+            self.log(f"Folha montada: {job['name']}  {width:.1f} x {height:.1f} cm, {len(items)} peça(s), {dpi} dpi")
+            return {"name": job["name"], "dpi": dpi, "pieces": len(items), "sheet_height_cm": height, "left": left}
+        except MemoryError as exc:
+            raise ValueError("Faltou memória para montar a folha. Feche outros programas ou divida em duas folhas.") from exc
+        finally:
+            self._compose_lock.release()
+
+    def _plan_layout(self, data):
         if not isinstance(data, dict):
             raise ValueError("Informe as opções e as artes da folha.")
         width = data.get("sheet_width_cm", 58)
@@ -1122,8 +1254,8 @@ class App:
         nest_layout([], width, margin, gap, rotate)
         width, margin, gap = map(float, (width, margin, gap))
         requested = data.get("items")
-        if not isinstance(requested, list) or not 1 <= len(requested) <= 100:
-            raise ValueError("Selecione de 1 a 100 peças por planejamento.")
+        if not isinstance(requested, list) or not 1 <= len(requested) <= MAX_SHEET_PIECES:
+            raise ValueError(f"Selecione de 1 a {MAX_SHEET_PIECES} peças por planejamento.")
         checked, total = [], 0
         for item in requested:
             if not isinstance(item, dict):
@@ -1133,13 +1265,13 @@ class App:
                     or safe_filename(name) != name or name.startswith(".")
                     or not name.lower().endswith(EXTS)):
                 raise ValueError("Selecione um arquivo de imagem da hot folder.")
-            if type(quantity) is not int or quantity < 1 or total + quantity > 100:
-                raise ValueError("O planejamento permite até 100 peças, contando as cópias.")
+            if type(quantity) is not int or quantity < 1 or total + quantity > MAX_SHEET_PIECES:
+                raise ValueError(f"O planejamento permite até {MAX_SHEET_PIECES} peças, contando as cópias.")
             total += quantity
             checked.append((name, _parse_width_cm(item.get("width_cm")), quantity))
         with self.settings_lock:
             folder = os.path.realpath(self.s.hot_folder)
-        items = []
+        items, sources = [], {}
         for index, (name, requested_width, quantity) in enumerate(checked):
             source = os.path.join(folder, name)
             if (os.path.commonpath((folder, os.path.realpath(source))) != folder
@@ -1154,17 +1286,38 @@ class App:
                 raise ValueError(f"Não foi possível ler as dimensões de {name}.") from exc
             if before != _signature(source):
                 raise ValueError("Uma arte mudou durante a leitura; tente novamente.")
+            sources[name] = (source, before)
             w = requested_width if requested_width is not None else min(info.width_cm, width - 2 * margin)
             h = w * info.height_cm / info.width_cm
             for copy in range(quantity):
                 items.append(LayoutItem(f"{index}:{copy}", name, "", info.width_px,
                                         info.height_px, w, h))
         packed = nest_layout(items, width, margin, gap, rotate)
-        return {"items": [item.as_dict() for item in packed], "sheet_width_cm": width,
+        plan = {"items": [item.as_dict() for item in packed], "sheet_width_cm": width,
                 "sheet_height_cm": sheet_height(packed, margin, gap),
                 "margin_cm": margin, "gap_cm": gap,
                 "utilization": utilization(packed, width, margin, gap),
                 "svg": layout_to_svg(packed, width, margin, gap)}
+        # A janela do programa não guarda nada entre aberturas: a última folha fica no disco,
+        # e o próximo planejamento (também no celular) já começa com o mesmo filme.
+        sheet = {"sheet_width_cm": width, "margin_cm": margin, "gap_cm": gap, "allow_rotation": rotate}
+        if sheet != self.last_sheet():
+            with contextlib.suppress(OSError):
+                write_json_atomic(os.path.join(self.home, LAST_SHEET_FILE), sheet)
+        return plan, packed, sources
+
+    def last_sheet(self):
+        """Medidas da última folha calculada, ou ``{}`` na primeira vez ou com o arquivo estragado."""
+        try:
+            with open(os.path.join(self.home, LAST_SHEET_FILE), encoding="utf-8") as source:
+                sheet = json.loads(source.read(4096))
+            values = [sheet[key] for key in ("sheet_width_cm", "margin_cm", "gap_cm")]
+            if (all(type(value) in (int, float) and 0 <= value <= 58 for value in values) and values[0] > 0
+                    and type(sheet["allow_rotation"]) is bool):
+                return {key: sheet[key] for key in ("sheet_width_cm", "margin_cm", "gap_cm", "allow_rotation")}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return {}
 
     def enqueue_hot_file(self, name, width_value=""):
         width = _parse_width_cm(width_value)
@@ -1180,7 +1333,35 @@ class App:
             raise FileNotFoundError("Arquivo nao encontrado na hot folder.")
         with self._reserve_admission() as reservation:
             claimed = move_unique(source, processing, os.path.basename(source))
+            self._keep_request(claimed, width)
             return self.enqueue(claimed, width, move_to_done=True, _reservation=reservation)
+
+    def _keep_request(self, path, width, note=""):
+        """Guarda ao lado da arte a largura e a observação do pedido.
+
+        Sem isso, uma queda de energia deixava a arte presa na pasta interna no modo manual,
+        ou a refazia no tamanho do arquivo em vez do tamanho pedido."""
+        info = os.stat(path, follow_symlinks=False)
+        request = {"version": 1, "width_cm": width, "size": info.st_size, "mtime_ns": info.st_mtime_ns}
+        if note:
+            request["note"] = note
+        try:
+            write_json_atomic(path + REQUEST_SUFFIX, request)
+        except OSError as exc:
+            self.log(f"Aviso: o pedido de {os.path.basename(path)} não foi gravado para recuperação ({type(exc).__name__}).")
+
+    @staticmethod
+    def _read_request(path):
+        """(largura, observação) do pedido guardado, ou ``None`` se não há ou é de outro arquivo."""
+        try:
+            info = os.stat(path, follow_symlinks=False)
+            with open(path + REQUEST_SUFFIX, encoding="utf-8") as source:
+                request = json.loads(source.read(8192))
+            if (request["version"], request["size"], request["mtime_ns"]) != (1, info.st_size, info.st_mtime_ns):
+                return None
+            return _parse_width_cm(request["width_cm"]), _clean_note(request.get("note", ""))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     def _enqueue_batch(self, sources, enqueue_one):
         """Põe várias artes na fila; para na fila cheia e conta o que ficou para trás."""
@@ -1789,6 +1970,7 @@ class App:
                     self._retry_sources[job_id] = entry
                     job["retryable"] = True
                 raise
+            self._keep_request(claimed, width_cm)
             new_job = self.enqueue(claimed, width_cm, move_to_done=True, _reservation=reservation, _recovery=True)
         self.log(f"Tentar de novo: {job['name']} voltou para a fila")
         return new_job
@@ -1854,6 +2036,25 @@ class App:
             with contextlib.suppress(Exception):
                 step()
 
+    def _close_batch(self):
+        """Fila vazia depois de várias artes: um resumo para quem deixou rodando.
+
+        Um envio do celular chega aos poucos: só depois de BATCH_IDLE_SECONDS sem nada
+        novo a fila conta como terminada."""
+        with self.lock:
+            if self._batch_finished is None or time.perf_counter() - self._batch_finished < BATCH_IDLE_SECONDS:
+                return
+            jobs, self._batch = self._batch, []
+            finished, self._batch_finished = self._batch_finished, None
+            done = sum(job.get("status") == "pronto" for job in jobs)
+            errors = sum(job.get("status") == "erro" for job in jobs)
+        if done + errors < 2:
+            return
+        seconds = int(finished - self._batch_started)
+        self.queue_done = dict(id=secrets.token_hex(4), done=done, errors=errors, seconds=seconds)
+        minutes = f"{seconds // 60} min" if seconds >= 60 else f"{seconds} s"
+        self.log(f"Fila terminada: {done} pronta(s) em {minutes}" + (f", {errors} com erro" if errors else ""))
+
     def _hold_for_output(self, item):
         """Pasta de saída fora do ar: a arte espera na fila em vez de ir para a pasta de erros."""
         with self.settings_lock:
@@ -1898,10 +2099,19 @@ class App:
         self._finish_output_use()
         return True
 
+    def _next_item(self):
+        """Próxima arte da fila; sem nenhuma, o computador volta a poder dormir."""
+        if self.q.empty():
+            with self.lock:
+                self._batch_finished = time.perf_counter() if self._batch else None
+            self._awake.release()
+        return self.q.get()
+
     def _process_queue(self):
         while True:
             self._working = self._work_output = None
-            job, path, width_cm, move = self._working = self.q.get()
+            job, path, width_cm, move = self._working = self._next_item()
+            self._awake.hold()
             if self._hold_for_output((job, path, width_cm, move)):
                 continue
             with self.lock:
@@ -1928,6 +2138,11 @@ class App:
                 self._finish_output_use()
                 continue
             self.log(f"RIP: {job['name']}")
+            with self.lock:
+                if not self._batch:
+                    self._batch_started = time.perf_counter()
+                self._batch_finished = None
+                self._batch.append(job)
             out = None
             # A entrada pode desaparecer depois de entrar na fila; essa falha nao
             # pode encerrar o unico worker e bloquear os pedidos seguintes.
@@ -2140,26 +2355,37 @@ class App:
 
     def _check_unsupported_files(self, now=None):
         """Avisa sobre PDF, PSD, CDR… largados na pasta de entrada, que antes ficavam lá em silêncio."""
-        now = time.monotonic() if now is None else now
-        if now < getattr(self, "_unsupported_check_at", 0.0):
-            return
-        self._unsupported_check_at = now + UNSUPPORTED_CHECK_SECONDS
-        with self.settings_lock:
-            folder = self.s.hot_folder
-        names = []
-        try:
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if (entry.name.lower().endswith(UNSUPPORTED_EXTS) and not entry.name.startswith((".", "~$"))
-                            and entry.is_file(follow_symlinks=False)):
-                        names.append(entry.name)
-        except OSError:
-            names = []
-        names.sort(key=str.casefold)
-        known = set(self.unsupported_files)
-        for name in [name for name in names if name not in known][:5]:
-            self.log(f"Hot folder: {name} não entra no RIP. Exporte a arte em PNG, TIFF, JPEG ou WebP.")
-        self.unsupported_files = names
+        with self._hot_listing_lock:
+            now = time.monotonic() if now is None else now
+            if now < getattr(self, "_unsupported_check_at", 0.0):
+                return
+            self._unsupported_check_at = now + UNSUPPORTED_CHECK_SECONDS
+            with self.settings_lock:
+                folder = self.s.hot_folder
+                own = {os.path.normcase(os.path.realpath(path)) for path in
+                       (self.s.done_folder, self.s.error_folder, self.s.output_folder, self.s.printed_folder) if path}
+            names, subfolders = [], []
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                            if os.path.normcase(os.path.realpath(entry.path)) not in own and _has_art(entry.path):
+                                subfolders.append(entry.name)
+                            continue
+                        if (entry.name.lower().endswith(UNSUPPORTED_EXTS) and not entry.name.startswith((".", "~$"))
+                                and entry.is_file(follow_symlinks=False)):
+                            names.append(entry.name)
+            except OSError:
+                names, subfolders = [], []
+            subfolders.sort(key=str.casefold)
+            for name in [name for name in subfolders if name not in self.hot_subfolders][:5]:
+                self.log(f"Hot folder: a pasta {name} não é lida. Tire as artes de dentro dela e solte na pasta de entrada.")
+            self.hot_subfolders = subfolders
+            names.sort(key=str.casefold)
+            known = set(self.unsupported_files)
+            for name in [name for name in names if name not in known][:5]:
+                self.log(f"Hot folder: {name} não entra no RIP. Exporte a arte em PNG, TIFF, JPEG ou WebP.")
+            self.unsupported_files = names
 
     def _check_mobile_address(self, now=None):
         now = time.monotonic() if now is None else now
@@ -2205,6 +2431,7 @@ class App:
                                ("ao observar a pasta de impressos", self._watch_printed),
                                ("na limpeza de impressos antigos", self._clean_printed),
                                ("ao conferir a pasta de entrada", self._check_unsupported_files),
+                               ("no resumo da fila", self._close_batch),
                                ("ao conferir o acesso pelo celular", self._check_mobile_address)):
                 try:
                     step()
@@ -2247,19 +2474,30 @@ class App:
         for hot_folder, processing_folder in processing_folders:
             if not os.path.isdir(processing_folder):
                 continue
-            for n in sorted(os.listdir(processing_folder)):
+            names = sorted(os.listdir(processing_folder))
+            present = set(names)
+            for n in names:
                 p = os.path.join(processing_folder, n)
+                art = n.removesuffix(REQUEST_SUFFIX)
+                if art != n and art not in present:          # a arte já foi arquivada: o pedido acabou
+                    with contextlib.suppress(OSError):
+                        os.remove(p)
+                    continue
                 if (not n.lower().endswith(EXTS) or os.path.islink(p) or not os.path.isfile(p)
                         or _source_key(p) in queued_sources or _source_key(p) in pending_archives):
                     continue
                 has_marker = os.path.lexists(p + ".autorip.json")
-                if not has_marker and (not auto or not accepting):
+                if not has_marker and (not accepting or not auto and self._read_request(p) is None):
                     continue
                 recovery_candidates.append(p)
         for p, _ in _stable_files(recovery_candidates, wait=0.5):
-            if not self._recover_marked_source(p, settings) and auto:
+            if not self._recover_marked_source(p, settings):
+                request = self._read_request(p)
+                if request is None and not auto:
+                    continue
+                width, note = request or (None, "")
                 try:
-                    self.enqueue(p, move_to_done=True, _recovery=True)
+                    self.enqueue(p, width, move_to_done=True, _recovery=True, note=note)
                 except QueueFullError:
                     continue
         if auto and self._has_capacity() and not self._folder_blocked("output_folder"):
@@ -2481,6 +2719,37 @@ class App:
         with self.lock:
             self._printed_by_panel.add(os.path.basename(moved))
         self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm, note=note)
+
+    def print_first(self, name):
+        """Passa um PRT para a frente da fila: o painel e o agente seguem a ordem de chegada."""
+        with self.print_lock:
+            target = self._print_file(name)
+            with self.settings_lock:
+                folder = self.s.output_folder
+            times = []
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.name.lower().endswith(".prt") and entry.is_file(follow_symlinks=False):
+                        times.append(entry.stat(follow_symlinks=False).st_mtime_ns)
+            first = min(times)
+            if os.stat(target).st_mtime_ns > first or times.count(first) > 1:
+                os.utime(target, ns=(first - 1_000_000_000, first - 1_000_000_000))
+        self.log(f"Fila de impressão: {os.path.basename(target)} passou para a frente")
+        return {"name": os.path.basename(target)}
+
+    def mark_all_printed(self, names):
+        """Marca como impressos os PRTs que estavam na tela; os que chegaram depois ficam."""
+        if (not isinstance(names, list) or not 1 <= len(names) <= MAX_PRINTED_BATCH
+                or not all(isinstance(name, str) and name for name in names)):
+            raise ValueError("Informe os PRTs que já foram impressos.")
+        done, left = 0, []
+        for name in dict.fromkeys(names):
+            try:
+                self.mark_printed(name)
+                done += 1
+            except (OSError, ValueError):
+                left.append(name)                 # sumiu, mudou de lugar ou está aberto no PrintExp
+        return {"done": done, "left": left}
 
     def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None, note="", operator=None):
         """Registra no relatório mensal; um disco cheio não pode parar a produção.
@@ -3258,6 +3527,7 @@ class H(BaseHTTPRequestHandler):
                                     queue_used=queue_used, queue_limit=MAX_PENDING_JOBS, queue_eta=queue_eta,
                                     queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
                                     unsupported=APP.unsupported_files[:20],
+                                    hot_subfolders=APP.hot_subfolders[:20], queue_done=APP.queue_done,
                                     folder_problems=APP.folder_problems, config_notice=APP.config_notice,
                                     ai_providers=getattr(APP,"ai_provider_summary",[]),
                                     account=APP.accounts.current(), accounts=APP.accounts.names(),
@@ -3280,12 +3550,18 @@ class H(BaseHTTPRequestHandler):
         query = parse_qs(u.query)
         month = query.get("month", [""])[0]
         day = month or query.get("day", [time.strftime("%Y-%m-%d")])[0]
+        by_art = query.get("by", [""])[0] == "arte"
         try:
-            body = (report.month_csv if month else report.day_csv)(APP.home, day).encode("utf-8")
+            if by_art:
+                with APP.settings_lock:
+                    price = APP.s.film_price_per_m2
+                body = report.arts_csv(APP.home, day, price).encode("utf-8")
+            else:
+                body = (report.month_csv if month else report.day_csv)(APP.home, day).encode("utf-8")
             # Sem ?day= vale o dia do computador do AutoRIP (o mesmo que grava o relatório),
             # não o do celular: o nome do arquivo diz qual dia veio.
             return self._send(200, body, "text/csv; charset=utf-8",
-                              headers={"Content-Disposition": f'attachment; filename="autorip-{day}.csv"'})
+                              headers={"Content-Disposition": f'attachment; filename="autorip-{"artes-" if by_art else ""}{day}.csv"'})
         except (ValueError, OSError) as exc:
             return self._send(400, {"error": str(exc)})
 
@@ -3321,6 +3597,9 @@ class H(BaseHTTPRequestHandler):
 
     def _get_error_files(self, u):
         return self._send(200, APP.list_error_files(), conditional=True)
+
+    def _get_layout_last(self, u):
+        return self._send(200, APP.last_sheet())
 
     def _get_hot_files(self, u):
         return self._send(200, APP.list_hot_files(), conditional=True)
@@ -3392,6 +3671,7 @@ class H(BaseHTTPRequestHandler):
         "/api/done-files": _get_done_files,
         "/api/error-files": _get_error_files,
         "/api/hot-files": _get_hot_files,
+        "/api/layout/last": _get_layout_last,
         "/api/thumb": _get_thumb,
         "/api/brand-logo": _get_brand_logo,
         "/api/settings": _get_settings,
@@ -3503,6 +3783,9 @@ class H(BaseHTTPRequestHandler):
         finally:
             APP._layout_lock.release()
         return self._send(200, result)
+
+    def _post_layout_compose(self, u):
+        return self._send(202, APP.compose_layout(self._json(max_bytes=64 * 1024)))
 
     def _post_auto(self, u):
         on = self._json().get("on")
@@ -3664,7 +3947,8 @@ class H(BaseHTTPRequestHandler):
         name = safe_filename(q.get("name", ["arte.png"])[0])
         if not name.lower().endswith(EXTS):
             return self._send(400, {"error": "formato nao suportado"})
-        job = APP.receive_upload(self, name, q.get("width", [""])[0], q.get("note", [""])[0])
+        job = APP.receive_upload(self, name, q.get("width", [""])[0], q.get("note", [""])[0],
+                                 keep=q.get("keep", [""])[0] == "1")
         return self._send(202, job)
 
     def _post_login(self, u):
@@ -3705,6 +3989,15 @@ class H(BaseHTTPRequestHandler):
 
     def _post_prints_printed(self, u):
         APP.mark_printed(self._json().get("name", "")); return self._send(200, {"ok": True})
+
+    def _post_prints_first(self, u):
+        name = self._json(max_bytes=8192).get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError("Informe o PRT.")
+        return self._send(200, APP.print_first(name))
+
+    def _post_prints_printed_all(self, u):
+        return self._send(200, APP.mark_all_printed(self._json(max_bytes=256 * 1024).get("names")))
 
     def _post_prints_reprint(self, u):
         return self._send(200, APP.reprint(self._json(max_bytes=2048).get("name", "")))
@@ -3767,6 +4060,7 @@ class H(BaseHTTPRequestHandler):
         "/api/printexp/discover": _post_printexp_network,
         "/api/printexp/check": _post_printexp_network,
         "/api/layout/plan": _post_layout_plan,
+        "/api/layout/compose": _post_layout_compose,
         "/api/auto": _post_auto,
         "/api/open-folder": _post_open_folder,
         "/api/update/install": _post_update_install,
@@ -3789,6 +4083,8 @@ class H(BaseHTTPRequestHandler):
         "/api/logout": _post_logout,
         "/api/setpass": _post_setpass,
         "/api/prints/printed": _post_prints_printed,
+        "/api/prints/first": _post_prints_first,
+        "/api/prints/printed-all": _post_prints_printed_all,
         "/api/prints/reprint": _post_prints_reprint,
         "/api/prints/delete": _post_prints_delete,
         "/api/agent": _post_agent,
@@ -3883,7 +4179,11 @@ def serve(port=8765, open_browser=True, status_callback=None):
             output_locks.append(ProcessLock(os.path.join(initial.output_folder, ".autorip.output.lock")).acquire())
         except OSError:
             missing.add("output_folder")
+        leftovers = (0, 0) if missing else remove_leftovers(initial)
         APP = App()
+        if leftovers[0]:
+            APP.log(f"Limpeza: {leftovers[0]} arquivo(s) pela metade de quando o programa foi interrompido "
+                    f"({leftovers[1] / 1048576:.0f} MB liberados).")
         if notice:
             APP.config_notice = notice
             APP.log("ERRO: " + notice)

@@ -420,7 +420,7 @@ def test_resumo_do_dia(tmp_path):
     report.record(home, "Reimpressão", "a.PRT", "a-1.PRT", now=now)
     report.record(home, "RIP", "ontem.png", now=now - 86400)
     summary = report.day_summary(home, "2026-12-08")
-    assert summary == dict(day="2026-12-08", rips=2, printed=3, reprints=1, errors=0, cancelled=0, film_m2=0.8, by_account={})
+    assert summary == dict(day="2026-12-08", rips=2, printed=3, reprints=1, errors=0, cancelled=0, film_m2=0.8, film_m=1.5, by_account={})
     assert report.day_summary(home, "2026-12-01")["rips"] == 0
     with pytest.raises(ValueError):
         report.day_summary(home, "../x")
@@ -490,9 +490,9 @@ def test_resumo_do_dia_por_conta(tmp_path):
     report.record(home, "RIP", "f.png", now=now, operator="=Formula")
     summary = report.day_summary(home, "2026-12-08")
     assert summary["rips"] == 5 and summary["printed"] == 1
-    assert summary["by_account"] == {"=Formula": {"rips": 1, "printed": 0},
-                                     "Gabriel": {"rips": 1, "printed": 1},
-                                     "Thomas": {"rips": 2, "printed": 0}}
+    assert summary["by_account"] == {"=Formula": {"rips": 1, "printed": 0, "film_m": 0},
+                                     "Gabriel": {"rips": 1, "printed": 1, "film_m": 1},
+                                     "Thomas": {"rips": 2, "printed": 0, "film_m": 0}}
 
 
 def test_linhas_antes_da_coluna_conta_continuam_no_relatorio(tmp_path):

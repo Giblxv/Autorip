@@ -219,3 +219,6 @@ main>section>.card:nth-child(n+3){--d:200ms}main>section:nth-child(2)>.card:nth-
 #cfgSearch{width:100%;margin-bottom:6px}
 #grid [hidden]{display:none!important}
 .cfg-hint{display:block;font-size:12px;color:var(--muted)}
+.sheet-compose{display:grid;gap:12px;justify-items:start;margin:14px 0}.sheet-compose[hidden]{display:none}
+#pqAll{margin-bottom:10px}
+#uploadSelection small{display:block;font-size:13px;color:var(--muted)}#uploadSelection .upload-warning{font-weight:700;color:#fbbf24}

@@ -87,6 +87,7 @@ def test_arquivo_que_nao_entra_no_rip_e_avisado_uma_vez(panel, app):  # noqa: F8
 
 def mobile(app, addresses):
     found = [{"address": address, "interface": "Wi-Fi"} for address in addresses]
+    app._mobile_check_at = float("inf")       # só o teste chama follow: o observador do app chegaria antes
     app.mobile_access = MobileAccess(SimpleNamespace(server_address=("127.0.0.1", 8766)), None,
                                      discover=lambda: found, server_factory=FakeServer)
     app.apply_settings({"mobile_enabled": True, "mobile_host": "192.168.1.20"})
