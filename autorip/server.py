@@ -1,7 +1,9 @@
 """Painel local do AutoRIP: servidor HTTP (127.0.0.1) + fila de jobs + modo automatico + senha."""
+import contextlib
 import ipaddress
 import socket
 import platform
+import unicodedata
 from collections import deque
 import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -32,6 +34,7 @@ from .http_request import (MAX_JSON_DEPTH, MAX_REQUEST_HEADER_BYTES, MAX_REQUEST
 from .journal import (INFO_FIELDS, SOURCE_DPI_FIELDS, marked_output, never_published, new_print_id, reconcile,
                       require_same_source, write_output_metadata)
 from .net_safety import is_loopback_host
+from .os_errors import operator_os_error
 from .redaction import _redact_diagnostic_log
 from .server_metrics import ServerMetrics
 from .sessions import MAX_SESSIONS, SESSION_IDLE_SECONDS, SessionTokens  # noqa: F401
@@ -50,6 +53,11 @@ MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
 DUPLICATE_WINDOW_SECONDS = 24 * 3600
 MAX_RECENT_ART = 500
+MOBILE_ADDRESS_CHECK_SECONDS = 30.0
+UNSUPPORTED_CHECK_SECONDS = 10.0
+UNSUPPORTED_EXTS = (".pdf", ".psd", ".psb", ".ai", ".eps", ".cdr", ".svg", ".gif", ".bmp", ".heic", ".heif", ".avif",
+                    ".zip", ".rar", ".7z")
+MAX_LOG_BYTES = 5 * 1024 * 1024
 MAX_DONE_LISTING = 60
 RECENT_ART_FILE = "artes_recentes.json"
 MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
@@ -62,6 +70,7 @@ MAX_STATE_HISTORY = 12
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
 MAX_PRINTED_HISTORY = 40
+MAX_SEARCH_SECONDS = 4.0
 PRINTED_SCAN_SECONDS = 30.0
 SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key")
 
@@ -102,6 +111,20 @@ def _clean_note(value):
     if len(text) > MAX_NOTE_LENGTH:
         raise ValueError(f"A observação pode ter no máximo {MAX_NOTE_LENGTH} caracteres.")
     return text
+
+
+def _fold(text):
+    """Sem acento e sem maiúsculas: "sao" acha "São"."""
+    return "".join(ch for ch in unicodedata.normalize("NFD", str(text)) if not unicodedata.combining(ch)).casefold()
+
+
+def _search_words(query):
+    return _fold(query if isinstance(query, str) else "")[:120].split()
+
+
+def _matches(words, *texts):
+    haystack = _fold(" ".join(str(text) for text in texts if text))
+    return all(word in haystack for word in words)
 
 
 def _marker_operator(marker):
@@ -405,6 +428,7 @@ class App:
         self._watermark_cache = WatermarkCache()
         self._layout_lock = threading.Lock()
         self.mobile_access = None
+        self.unsupported_files = []
         self.mobile_access_lock = threading.RLock()
         # O worker de integrações pode estar aguardando o próximo polling;
         # um evento próprio permite acordá-lo durante o encerramento do painel.
@@ -524,6 +548,12 @@ class App:
             busy = sum(job.get("status") in ("processando", "pausando", "cancelando") for job in self.jobs)
         if busy:
             raise UpdateBusyError("Há um RIP em andamento. Espere terminar (ou pause a fila) e clique em Atualizar de novo.")
+        with self.lock:
+            receiving = bool(self._admission_reservations)
+        if receiving:
+            raise UpdateBusyError("Uma arte está sendo recebida. Espere o envio terminar e clique em Atualizar de novo.")
+        if self.printexp_send_lock.locked():
+            raise UpdateBusyError("Um trabalho está sendo enviado ao PrintExp. Espere terminar e clique em Atualizar de novo.")
         if not updater.install_staged(offer, self.home, log=self.log):
             self.update_offer = None
             raise RuntimeError("O instalador baixado não confere mais; ele será baixado de novo.")
@@ -897,12 +927,15 @@ class App:
         self.log(f"Pasta de erros: {safe_filename(name)} voltou para a fila")
         return job
 
-    def list_done_files(self, limit=MAX_DONE_LISTING):
+    def list_done_files(self, limit=MAX_DONE_LISTING, query=""):
         """Artes já processadas (pasta de concluídos), mais recentes primeiro, para refazer em outro tamanho."""
         with self.settings_lock:
             folder = os.path.realpath(self.s.done_folder)
         with self._hot_listing_lock:
             files = self._scan_hot_files(folder, with_file=True)
+        words = _search_words(query)
+        if words:
+            files = [item for item in files if _matches(words, item.get("file") or item["name"])]
         files.sort(key=lambda item: item["mtime"], reverse=True)
         return files[:limit]
 
@@ -1635,8 +1668,38 @@ class App:
         self._finish_output_use()
 
     def _worker(self):
+        """Único processador da fila: uma falha inesperada encerra o trabalho, nunca o processador."""
         while True:
-            job, path, width_cm, move = self.q.get()
+            self._working = None
+            try:
+                self._process_queue()
+            except Exception as error:
+                if self._working is None:                   # a própria fila falhou
+                    raise
+                with contextlib.suppress(Exception):
+                    traceback.print_exc()
+                self._rescue_job(*self._working, error)
+
+    def _rescue_job(self, job, path, _width_cm, _move, error):
+        published = self._work_output         # PRT já publicado: anunciar erro faria a arte ser impressa duas vezes
+        self.log(f"ERRO {job['name']}: falha inesperada ({type(error).__name__}); a fila continua."
+                 + (" O PRT já estava pronto." if published else " A arte ficou guardada para a próxima abertura."))
+        with self.lock:
+            if published:
+                job.update(progress=1.0, out=published)
+                job.pop("eta", None)
+            else:
+                job["error"] = (operator_os_error(error)
+                                or "Falha inesperada; reabra o AutoRIP para tentar esta arte de novo.")
+        for step in (lambda: self._release_source(path, job, {"status": "pronto" if published else "erro"}),
+                     self._finish_output_use):
+            with contextlib.suppress(Exception):
+                step()
+
+    def _process_queue(self):
+        while True:
+            self._working = self._work_output = None
+            job, path, width_cm, move = self._working = self.q.get()
             with self.lock:
                 control = self.job_controls.get(job["id"])
                 if control is None or not control["queued"]:
@@ -1717,7 +1780,7 @@ class App:
                 info = rip.process(path, out, width_cm, progress=prog,
                                    before_publish=before_publish, control=control_check,
                                    source_ready=source_preview.capture)
-                out = info.pop("output_path")
+                out = self._work_output = info.pop("output_path")
             except JobPaused:
                 source_preview.close()
                 remove_archive_marker(path)
@@ -1748,7 +1811,7 @@ class App:
                     except OSError as marker_error:
                         self.log(f"Aviso: falha ao gravar marcador de recuperação ({type(marker_error).__name__}).")
                 with self.lock:
-                    job["error"] = (operator_image_error(e) or str(e))[:500]
+                    job["error"] = (operator_image_error(e) or operator_os_error(e) or str(e))[:500]
                 self.log(f"ERRO {job['name']}: {type(e).__name__}: {e}")
                 self._report("Erro", job["name"], seconds=None if rip_started is None else time.monotonic() - rip_started,
                              note=job.get("note", ""), operator=job.get("operator", ""))
@@ -1864,6 +1927,55 @@ class App:
                     if self._integration_stopped_at is None:
                         self._integration_stopped_at = time.monotonic()
 
+    def _check_unsupported_files(self, now=None):
+        """Avisa sobre PDF, PSD, CDR… largados na pasta de entrada, que antes ficavam lá em silêncio."""
+        now = time.monotonic() if now is None else now
+        if now < getattr(self, "_unsupported_check_at", 0.0):
+            return
+        self._unsupported_check_at = now + UNSUPPORTED_CHECK_SECONDS
+        with self.settings_lock:
+            folder = self.s.hot_folder
+        names = []
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if (entry.name.lower().endswith(UNSUPPORTED_EXTS) and not entry.name.startswith((".", "~$"))
+                            and entry.is_file(follow_symlinks=False)):
+                        names.append(entry.name)
+        except OSError:
+            names = []
+        names.sort(key=str.casefold)
+        known = set(self.unsupported_files)
+        for name in [name for name in names if name not in known][:5]:
+            self.log(f"Hot folder: {name} não entra no RIP. Exporte a arte em PNG, TIFF, JPEG ou WebP.")
+        self.unsupported_files = names
+
+    def _check_mobile_address(self, now=None):
+        now = time.monotonic() if now is None else now
+        if now < getattr(self, "_mobile_check_at", 0.0):
+            return
+        self._mobile_check_at = now + MOBILE_ADDRESS_CHECK_SECONDS
+        if self.mobile_access is not None:
+            self.follow_mobile_address()
+
+    def follow_mobile_address(self):
+        """O roteador trocou o IPv4 do PC: reabre o acesso do celular no endereço novo."""
+        with self.mobile_access_lock:
+            manager, saved = self.mobile_access, self.s.mobile_host
+            if manager is None or not self.s.mobile_enabled or not saved:
+                return False
+            try:
+                host = manager.follow(saved)
+            except ValueError as exc:
+                self.log(f"Acesso pelo celular: {exc}")
+                return False
+            if not host:
+                return False
+            if host != saved:
+                self.apply_settings({"mobile_host": host})
+                self.log(f"Acesso pelo celular: o endereço deste computador mudou para {host}. Leia o QR Code de novo no celular.")
+            return True
+
     def _wake_message(self, active, poll_seconds):
         return "Hot folder: " + ("eventos do sistema ativos (reação imediata)" if active
                                  else f"verificação a cada {max(0.5, poll_seconds):g} s")
@@ -1892,6 +2004,14 @@ class App:
                 self._clean_printed()
             except Exception as e:
                 self.log(f"Falha na limpeza de impressos antigos: {type(e).__name__}: {e}")
+            try:
+                self._check_unsupported_files()
+            except Exception as e:
+                self.log(f"Falha ao conferir a pasta de entrada: {type(e).__name__}: {e}")
+            try:
+                self._check_mobile_address()
+            except Exception as e:
+                self.log(f"Falha ao conferir o acesso pelo celular: {type(e).__name__}: {e}")
             with self.settings_lock:
                 poll_seconds = self.s.poll_seconds
                 hot_folder = self.s.hot_folder
@@ -2185,8 +2305,12 @@ class App:
         result["name"] = os.path.basename(f)
         return result
 
-    def list_printed(self, limit=MAX_PRINTED_HISTORY):
-        """Últimos PRTs marcados como impressos (mais recentes primeiro), para reimprimir."""
+    def list_printed(self, limit=MAX_PRINTED_HISTORY, query=""):
+        """Últimos PRTs marcados como impressos (mais recentes primeiro), para reimprimir.
+
+        ``query`` procura em toda a pasta (nome, observação e conta), não só nos últimos."""
+        words = _search_words(query)
+        deadline = time.monotonic() + MAX_SEARCH_SECONDS
         with self.settings_lock:
             folder = self.s.printed_folder
         rows = []
@@ -2206,8 +2330,12 @@ class App:
         rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
         result = []
         for mtime_ns, name, path, size in rows:
-            if len(result) >= limit:
+            if len(result) >= limit or (words and time.monotonic() > deadline):
                 break
+            if words and not _matches(words, name):
+                metadata = self._load_output_metadata(path)
+                if not _matches(words, name, metadata.get("note"), metadata.get("operator")):
+                    continue
             try:
                 size_cm = self._read_output_metadata(path)
                 if size_cm is None:
@@ -2871,7 +2999,7 @@ class H(BaseHTTPRequestHandler):
             if APP is not None:
                 APP.log(f"Painel: falha em GET {urlparse(self.path).path} ({type(exc).__name__})")
             traceback.print_exc()
-            return self._send(500, {"error": "Falha interna; veja o log do AutoRIP."})
+            return self._send(500, {"error": operator_os_error(exc) or "Falha interna; veja o log do AutoRIP."})
         finally:
             SERVER_METRICS.end()
 
@@ -2924,6 +3052,7 @@ class H(BaseHTTPRequestHandler):
                                     icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
                                     queue_used=queue_used, queue_limit=MAX_PENDING_JOBS, queue_eta=queue_eta,
                                     queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
+                                    unsupported=APP.unsupported_files[:20],
                                     ai_providers=getattr(APP,"ai_provider_summary",[]),
                                     account=APP.accounts.current(), accounts=APP.accounts.names(),
                                     update=APP.update_summary()),
@@ -2942,9 +3071,11 @@ class H(BaseHTTPRequestHandler):
             return self._send(400, {"error": f"Não foi possível ler o PRT: {exc}"})
 
     def _get_report(self, u):
-        day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
+        query = parse_qs(u.query)
+        month = query.get("month", [""])[0]
+        day = month or query.get("day", [time.strftime("%Y-%m-%d")])[0]
         try:
-            body = report.day_csv(APP.home, day).encode("utf-8")
+            body = (report.month_csv if month else report.day_csv)(APP.home, day).encode("utf-8")
             # Sem ?day= vale o dia do computador do AutoRIP (o mesmo que grava o relatório),
             # não o do celular: o nome do arquivo diz qual dia veio.
             return self._send(200, body, "text/csv; charset=utf-8",
@@ -2958,17 +3089,20 @@ class H(BaseHTTPRequestHandler):
             "Content-Disposition": f'attachment; filename="autorip-diagnostico-{time.strftime("%Y-%m-%d-%H%M")}.json"'})
 
     def _get_report_summary(self, u):
-        day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
+        query = parse_qs(u.query)
+        month = query.get("month", [""])[0]
         try:
-            return self._send(200, report.day_summary(APP.home, day))
+            if month:
+                return self._send(200, report.month_summary(APP.home, month))
+            return self._send(200, report.day_summary(APP.home, query.get("day", [time.strftime("%Y-%m-%d")])[0]))
         except (ValueError, OSError) as exc:
             return self._send(400, {"error": str(exc)})
 
     def _get_prints_history(self, u):
-        return self._send(200, APP.list_printed(), conditional=True)
+        return self._send(200, APP.list_printed(query=parse_qs(u.query).get("q", [""])[0]), conditional=True)
 
     def _get_done_files(self, u):
-        return self._send(200, APP.list_done_files(), conditional=True)
+        return self._send(200, APP.list_done_files(query=parse_qs(u.query).get("q", [""])[0]), conditional=True)
 
     def _get_error_files(self, u):
         return self._send(200, APP.list_error_files(), conditional=True)
@@ -3186,7 +3320,7 @@ class H(BaseHTTPRequestHandler):
         except FileNotFoundError as exc:
             return self._send(404, {"error": str(exc)})
         except (OSError, RuntimeError) as exc:
-            return self._send(500, {"error": str(exc)})
+            return self._send(500, {"error": operator_os_error(exc) or str(exc)})
         self._send(202, {"ok": True, "version": version,
                          "message": f"Instalando o AutoRIP {version}. O programa fecha e abre de novo sozinho."})
         threading.Thread(target=_close_for_update, daemon=True).start()
@@ -3450,7 +3584,7 @@ class H(BaseHTTPRequestHandler):
         except QueueFullError as e:
             return self._send(429, {"error": str(e)})
         except FileNotFoundError as e:
-            return self._send(404, {"error": str(e)})
+            return self._send(404, {"error": operator_os_error(e) or str(e)})
         except InsufficientStorageError as e:
             return self._send(507, {"error": str(e)})
         except OverflowError as e:
@@ -3463,7 +3597,7 @@ class H(BaseHTTPRequestHandler):
             raise
         except Exception as e:
             SERVER_METRICS.internal_error()
-            traceback.print_exc(); return self._send(500, {"error": str(e)})
+            traceback.print_exc(); return self._send(500, {"error": operator_os_error(e) or str(e)})
 
 
 def _can_close_idle_browser(app):
@@ -3560,7 +3694,8 @@ def serve(port=8765, open_browser=True, status_callback=None):
         try:
             APP.mobile_access.enable(APP.s.mobile_host)
         except ValueError as exc:
-            APP.log(str(exc))
+            if not APP.follow_mobile_address():
+                APP.log(str(exc))
     LAST_CLIENT_SEEN = time.monotonic()
     display_host = os.environ.get("AUTORIP_PUBLIC_HOST", bind_host)
     url = f"http://{display_host}:{srv.server_address[1]}/"
@@ -3855,10 +3990,22 @@ def run_direct():
     root.mainloop()
 
 
+def open_log(path):
+    """Registro do .exe sem console: qualquer nome de arquivo cabe nele e o tamanho é limitado.
+
+    Sem codificação definida, o Windows usa a do sistema e um emoji no nome da arte
+    fazia o próprio registro do erro falhar."""
+    try:
+        if os.path.getsize(path) > MAX_LOG_BYTES:
+            os.replace(path, path + ".1")
+    except OSError:
+        pass                                                  # ainda não existe ou está aberto em outro programa
+    return open(path, "a", buffering=1, encoding="utf-8", errors="backslashreplace")
+
+
 def main():
     if sys.stdout is None:                                    # .exe sem console
-        lf = open(os.path.join(home_dir(), "autorip.log"), "a", buffering=1)
-        sys.stdout = sys.stderr = lf
+        sys.stdout = sys.stderr = open_log(os.path.join(home_dir(), "autorip.log"))
     headless = "--headless" in sys.argv or "--no-browser" in sys.argv
     if "--native-smoke" in sys.argv:
         from .native_window import run_native
