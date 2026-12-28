@@ -25,6 +25,7 @@ from typing import Any
 if not __package__ and not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from autorip import paths as _path_helpers
+from autorip.keep_awake import KeepAwake
 from autorip.os_errors import operator_os_error
 from autorip.printexp_network import advertise_receiver, local_ipv4s
 
@@ -361,15 +362,41 @@ class State:
         self.connection.close()
 
 
+WAITING = "aguardando_autorizacao"
+
+
+def open_waiting(config: Config, job_id: int, driver, log: logging.Logger) -> str:
+    """Abre no PrintExp um PRT que espera autorização, sem mandar imprimir.
+
+    O operador confere na tela e imprime por lá; o registro continua esperando
+    até ele dizer que saiu."""
+    with closing(sqlite3.connect(config.state_db, timeout=5)) as connection:
+        row = connection.execute("SELECT filename, path, sha256, state FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None or row[3] != WAITING:
+        raise ValueError("Este trabalho não está mais esperando. Confira a lista atualizada.")
+    path = Path(row[1])
+    try:
+        if sha256(path) != row[2]:
+            raise ValueError("O arquivo mudou; espere o agente registrar a versão nova.")
+    except FileNotFoundError:
+        raise ValueError("O arquivo não está mais na pasta de saída.") from None
+    driver.connect()
+    driver.open_job(path)
+    log.info("Aberto no PrintExp a pedido do operador, sem imprimir: %s", row[0])
+    return f"{row[0]} está aberto no PrintExp."
+
+
 def resolve_review(config: Config, job_id: int, printed: bool, log: logging.Logger) -> str:
     """Decisão do operador sobre um trabalho em revisão manual.
 
     ``printed``: o papel saiu, então o PRT vai para os impressos sem imprimir de
     novo. Senão, o registro sai do banco e o monitoramento trata o arquivo como
-    um pedido novo. Só vale para quem ainda está em revisão."""
+    um pedido novo. Só vale para quem ainda está em revisão, ou, no caso de
+    ``printed``, também para quem espera autorização e foi impresso à mão."""
     with closing(sqlite3.connect(config.state_db, timeout=5)) as connection:
         row = connection.execute("SELECT filename, path, sha256, state FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if row is None or row[3] != "revisao_manual":
+        allowed = ("revisao_manual", WAITING) if printed else ("revisao_manual",)
+        if row is None or row[3] not in allowed:
             raise ValueError("Este trabalho não está mais em revisão. Confira a lista atualizada.")
         path = Path(row[1])
         try:
@@ -382,7 +409,7 @@ def resolve_review(config: Config, job_id: int, printed: bool, log: logging.Logg
                 move_sidecar(path, destination, log)
             with connection:
                 connection.execute("UPDATE jobs SET state='concluido', error=NULL, updated_at=CURRENT_TIMESTAMP "
-                                   "WHERE id=? AND state='revisao_manual'", (job_id,))
+                                   "WHERE id=? AND state=?", (job_id, row[3]))
             log.info("Marcado como impresso pelo operador: %s", row[0])
             return f"{row[0]} foi marcado como impresso."
         if same is None:
@@ -811,8 +838,9 @@ def process(path: Path, config: Config, state: State, driver: PrintExpDriver, lo
         log.info("Modo seguro: %s aguardando auto_print=true (dry_run=%s)", path.name, config.dry_run)
         return True
 
-    printed = False
+    printed, awake = False, KeepAwake()
     try:
+        awake.hold()                  # o Windows não pode suspender com a impressão em andamento
         state.set(path, digest, "carregando")
         driver.open_job(path)
         state.set(path, digest, "carregado")
@@ -835,6 +863,8 @@ def process(path: Path, config: Config, state: State, driver: PrintExpDriver, lo
                        f"Mova-o você mesmo; não imprima de novo. ({message})")
         state.set(path, digest, "revisao_manual", message)
         log.exception("Trabalho colocado em revisão manual: %s", path.name)
+    finally:
+        awake.release()
     return True
 
 

@@ -153,3 +153,80 @@ def test_mensagens_da_revisao_sem_nome_de_erro_em_ingles():
     assert core.review_message(TimeoutError("O PrintExp não confirmou.")) == "O PrintExp não confirmou."
     assert "disco está cheio" in core.review_message(OSError(28, "No space left on device"))
     assert core.review_message(KeyError("x")).startswith("KeyError")
+
+
+class RecordingDriver:
+    """PrintExp de mentira: anota o que o agente pediu."""
+
+    calls = []
+    failure = None
+
+    def __init__(self, _config, _log):
+        pass
+
+    def connect(self):
+        self.calls.append("conectar")
+
+    def open_job(self, path):
+        if self.failure:
+            raise RuntimeError(self.failure)
+        self.calls.append(path.name)
+
+    def start_print(self):
+        self.calls.append("IMPRIMIR")
+
+
+@pytest.fixture
+def driver(monkeypatch):
+    monkeypatch.setattr(RecordingDriver, "calls", [])
+    monkeypatch.setattr(RecordingDriver, "failure", None)
+    return RecordingDriver
+
+
+def test_modo_seguro_abre_no_printexp_sem_imprimir_e_volta_a_monitorar(config_file, driver):
+    values = json.loads(config_file.read_text())
+    config_file.write_text(json.dumps({**values, "auto_print": False}))
+    config = core.Config.load(config_file)
+    path, job_id = job(config, state=core.WAITING)
+    service = AgentService(config_file, driver_factory=driver)
+    try:
+        service.start()
+        wait(lambda: service.snapshot()["status"] == "monitorando")
+        service.open_in_printexp(job_id)
+        wait(lambda: driver.calls and service.snapshot()["status"] == "monitorando")
+        assert driver.calls == ["conectar", "arte.PRT"] and path.exists()
+        driver.failure = "A janela de abrir arquivo não apareceu."
+        service.open_in_printexp(job_id)
+        wait(lambda: service.snapshot()["error"] and service.snapshot()["status"] == "monitorando")
+        assert "não apareceu" in service.snapshot()["error"], "o motivo continua na tela depois de voltar a monitorar"
+        assert "marcado como impresso" in service.resolve(job_id, True)
+        assert (config.printed_folder / "arte.PRT").exists() and not path.exists()
+        assert "IMPRIMIR" not in driver.calls
+    finally:
+        service.close()
+        service.thread.join(10)
+
+
+def test_abrir_no_printexp_recusa_o_que_mudou_e_o_modo_automatico(config_file, config, driver):
+    path, job_id = job(config, state=core.WAITING)
+    path.write_bytes(b"outro")
+    with pytest.raises(ValueError, match="mudou"):
+        core.open_waiting(config, job_id, driver(config, LOG), LOG)
+    path.unlink()
+    with pytest.raises(ValueError, match="não está mais"):
+        core.open_waiting(config, job_id, driver(config, LOG), LOG)
+    with pytest.raises(ValueError, match="em revisão"):
+        core.resolve_review(config, job_id, False, LOG)       # "imprimir de novo" é só para revisão
+    _, review = job(config, "b.PRT")
+    with pytest.raises(ValueError, match="esperando"):
+        core.open_waiting(config, review, driver(config, LOG), LOG)
+    service = AgentService(config_file, driver_factory=driver)
+    try:
+        service.update(status="monitorando", values={**service.values, "auto_print": True})
+        with pytest.raises(RuntimeError, match="automática"):
+            service.open_in_printexp(job_id)
+        service.update(status="parado")
+    finally:
+        service.close()
+        service.thread.join(10)
+    assert driver.calls == []

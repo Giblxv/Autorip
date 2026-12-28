@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+import contextlib
 from contextlib import closing
 from dataclasses import asdict
 import json
@@ -138,6 +139,18 @@ class AgentService:
         if not running:self.commands.put(("history",values))
         return message
 
+    def open_in_printexp(self,job_id):
+        """Abre um PRT no PrintExp sem imprimir; o monitoramento em modo seguro pausa e volta sozinho."""
+        with self.lock:
+            if self.closing or self.closed:raise RuntimeError("O agente está encerrado. Abra a interface novamente.")
+            if self.status in ("salvando","iniciando","parando","testando"):raise RuntimeError("Uma operação já está em andamento.")
+            running=self.status=="monitorando"
+            if running and self.values.get("auto_print") is True and self.values.get("dry_run") is not True:
+                raise RuntimeError("Com a impressão automática ligada, o próprio agente abre os trabalhos.")
+            if running:self.stop_event.set()
+            self.status="testando";self.error="";self.revision+=1
+            self.commands.put(("open",{"job":job_id,"resume":running}))
+
     def _submit(self,command,status):
         with self.lock:
             if self.closing or self.closed:raise RuntimeError("O agente está encerrado. Abra a interface novamente.")
@@ -255,21 +268,24 @@ class AgentService:
                 command,values=self.commands.get()
                 if command=="close":self.save_done.wait();break
                 if command=="history":self._history(values);continue
+                if command=="open":self.stop_event.clear();self.update(status="testando")
                 try:
                     config=core.Config.load(self.path)
                     actual={key:str(value) if isinstance(value,Path) else value for key,value in asdict(config).items()}
                     actual["printexp_exe"]=str(config.printexp_exe) if config.printexp_exe else ""
                     with self.lock:self.update(values={**self.values,**actual})
                     self._configure_file_logging(config.log_file)
-                    if command=="test":
+                    if command in ("test","open"):
                         if core.portalocker is None:raise RuntimeError("portalocker não está instalado.")
                         try:
                             with core.portalocker.Lock(str(config.state_db.with_suffix(".lock")),mode="a+",timeout=0):
-                                driver=self.driver_factory(config,self.log);driver.connect()
+                                driver=self.driver_factory(config,self.log)
+                                if command=="open":core.open_waiting(config,values["job"],driver,self.log)
+                                else:driver.connect()
                         except core.portalocker.exceptions.LockException as exc:
                             raise RuntimeError("Pare a outra instância do agente antes de testar a conexão.") from exc
                         self.update(connection="PrintExp acessível")
-                        self.log.info("Conexão com o PrintExp verificada. Nenhum trabalho foi enviado.")
+                        if command=="test":self.log.info("Conexão com o PrintExp verificada. Nenhum trabalho foi enviado.")
                     else:
                         self.runner(config,self.log,stop_event=self.stop_event,on_jobs=lambda rows:self.update(jobs=rows),
                                     on_started=lambda:self.update(status="parando" if self.stop_event.is_set() else "monitorando"))
@@ -277,6 +293,10 @@ class AgentService:
                 except Exception as exc:
                     self.update(status="erro",error=str(exc))
                     self.log.exception("Operação interrompida: %s",exc)
+                if command=="open" and values["resume"]:
+                    with contextlib.suppress(RuntimeError,ValueError):   # fechando a janela: não recomece
+                        problem=self.error;self.start()
+                        if problem:self.update(error=problem)
         except Exception as exc:
             self.update(status="erro",error=f"Falha ao preparar a automação: {exc}")
         finally:
