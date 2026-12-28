@@ -210,3 +210,12 @@ main>section>.card:nth-child(n+3){--d:200ms}main>section:nth-child(2)>.card:nth-
 .tap-ring{position:fixed;z-index:130;width:56px;height:56px;margin:-28px 0 0 -28px;border:3px solid var(--c);border-radius:50%;box-shadow:0 0 0 1.5px var(--k),inset 0 0 0 1.5px var(--k);pointer-events:none;animation:tapRing 380ms var(--ease) forwards}
 @keyframes tapRing{from{opacity:1;transform:scale(.2)}45%{opacity:1}to{opacity:0;transform:scale(1)}}
 @media(prefers-reduced-motion:reduce){.tap-ring{display:none}}
+
+/* Pasta fora do ar: precisa ser vista de longe, mas sem cobrir o painel. */
+.folder-alert{position:sticky;top:8px;z-index:30;margin:10px 16px;padding:12px 16px;border:3px solid var(--m);border-radius:12px;background:#3a0f22;color:#fff;font:600 15px/1.5 sans-serif;white-space:pre-line;overflow-wrap:anywhere}
+.folder-alert[hidden]{display:none}
+.job .job-warning{display:block;clear:both;margin-top:4px;font-size:13px;font-weight:700;color:#fbbf24}
+.queue-total{display:block;margin:0 0 8px;font-size:14px;color:var(--muted)}
+#cfgSearch{width:100%;margin-bottom:6px}
+#grid [hidden]{display:none!important}
+.cfg-hint{display:block;font-size:12px;color:var(--muted)}
