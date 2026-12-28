@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from .net_safety import NoRedirect
 
 REPOSITORY = "Giblxv/Autorip"
 # Lista recente, não /latest: uma release publicada sem instalador (por
@@ -34,11 +35,6 @@ _ALLOWED_DOWNLOAD_HOSTS = {
     "github.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com",
     "release-assets.githubusercontent.com",
 }
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, newurl):
-        return None
 
 
 class _SafeReleaseRedirect(urllib.request.HTTPRedirectHandler):
@@ -117,7 +113,7 @@ def _latest_release(timeout=15):
         "Accept": "application/vnd.github+json",
         "User-Agent": "AutoRIP-updater/0.8",
     })
-    opener = urllib.request.build_opener(_NoRedirect())
+    opener = urllib.request.build_opener(NoRedirect())
     try:
         with opener.open(request, timeout=timeout) as response:
             data = json.loads(_read_limited(response, MAX_JSON_BYTES))

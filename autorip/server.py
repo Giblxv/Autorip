@@ -3,7 +3,7 @@ import ipaddress
 import socket
 import platform
 from collections import deque
-import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat, re
+import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from dataclasses import asdict
@@ -13,30 +13,39 @@ from .watermarks import WatermarkCache
 from .layout import LayoutItem, inspect_image, layout_to_svg, sheet_height
 from .nesting import nest_layout, utilization
 from .config import Settings
-from .engine import Rip, _HIGH_BIT_GRAY, _high_bit_gray_to_8bit
+from .engine import Rip
 from .prt import read_header
 from .prints import PrintCatalog
 from . import cloud_drive
 from .watcher import EXTS, FolderWake, HOT_FOLDER_METRICS, _signature, _stable_files
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
-                    file_sha256, find_marked_output, source_signature_matches, write_json_atomic)
+                    file_sha256, source_signature_matches, write_json_atomic)
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
 from .accounts import Accounts, AccountsReadOnly, clean_name as clean_account_name
-from PIL import ImageDraw, ImageOps
+from PIL import ImageDraw
 from .imaging import Image
+from .http_request import (MAX_JSON_DEPTH, MAX_REQUEST_HEADER_BYTES, MAX_REQUEST_HEADER_FIELDS,  # noqa: F401
+                           _DeadlineHeaderReader, _is_ascii_decimal, _validate_json_depth,
+                           _validate_request_framing, _validate_request_headers, parse_json_object)
+from .journal import (INFO_FIELDS, SOURCE_DPI_FIELDS, marked_output, never_published, reconcile,
+                      require_same_source, write_output_metadata)
+from .net_safety import is_loopback_host
+from .redaction import _redact_diagnostic_log
+from .server_metrics import ServerMetrics
+from .sessions import MAX_SESSIONS, SESSION_IDLE_SECONDS, SessionTokens  # noqa: F401
+from .thumbnails import (_encode_thumbnail, _load_thumbnail, _save_thumbnail_atomic,  # noqa: F401
+                         _SourcePreview, _thumbnail_owned, _write_thumbnail_atomic)
 import segno
 
 # Uploads de arte nao possuem teto artificial; permanecem protegidos por
 # Content-Length valido, espaco livre em disco e validacao do formato pelo Pillow.
 MAX_UPLOAD_BYTES = None
-MAX_MANUAL_PENDING_BYTES = None
 MIN_FREE_DISK_BYTES = 128 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_BRAND_LOGO_BYTES = MAX_IMAGE_UPLOAD_BYTES
 MAX_JSON_BYTES = 2 * 1024 * 1024
-MAX_JSON_DEPTH = 64
 MAX_PENDING_JOBS = 100
 MAX_JOB_HISTORY = 50
 DUPLICATE_WINDOW_SECONDS = 24 * 3600
@@ -50,9 +59,6 @@ PRINTED_CLEANUP_SECONDS = 3600.0
 RIP_TIME_SAMPLES = 20
 MIN_RIP_TIME_SAMPLES = 3
 MAX_STATE_HISTORY = 12
-# Até o Pillow 12, resize(RGBA) descartava reducing_gap ao converter para RGBa.
-# Preserve os mesmos pixels ao reduzir diretamente uma origem opaca.
-OPAQUE_THUMBNAIL_REDUCING_GAP = 2.0 if int(Image.__version__.split('.', 1)[0]) >= 13 else None
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
 MAX_PRINTED_HISTORY = 40
@@ -75,18 +81,8 @@ class AutoRIPHTTPServer(ThreadingHTTPServer):
     block_on_close = False
 
 
-MAX_SESSIONS = 256
-SESSION_IDLE_SECONDS = 30 * 24 * 3600
 MAX_LOGIN_TRACKED_IPS = 1024
 MAX_NOTE_LENGTH = 120
-_DIAGNOSTIC_POSIX_PATH = re.compile(r"(?<![\w])/(?:[^\s/]+/)+[^\s,;:()<>\"]*")
-_DIAGNOSTIC_WINDOWS_PATH = re.compile(r"(?<![\w])[A-Za-z]:[\\/](?:[^\s\\/:]+[\\/])*[^\s,;:()<>\"]*")
-_DIAGNOSTIC_URL = re.compile(r"https?://[^\s,;<>\"]+")
-_DIAGNOSTIC_EMAIL = re.compile(r"(?<![\w.+-])[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+")
-# O parser da biblioteca limita cada linha, mas não o bloco inteiro. Um teto
-# agregado evita que muitas linhas válidas consumam memória antes da rota.
-MAX_REQUEST_HEADER_FIELDS = 64
-MAX_REQUEST_HEADER_BYTES = 64 * 1024
 # Timeout por inatividade não basta: bytes espaçados podem manter uma conexão
 # e o lock global de upload ocupados sem limite. O prazo total escala com o corpo.
 REQUEST_BODY_MIN_RATE_BYTES_PER_SECOND = 64 * 1024
@@ -94,75 +90,6 @@ REQUEST_BODY_GRACE_SECONDS = 60.0
 # Um cliente lento não deve conseguir manter o worker ocupado durante os 180 s
 # do timeout do socket apenas enviando um byte de cabeçalho por vez.
 REQUEST_HEADER_TIMEOUT_SECONDS = 15.0
-
-
-def _is_ascii_decimal(value):
-    """Content-Length aceita somente dígitos ASCII segundo a sintaxe HTTP."""
-    return isinstance(value, str) and bool(value) and value.isascii() and value.isdigit()
-
-
-def _validate_request_framing(headers):
-    """Rejeita framing ambíguo antes de ler um corpo de POST."""
-    get_all = getattr(headers, "get_all", None)
-    content_lengths = list(get_all("Content-Length") or []) if get_all else []
-    if not content_lengths:
-        value = headers.get("Content-Length")
-        if value is not None:
-            content_lengths = [value]
-    if len(content_lengths) > 1:
-        raise ValueError("Content-Length duplicado nao e aceito.")
-    transfer_encodings = list(get_all("Transfer-Encoding") or []) if get_all else []
-    if not transfer_encodings and headers.get("Transfer-Encoding") is not None:
-        transfer_encodings = [headers.get("Transfer-Encoding")]
-    if transfer_encodings:
-        raise ValueError("Transfer-Encoding nao e suportado em requisicoes.")
-
-
-def _validate_request_headers(headers):
-    """Impõe orçamento explícito ao bloco de campos já parseado pelo stdlib."""
-    items = list(headers.raw_items()) if hasattr(headers, "raw_items") else list(headers.items())
-    if len(items) > MAX_REQUEST_HEADER_FIELDS:
-        raise ValueError(f"A requisicao tem mais de {MAX_REQUEST_HEADER_FIELDS} cabecalhos.")
-    total = 0
-    for name, value in items:
-        # O parser já validou a sintaxe de linha; contar UTF-8 aproxima o
-        # tamanho recebido e impede que valores Unicode escapem do orçamento.
-        total += len(name.encode("utf-8")) + 2 + len(value.encode("utf-8")) + 2
-        if total > MAX_REQUEST_HEADER_BYTES:
-            raise ValueError(f"Os cabecalhos excedem {MAX_REQUEST_HEADER_BYTES} bytes.")
-
-
-def _json_object_without_duplicate_keys(pairs):
-    """Constrói objetos JSON sem aceitar chaves repetidas ou semântica last-wins."""
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"Chave JSON duplicada: {key[:80]}")
-        result[key] = value
-    return result
-
-
-def _validate_json_depth(data):
-    """Rejeita JSON HTTP excessivamente aninhado antes da recursão do decoder."""
-    depth = 0
-    in_string = False
-    escaped = False
-    for byte in data:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif byte == 0x5C:  # barra invertida
-                escaped = True
-            elif byte == 0x22:  # aspas
-                in_string = False
-        elif byte == 0x22:
-            in_string = True
-        elif byte in (0x7B, 0x5B):  # { ou [
-            depth += 1
-            if depth > MAX_JSON_DEPTH:
-                raise ValueError(f"JSON excede a profundidade maxima de {MAX_JSON_DEPTH}.")
-        elif byte in (0x7D, 0x5D) and depth:
-            depth -= 1
 
 
 def _clean_note(value):
@@ -187,104 +114,6 @@ def _marker_operator(marker):
 
 class UpdateBusyError(RuntimeError):
     """Atualização recusada porque um RIP está em andamento."""
-
-
-def _redact_diagnostic_log(line):
-    """Retorna uma linha segura para compartilhar com o suporte."""
-    text = str(line)
-    urls = []
-
-    def hide_url(match):
-        urls.append(match.group(0))
-        return f"__AUTORIP_DIAGNOSTIC_URL_{len(urls) - 1}__"
-
-    text = _DIAGNOSTIC_URL.sub(hide_url, text)
-    text = _DIAGNOSTIC_WINDOWS_PATH.sub("(caminho oculto)", text)
-    text = _DIAGNOSTIC_POSIX_PATH.sub("(caminho oculto)", text)
-    text = _DIAGNOSTIC_EMAIL.sub("(e-mail oculto)", text)
-    text = re.sub(r"(Observação em [^:]+):.*", r"\1: (observação oculta)", text)
-    for index, url in enumerate(urls):
-        parsed = urlparse(url)
-        host = parsed.hostname or "?"
-        text = text.replace(f"__AUTORIP_DIAGNOSTIC_URL_{index}__",
-                            f"{parsed.scheme}://{host}/… (URL oculta)")
-    return text
-
-
-class SessionTokens:
-    """Sessões do painel: no máximo MAX_SESSIONS e expiração por inatividade.
-
-    Cada login cria um token; sem limite, logins repetidos acumulariam tokens
-    para sempre, e um token vazado valeria até a próxima troca de senha. O uso
-    renova o token; ao passar do limite, cai o usado há mais tempo. O painel
-    usa esta coleção em handlers HTTP concorrentes, por isso cada operação é
-    atômica em relação às demais.
-    """
-
-    def __init__(self, limit=MAX_SESSIONS, idle_seconds=SESSION_IDLE_SECONDS, clock=time.monotonic):
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-            raise ValueError("O limite de sessoes precisa ser um inteiro positivo.")
-        if (isinstance(idle_seconds, bool) or not isinstance(idle_seconds, (int, float))
-                or not math.isfinite(idle_seconds) or idle_seconds <= 0):
-            raise ValueError("O tempo de inatividade precisa ser positivo.")
-        if not callable(clock):
-            raise TypeError("O relogio de sessoes precisa ser chamavel.")
-        self.limit, self.idle_seconds, self.clock = limit, idle_seconds, clock
-        self._last_used = {}
-        self._lock = threading.RLock()
-
-    def add(self, token):
-        if not isinstance(token, str) or not token:
-            raise ValueError("O token de sessao precisa ser uma string nao vazia.")
-        with self._lock:
-            self._last_used.pop(token, None)
-            self._last_used[token] = self.clock()
-            while len(self._last_used) > self.limit:
-                del self._last_used[next(iter(self._last_used))]
-
-    def __contains__(self, token):
-        with self._lock:
-            last = self._last_used.get(token)
-            if last is None:
-                return False
-            now = self.clock()
-            if now - last > self.idle_seconds:
-                del self._last_used[token]
-                return False
-            del self._last_used[token]          # reinsere no fim: ordem de uso
-            self._last_used[token] = now
-            return True
-
-    def discard(self, token):
-        with self._lock:
-            self._last_used.pop(token, None)
-
-    def active_count(self):
-        """Sessões ainda válidas (as expiradas saem da contagem e da memória)."""
-        with self._lock:
-            now = self.clock()
-            for token in [t for t, last in self._last_used.items() if now - last > self.idle_seconds]:
-                del self._last_used[token]
-            return len(self._last_used)
-
-    def clear(self):
-        with self._lock:
-            self._last_used.clear()
-
-    def keep_only(self, token):
-        """Descarta todas as sessões menos ``token``; devolve quantas saíram."""
-        kept = {token: self._last_used[token]} if token in self._last_used else {}
-        removed = len(self._last_used) - len(kept)
-        self._last_used = kept
-        return removed
-
-    def __len__(self):
-        with self._lock:
-            return len(self._last_used)
-
-    def __bool__(self):
-        with self._lock:
-            return bool(self._last_used)
 
 
 class InsufficientStorageError(Exception):
@@ -563,120 +392,6 @@ def home_dir():
     return h
 
 
-def _encode_thumbnail(image):
-    buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=82)
-    return buffer.getvalue()
-
-
-def _write_thumbnail_atomic(encoded, destination):
-    """Publica os mesmos bytes completos sem repetir a codificação JPEG."""
-    directory = os.path.dirname(destination)
-    fd, temporary = tempfile.mkstemp(prefix=".thumb.", suffix=".part", dir=directory)
-    try:
-        with os.fdopen(fd, "wb") as target:
-            target.write(encoded)
-            target.flush()
-            os.fsync(target.fileno())
-        os.replace(temporary, destination)
-    finally:
-        try:
-            os.remove(temporary)
-        except OSError:
-            pass
-
-
-def _save_thumbnail_atomic(image, destination):
-    """Escreve JPEG completo antes de substituir uma miniatura visivel no painel."""
-    _write_thumbnail_atomic(_encode_thumbnail(image), destination)
-
-
-def _thumbnail_owned(image, bounds):
-    """Consome um wrapper próprio e entrega somente o raster da miniatura."""
-    result = None
-    try:
-        if image.mode in ("RGB", "L") and "transparency" not in image.info:
-            image.thumbnail(bounds, reducing_gap=OPAQUE_THUMBNAIL_REDUCING_GAP)
-            converted = image.convert("RGBA")
-            image.close()
-            image = converted
-        else:
-            if image.mode != "RGBA":
-                converted = image.convert("RGBA")
-                image.close()
-                image = converted
-            image.thumbnail(bounds)
-        result = image
-        return result
-    finally:
-        if image is not result:
-            image.close()
-
-
-class _SourcePreview:
-    """Miniatura privada por job, capturada antes do ICC e publicada só após o RIP."""
-    def __init__(self, bounds=(220, 220)):
-        self.bounds = bounds
-        self.image = None
-
-    def capture(self, source):
-        self.close()
-        # Outros modos precisam de uma expansão RGBA completa antes do resize.
-        # Retê-los junto à origem aumentaria o pico de RAM; preserve o fallback.
-        if (source.readonly or source.mode not in ("RGB", "RGBA", "L")
-                or "transparency" in source.info):
-            return
-        image = None
-        try:
-            # _new cria apenas um wrapper sobre o core carregado. thumbnail e
-            # convert alocam a saída; nenhuma operação escreve nos pixels da origem.
-            image = _thumbnail_owned(source._new(source.im), self.bounds)
-            if image.im is source.im:
-                # Uma RGBA já pequena não foi reduzida: solte a referência ao
-                # core que o carregador poderá transformar no próprio buffer.
-                independent = image.copy()
-                image.close()
-                image = independent
-            self.image = image
-        except Exception:
-            if image is not None:
-                image.close()
-            # A prévia é opcional. O caminho habitual poderá tentar novamente
-            # pelo arquivo depois do RIP, sem impedir a impressão.
-
-    def take(self):
-        image, self.image = self.image, None
-        return image
-
-    def close(self):
-        image = self.take()
-        if image is not None:
-            image.close()
-
-
-def _load_thumbnail(path, bounds, *, orient=True):
-    image = result = None
-    with Image.open(path) as source:
-        try:
-            # A orientação PNG/TIFF pode estar disponível somente após o load.
-            source.load()
-            orientation = source.getexif().get(274, 1) if orient else 1
-            image = ImageOps.exif_transpose(source) if orientation in (2, 3, 4, 5, 6, 7, 8) else source
-            if image is not source:
-                source.close()
-            if image.mode in _HIGH_BIT_GRAY:               # cinza de 16 bits: sem virar branco na miniatura
-                wide, image = image, _high_bit_gray_to_8bit(image)
-                if wide is not source:
-                    wide.close()
-            image = _thumbnail_owned(image, bounds)
-            result = image.copy() if image is source else image
-            return result
-        finally:
-            if image is not None and image is not source and image is not result:
-                image.close()
-            source.close()
-
-
 class App:
     def __init__(self):
         self.home = home_dir()
@@ -925,15 +640,9 @@ class App:
                 continue
             self._archive_input(path, folder, job, label)
 
-    def _marker_output_path(self, marker):
-        path = find_marked_output(marker)
-        if path is None:
-            return None
-        try:
-            read_header(path)
-            return path
-        except (OSError, ValueError, TypeError):
-            return None
+    def _flush_outbox_in_background(self, settings):
+        threading.Thread(target=integrations.outbox_flush, args=(settings, self.home, self.log),
+                         kwargs={"offline_check": lambda: self.s.offline_mode}, daemon=True).start()
 
     def _recover_marked_source(self, source, settings):
         # A estabilidade e o snapshot do watcher podem anteceder um enqueue.
@@ -963,39 +672,17 @@ class App:
             self.log(f"Aviso: journal sem identidade correspondente; preservando {os.path.basename(source)} em erros.")
             self._archive_input(source, settings.error_folder, None, "pasta de erros")
             return True
-        phase = marker["phase"]
-        output = self._marker_output_path(marker)
-        expected_hash = marker.get("output_sha256")
-        if phase == "processing" and not expected_hash:
-            # O callback grava o hash antes de publicar; sem hash, nenhuma saída deste job pode existir.
+        if never_published(marker):
             remove_archive_marker(source)
             return False
-        if phase == "processing" and expected_hash and not output:
-            marker.update(phase="error", target="error",
-                          error="Publicacao ambigua: hash preparado, mas a saida correspondente nao foi encontrada.")
-            try: write_archive_marker(source, marker)
-            except OSError: pass
-            phase = "error"
-        elif phase == "processing" and output:
-            marker.update(phase="success", target="done")
-            try: write_archive_marker(source, marker)
-            except OSError: pass
-            phase = "success"
-        elif phase == "error" and output:
-            marker.update(phase="success", target="done")
-            try: write_archive_marker(source, marker)
-            except OSError: pass
-            phase = "success"
-        if phase == "success" and not output:
+        output = marked_output(marker)
+        if marker["phase"] == "success" and not output:
             # Uma fase success sem o PRT do hash exato não é prova suficiente para concluir o job.
             self.log(f"Aviso: PRT do journal nao confere ou nao foi encontrado; entrada {os.path.basename(source)} vai para erros para revisao.")
-            marker.update(phase="error", target="error",
-                          error=("Marcador sem hash verificavel; PRT nao pode ser associado com seguranca."
-                                 if not expected_hash else
-                                 "PRT correspondente ao hash do journal nao foi encontrado; revisao manual necessaria."))
+        if reconcile(marker, output):
             try: write_archive_marker(source, marker)
             except OSError: pass
-            phase = "error"
+        phase = marker["phase"]
         if phase == "success":
             info = marker.get("info")
             if output and isinstance(info, dict) and not marker.get("metadata_written"):
@@ -1035,8 +722,7 @@ class App:
                     self.log(f"Recuperacao aguardando gravacao do journal ({type(marker_error).__name__}).")
                     return True
                 if services and not settings.offline_mode:
-                    threading.Thread(target=integrations.outbox_flush,
-                                     args=(settings, self.home, self.log), daemon=True).start()
+                    self._flush_outbox_in_background(settings)
             target, label = settings.done_folder, "pasta de concluidos"
         else:
             target, label = settings.error_folder, "pasta de erros"
@@ -1068,20 +754,6 @@ class App:
             except OSError:
                 if attempt < 9:
                     time.sleep(0.05)
-
-    def _manual_pending_bytes(self):
-        total = 0
-        for root, directories, files in os.walk(self.inbox, topdown=True, followlinks=False):
-            directories[:] = [name for name in directories if not os.path.islink(os.path.join(root, name))]
-            for name in files:
-                path = os.path.join(root, name)
-                try:
-                    info = os.lstat(path)
-                    if stat.S_ISREG(info.st_mode):
-                        total += info.st_size
-                except OSError:
-                    continue
-        return total
 
     def receive_upload(self, handler, name, width_value, note_value=""):
         width = _parse_width_cm(width_value)
@@ -2026,13 +1698,13 @@ class App:
                             job.pop("eta", None)
                         else:
                             job["eta"] = max(0, int(eta))
-                def before_publish(temporary_path, preview, move=move, marker=marker, path=path):
+                def before_publish(temporary_path, preview, move=move, marker=marker, path=path,
+                                   source_signature=source_signature):
+                    require_same_source(source_signature, _signature(path))
                     if not move:
                         return
                     marker["output_sha256"] = preview.get("output_sha256") or file_sha256(temporary_path)
-                    marker["info"] = {key: preview[key] for key in
-                                       ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha",
-                                        "source_dpi_x", "source_dpi_y", "source_dpi_assumed") if key in preview}
+                    marker["info"] = {key: preview[key] for key in INFO_FIELDS + SOURCE_DPI_FIELDS if key in preview}
                     write_archive_marker(path, marker)
                 before_publish.requires_output_sha256 = move
                 def control_check(control=control):
@@ -2127,10 +1799,7 @@ class App:
                     self.log(f"Aviso: marcador de recuperação não atualizado ({type(marker_error).__name__}).")
             if services and not settings.offline_mode and (
                     not move or (metadata_written and outbox_handled and journal_persisted)):
-                offline_check = lambda: self.s.offline_mode
-                threading.Thread(target=integrations.outbox_flush,
-                                 args=(settings, self.home, self.log),
-                                 kwargs={"offline_check": offline_check}, daemon=True).start()
+                self._flush_outbox_in_background(settings)
             if move:
                 if metadata_written and outbox_handled and journal_persisted:
                     self._archive_input(path, settings.done_folder, job, "pasta de concluidos")
@@ -2352,44 +2021,29 @@ class App:
                 im.close()
 
     def _write_output_metadata(self, prt_path, info, note="", operator=""):
-        fields = ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_dots", "n_rows", "has_alpha",
-                  "source_dpi_x", "source_dpi_y", "source_dpi_assumed")
-        metadata = {key: info[key] for key in fields if key in info}
-        if note:
-            metadata["note"] = note          # a observação acompanha o PRT até os impressos
-        if operator:
-            metadata["operator"] = operator  # conta de quem enviou: histórico de impressos e busca
-        destination = prt_path + ".meta.json"
-        directory = os.path.dirname(prt_path)
-        fd, temporary = tempfile.mkstemp(prefix=".meta.", suffix=".tmp", dir=directory)
-        try:
-            if hasattr(os, "fchmod"):
-                os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as target:
-                json.dump(metadata, target, ensure_ascii=False)
-                target.flush()
-                os.fsync(target.fileno())
-            os.replace(temporary, destination)
-        except BaseException:
-            try: os.close(fd)
-            except OSError: pass
-            try: os.remove(temporary)
-            except OSError: pass
-            raise
+        # A observação e a conta de quem enviou acompanham o PRT até o histórico de impressos.
+        write_output_metadata(prt_path, info, note=note, operator=operator)
 
     @staticmethod
-    def _read_output_field(prt_path, key, clean):
-        """Campo de texto do .meta.json do PRT ("" se não houver ou se o arquivo for inválido)."""
+    def _load_output_metadata(prt_path):
+        """Conteúdo do .meta.json do PRT; {} se faltar ou for inválido."""
         metadata_path = prt_path + ".meta.json"
         try:
             if os.path.islink(metadata_path) or os.path.getsize(metadata_path) > 4096:
-                return ""
+                return {}
             with open(metadata_path, encoding="utf-8") as source:
                 metadata = json.load(source)
-            if not isinstance(metadata, dict) or not metadata.get(key):
-                return ""
-            return clean(metadata[key])
         except (OSError, ValueError, TypeError):
+            return {}
+        return metadata if isinstance(metadata, dict) else {}
+
+    @classmethod
+    def _read_output_field(cls, prt_path, key, clean):
+        """Campo de texto do .meta.json do PRT ("" se não houver ou se o arquivo for inválido)."""
+        value = cls._load_output_metadata(prt_path).get(key)
+        try:
+            return clean(value) if value else ""
+        except (ValueError, TypeError):
             return ""
 
     @classmethod
@@ -2401,19 +2055,14 @@ class App:
         return cls._read_output_field(prt_path, "operator", clean_account_name)
 
     def _read_output_metadata(self, prt_path):
-        metadata_path = prt_path + ".meta.json"
+        metadata = self._load_output_metadata(prt_path)
+        width, height = metadata.get("width_cm"), metadata.get("height_cm")
         try:
-            if os.path.islink(metadata_path) or os.path.getsize(metadata_path) > 4096:
-                return None
-            with open(metadata_path, encoding="utf-8") as source:
-                metadata = json.load(source)
-            width, height = metadata.get("width_cm"), metadata.get("height_cm")
-            if (isinstance(width, bool) or not isinstance(width, (int, float)) or not math.isfinite(width)
-                    or isinstance(height, bool) or not isinstance(height, (int, float)) or not math.isfinite(height)
-                    or width <= 0 or height <= 0):
+            if any(isinstance(value, bool) or not isinstance(value, (int, float))
+                   or not math.isfinite(value) or value <= 0 for value in (width, height)):
                 return None
             return float(width), float(height)
-        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+        except OverflowError:
             return None
 
     # ---- fila de impressao (arquivos .PRT prontos, aguardando o PrintExp) ----
@@ -2798,112 +2447,6 @@ LAST_CLIENT_SEEN = 0.0
 DIRECT_CLOSING = False
 
 
-class ServerMetrics:
-    """Contadores locais do servidor, sem payloads, caminhos ou cardinalidade alta."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._started = 0
-        self._completed = 0
-        self._in_flight = 0
-        self._client_disconnects = 0
-        self._header_timeouts = 0
-        self._incomplete_bodies = 0
-        self._premature_eof_bodies = 0
-        self._body_timeouts = 0
-        self._internal_errors = 0
-        self._responses = {}
-        self._asset_requests = 0
-        self._asset_cache_hits = 0
-        self._asset_coalesced = 0
-        self._asset_read_failures = 0
-        self._asset_size_rejections = 0
-
-    def begin(self):
-        with self._lock:
-            self._started += 1
-            self._in_flight += 1
-
-    def end(self):
-        with self._lock:
-            self._completed += 1
-            self._in_flight = max(0, self._in_flight - 1)
-
-    def response(self, code):
-        with self._lock:
-            key = str(int(code))
-            self._responses[key] = self._responses.get(key, 0) + 1
-
-    def client_disconnect(self):
-        with self._lock:
-            self._client_disconnects += 1
-
-    def header_timeout(self):
-        with self._lock:
-            self._header_timeouts += 1
-
-    def incomplete_body(self):
-        """Registra qualquer corpo que não terminou no Content-Length declarado."""
-        with self._lock:
-            self._incomplete_bodies += 1
-
-    def premature_eof_body(self):
-        """Registra EOF antes do Content-Length declarado."""
-        with self._lock:
-            self._premature_eof_bodies += 1
-
-    def body_timeout(self):
-        """Registra corpo interrompido pelo prazo total de leitura."""
-        with self._lock:
-            self._body_timeouts += 1
-
-    def internal_error(self):
-        with self._lock:
-            self._internal_errors += 1
-
-    def asset(self, *, cache_hit=False):
-        """Registra acesso a asset sem guardar nome, caminho ou tamanho."""
-        with self._lock:
-            self._asset_requests += 1
-            if cache_hit:
-                self._asset_cache_hits += 1
-
-    def asset_failure(self):
-        with self._lock:
-            self._asset_read_failures += 1
-
-    def asset_coalesced(self):
-        """Registra um waiter atendido pela leitura concorrente já em curso."""
-        with self._lock:
-            self._asset_coalesced += 1
-
-    def asset_rejection(self):
-        with self._lock:
-            self._asset_size_rejections += 1
-
-    def snapshot(self):
-        with self._lock:
-            return {
-                "started": self._started,
-                "completed": self._completed,
-                "in_flight": self._in_flight,
-                "client_disconnects": self._client_disconnects,
-                "header_timeouts": self._header_timeouts,
-                "incomplete_bodies": self._incomplete_bodies,
-                "premature_eof_bodies": self._premature_eof_bodies,
-                "body_timeouts": self._body_timeouts,
-                "internal_errors": self._internal_errors,
-                "responses": dict(sorted(self._responses.items())),
-                "assets": {
-                    "requests": self._asset_requests,
-                    "cache_hits": self._asset_cache_hits,
-                    "coalesced": self._asset_coalesced,
-                    "read_failures": self._asset_read_failures,
-                    "size_rejections": self._asset_size_rejections,
-                },
-            }
-
-
 SERVER_METRICS = ServerMetrics()
 
 
@@ -2945,37 +2488,6 @@ def _mobile_connection_url():
     if not 1 <= port <= 65535:
         return None
     return f"http://{address.compressed}:{port}/"
-
-
-class _DeadlineHeaderReader:
-    """Leitor mínimo de linhas que não renova o prazo a cada byte recebido."""
-
-    def __init__(self, raw, connection, deadline):
-        self.raw = raw
-        self._connection = connection
-        self._deadline = deadline
-
-    def readline(self, limit=-1):
-        if limit == 0:
-            return b""
-        data = bytearray()
-        while limit < 0 or len(data) < limit:
-            remaining = self._deadline - time.monotonic()
-            if remaining <= 0:
-                raise socket.timeout("Prazo total para leitura dos cabecalhos HTTP excedido.")
-            previous_timeout = self._connection.gettimeout()
-            self._connection.settimeout(
-                remaining if previous_timeout is None else min(previous_timeout, remaining))
-            try:
-                chunk = self.raw.read(1)
-            finally:
-                self._connection.settimeout(previous_timeout)
-            if not chunk:
-                break
-            data.extend(chunk)
-            if chunk == b"\n":
-                break
-        return bytes(data)
 
 
 class H(BaseHTTPRequestHandler):
@@ -3126,11 +2638,7 @@ class H(BaseHTTPRequestHandler):
         data = self.rfile.read(length)
         if len(data) != length:
             raise ValueError("Corpo da requisicao incompleto.")
-        _validate_json_depth(data)
-        result = json.loads(data or b"{}", object_pairs_hook=_json_object_without_duplicate_keys)
-        if not isinstance(result, dict):
-            raise ValueError("O corpo JSON precisa ser um objeto.")
-        return result
+        return parse_json_object(data)
 
     def _settings_public(self):
         with APP.settings_lock:
@@ -3212,109 +2720,112 @@ class H(BaseHTTPRequestHandler):
                             del APP.login_attempts[other]
 
     def _is_loopback_client(self):
-        try:
-            return ipaddress.ip_address(self.client_address[0]).is_loopback
-        except ValueError:
-            return False
+        return is_loopback_host(self.client_address[0])
 
-    def _account_post(self, path):
+    def _post_account_auto(self, u):
         accounts = APP.accounts
-        if path == "/api/account/auto":
-            # O computador do AutoRIP continua logado entre aberturas do programa:
-            # a conta salva em accounts.json vale para quem está na própria máquina.
-            # Aparelhos da rede entram pelo QR (sessão embutida) ou com a senha.
-            if not self._is_loopback_client():
-                return self._send(403, {"error": "Disponível apenas no computador do AutoRIP."})
-            self._json(max_bytes=1024)
-            token = accounts.issue(pc=True)
-            if token is None:
-                return self._send(401, {"error": "login"})
-            return self._send(200, {"token": token, "account": accounts.current()})
-        if path == "/api/account/login":
-            if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
-            data = self._json(max_bytes=8192)
-            name = accounts.verify(data.get("name", ""), data.get("password", ""))
-            self._record_login(name is not None)
-            if name is None:
-                return self._send(401, {"error": "conta ou senha incorreta"})
-            with APP.lock:
-                APP.tokens.clear()          # quem entrou com a senha antiga do painel sai junto
-            token = accounts.login(name, pc=self._is_loopback_client())
-            APP.log(f"Conta: {name} entrou")
-            return self._send(200, {"token": token, "account": name})
-        if path == "/api/account/create":
-            data = self._json(max_bytes=8192)
-            first = not accounts.has_accounts()
-            if not self._auth():
-                if not first:
-                    return self._send(401, {"error": "Entre com uma conta para cadastrar outra."})
-                if accounts.load_error and not self._is_loopback_client():
-                    # accounts.json corrompido: "primeiro acesso" só no próprio computador,
-                    # para ninguém na rede tomar a estação enquanto as contas estão perdidas.
-                    return self._send(403, {"error": "As contas do AutoRIP precisam de atenção no computador do AutoRIP."})
-                if APP.has_pass():
-                    # Instalação que já tinha senha do painel: a primeira conta exige essa senha.
-                    if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
-                    legacy = data.get("panel_password", "")
-                    ok = isinstance(legacy, str) and len(legacy) <= MAX_PASSWORD_LENGTH and APP.check_pass(legacy)
-                    self._record_login(ok)
-                    if not ok:
-                        return self._send(401, {"error": "Informe a senha atual do painel para criar a primeira conta."})
-            name = accounts.create(data.get("name"), data.get("password"))
-            APP.log(f"Conta criada: {name}")
-            result = {"ok": True, "account": name, "accounts": accounts.names()}
-            if first:
-                with APP.lock:
-                    APP.tokens.clear()
-                result["token"] = accounts.login(name, pc=self._is_loopback_client())
-            return self._send(200, result)
-        if path == "/api/account/logout":
-            if not self._auth(): return self._send(401, {"error": "login"})
-            self._json(max_bytes=1024)
-            previous = accounts.logout()
-            with APP.lock:
-                APP.tokens.clear()
-            APP.log(f"Conta: {previous} saiu" if previous else "Conta: sessão encerrada")
-            return self._send(200, {"ok": True})
-        if path == "/api/account/disconnect-others":
-            # Celular perdido ou emprestado: derruba os outros aparelhos sem
-            # deslogar quem clicou (nem trocar a conta do computador).
-            if not self._auth(): return self._send(401, {"error": "login"})
-            self._json(max_bytes=1024)
-            incoming = self.headers.get("X-Token", "")
-            removed = accounts.revoke_others(incoming)
-            with APP.lock:
-                removed += APP.tokens.keep_only(incoming)
-            who = accounts.current()
-            APP.log(f"Conta: {who or 'painel'} desconectou {removed} outro(s) aparelho(s)")
-            return self._send(200, {"ok": True, "removed": removed})
-        if path == "/api/account/password":
-            if not self._auth(): return self._send(401, {"error": "login"})
-            data = self._json(max_bytes=8192)
-            current = accounts.current()
-            target = data.get("name") or current
-            if not isinstance(target, str) or not target:
-                raise ValueError("Informe a conta.")
-            # Compara pelo nome cadastrado (mesma normalização de set_password): um
-            # caractere invisível ou espaço a mais não pode pular a senha atual.
-            target = accounts.canonical(target)
-            if target is None:
-                raise ValueError("Conta não encontrada.")
-            if current and target == current:
-                # A própria senha: confirma a atual (sessão aberta num celular esquecido não basta).
+        # O computador do AutoRIP continua logado entre aberturas do programa:
+        # a conta salva em accounts.json vale para quem está na própria máquina.
+        # Aparelhos da rede entram pelo QR (sessão embutida) ou com a senha.
+        if not self._is_loopback_client():
+            return self._send(403, {"error": "Disponível apenas no computador do AutoRIP."})
+        self._json(max_bytes=1024)
+        token = accounts.issue(pc=True)
+        if token is None:
+            return self._send(401, {"error": "login"})
+        return self._send(200, {"token": token, "account": accounts.current()})
+
+    def _post_account_login(self, u):
+        accounts = APP.accounts
+        if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
+        data = self._json(max_bytes=8192)
+        name = accounts.verify(data.get("name", ""), data.get("password", ""))
+        self._record_login(name is not None)
+        if name is None:
+            return self._send(401, {"error": "conta ou senha incorreta"})
+        with APP.lock:
+            APP.tokens.clear()          # quem entrou com a senha antiga do painel sai junto
+        token = accounts.login(name, pc=self._is_loopback_client())
+        APP.log(f"Conta: {name} entrou")
+        return self._send(200, {"token": token, "account": name})
+
+    def _post_account_create(self, u):
+        accounts = APP.accounts
+        data = self._json(max_bytes=8192)
+        first = not accounts.has_accounts()
+        if not self._auth():
+            if not first:
+                return self._send(401, {"error": "Entre com uma conta para cadastrar outra."})
+            if accounts.load_error and not self._is_loopback_client():
+                # accounts.json corrompido: "primeiro acesso" só no próprio computador,
+                # para ninguém na rede tomar a estação enquanto as contas estão perdidas.
+                return self._send(403, {"error": "As contas do AutoRIP precisam de atenção no computador do AutoRIP."})
+            if APP.has_pass():
+                # Instalação que já tinha senha do painel: a primeira conta exige essa senha.
                 if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
-                ok = accounts.verify(current, data.get("current", "")) is not None
+                legacy = data.get("panel_password", "")
+                ok = isinstance(legacy, str) and len(legacy) <= MAX_PASSWORD_LENGTH and APP.check_pass(legacy)
                 self._record_login(ok)
                 if not ok:
-                    return self._send(403, {"error": "senha atual incorreta"})   # 401 trancaria o painel
-            name = accounts.set_password(target, data.get("new"))
-            APP.log(f"Conta: senha de {name} trocada" + (f" por {current}" if current and current != name else ""))
-            return self._send(200, {"ok": True, "account": name})
-        if path == "/api/account/remove":
-            if not self._auth(): return self._send(401, {"error": "login"})
-            accounts.remove(self._json(max_bytes=2048).get("name"))
-            return self._send(200, {"ok": True, "accounts": accounts.names()})
-        return self._send(404, {"error": "nao encontrado"})
+                    return self._send(401, {"error": "Informe a senha atual do painel para criar a primeira conta."})
+        name = accounts.create(data.get("name"), data.get("password"))
+        APP.log(f"Conta criada: {name}")
+        result = {"ok": True, "account": name, "accounts": accounts.names()}
+        if first:
+            with APP.lock:
+                APP.tokens.clear()
+            result["token"] = accounts.login(name, pc=self._is_loopback_client())
+        return self._send(200, result)
+
+    def _post_account_logout(self, u):
+        accounts = APP.accounts
+        self._json(max_bytes=1024)
+        previous = accounts.logout()
+        with APP.lock:
+            APP.tokens.clear()
+        APP.log(f"Conta: {previous} saiu" if previous else "Conta: sessão encerrada")
+        return self._send(200, {"ok": True})
+
+    def _post_account_disconnect_others(self, u):
+        accounts = APP.accounts
+        # Celular perdido ou emprestado: derruba os outros aparelhos sem
+        # deslogar quem clicou (nem trocar a conta do computador).
+        self._json(max_bytes=1024)
+        incoming = self.headers.get("X-Token", "")
+        removed = accounts.revoke_others(incoming)
+        with APP.lock:
+            removed += APP.tokens.keep_only(incoming)
+        who = accounts.current()
+        APP.log(f"Conta: {who or 'painel'} desconectou {removed} outro(s) aparelho(s)")
+        return self._send(200, {"ok": True, "removed": removed})
+
+    def _post_account_password(self, u):
+        accounts = APP.accounts
+        data = self._json(max_bytes=8192)
+        current = accounts.current()
+        target = data.get("name") or current
+        if not isinstance(target, str) or not target:
+            raise ValueError("Informe a conta.")
+        # Compara pelo nome cadastrado (mesma normalização de set_password): um
+        # caractere invisível ou espaço a mais não pode pular a senha atual.
+        target = accounts.canonical(target)
+        if target is None:
+            raise ValueError("Conta não encontrada.")
+        if current and target == current:
+            # A própria senha: confirma a atual (sessão aberta num celular esquecido não basta).
+            if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
+            ok = accounts.verify(current, data.get("current", "")) is not None
+            self._record_login(ok)
+            if not ok:
+                return self._send(403, {"error": "senha atual incorreta"})   # 401 trancaria o painel
+        name = accounts.set_password(target, data.get("new"))
+        APP.log(f"Conta: senha de {name} trocada" + (f" por {current}" if current and current != name else ""))
+        return self._send(200, {"ok": True, "account": name})
+
+    def _post_account_remove(self, u):
+        accounts = APP.accounts
+        accounts.remove(self._json(max_bytes=2048).get("name"))
+        return self._send(200, {"ok": True, "accounts": accounts.names()})
 
     def _issue_token(self):
         token = secrets.token_hex(32)
@@ -3364,6 +2875,183 @@ class H(BaseHTTPRequestHandler):
         finally:
             SERVER_METRICS.end()
 
+    def _get_state(self, u):
+        global LAST_CLIENT_SEEN
+        LAST_CLIENT_SEEN = time.monotonic()
+        if not self._auth():
+            # Mantem o monitor do browser vivo na tela de login, sem expor
+            # filas, nomes de artes, logs ou caminhos de producao.
+            return self._send(200, dict(version=__version__, instance=INSTANCE_ID, has_pass=APP.has_pass(),
+                                        brand="AutoRIP", has_logo=False, locked=True,
+                                        has_accounts=APP.accounts.has_accounts(),
+                                        accounts=APP.accounts.names(),
+                                        accounts_error=APP.accounts.load_error))
+        with APP.lock:
+            jobs = [dict(job) for job in APP._retained_jobs(MAX_STATE_HISTORY)]
+            positions = {item[0]["id"]: index for index, item in enumerate(APP._waiting_items(), 1)}
+            for job in jobs:
+                if job.get("id") in positions:
+                    job["position"] = positions[job["id"]]
+            queue_used = APP._queue_used()
+            queue_preparing = len(APP._admission_reservations)
+            queue_eta = APP._queue_eta(jobs, len(positions))
+            logs = list(APP.log_lines[-60:])
+        with APP.settings_lock:
+            auto = APP.auto
+            settings = APP.s
+            icc = os.path.basename(settings.icc_path) if settings.icc_path else "(sem perfil ICC — conversao generica)"
+            if APP.rip.icc_error:
+                icc += " — erro ao carregar"
+            brand = settings.brand_name
+            offline = settings.offline_mode
+            hot_folder = settings.hot_folder
+            output_folder = settings.output_folder
+            printexp_tcp_ready = bool(settings.printexp_tcp_send and settings.printexp_host)
+            brand_path = os.path.join(APP.home, "brand")
+            brand_dir = os.path.realpath(brand_path)
+            logo_path = os.path.join(brand_dir, "logo.png")
+            has_logo = (not os.path.islink(brand_path) and not os.path.islink(logo_path)
+                        and os.path.isfile(logo_path)
+                        and os.path.commonpath((os.path.realpath(APP.home), brand_dir)) == os.path.realpath(APP.home))
+        disk_low = APP.disk_warning()
+        try:
+            pending = APP._outbox_counter.count(APP.home)
+        except Exception:
+            pending = -1
+        return self._send(200, dict(version=__version__, auto=auto, has_pass=APP.has_pass(),
+                                    jobs=jobs, log=logs, hot_folder=hot_folder, output_folder=output_folder,
+                                    hot_folder_drive=cloud_drive.is_drive_path(hot_folder),
+                                    icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
+                                    queue_used=queue_used, queue_limit=MAX_PENDING_JOBS, queue_eta=queue_eta,
+                                    queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
+                                    ai_providers=getattr(APP,"ai_provider_summary",[]),
+                                    account=APP.accounts.current(), accounts=APP.accounts.names(),
+                                    update=APP.update_summary()),
+                      conditional=True)
+
+    def _get_prints(self, u):
+        return self._send(200, APP.list_prints(), conditional=True)
+
+    def _get_prints_ink(self, u):
+        name = parse_qs(u.query).get("name", [""])[0]
+        try:
+            return self._send(200, APP.ink_estimate(name))
+        except FileNotFoundError:
+            return self._send(404, {"error": "PRT não encontrado na fila."})
+        except (OSError, ValueError) as exc:
+            return self._send(400, {"error": f"Não foi possível ler o PRT: {exc}"})
+
+    def _get_report(self, u):
+        day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
+        try:
+            body = report.day_csv(APP.home, day).encode("utf-8")
+            # Sem ?day= vale o dia do computador do AutoRIP (o mesmo que grava o relatório),
+            # não o do celular: o nome do arquivo diz qual dia veio.
+            return self._send(200, body, "text/csv; charset=utf-8",
+                              headers={"Content-Disposition": f'attachment; filename="autorip-{day}.csv"'})
+        except (ValueError, OSError) as exc:
+            return self._send(400, {"error": str(exc)})
+
+    def _get_diagnostics(self, u):
+        body = json.dumps(APP.diagnostics(), ensure_ascii=False, indent=2, default=str).encode("utf-8")
+        return self._send(200, body, "application/json; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="autorip-diagnostico-{time.strftime("%Y-%m-%d-%H%M")}.json"'})
+
+    def _get_report_summary(self, u):
+        day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
+        try:
+            return self._send(200, report.day_summary(APP.home, day))
+        except (ValueError, OSError) as exc:
+            return self._send(400, {"error": str(exc)})
+
+    def _get_prints_history(self, u):
+        return self._send(200, APP.list_printed(), conditional=True)
+
+    def _get_done_files(self, u):
+        return self._send(200, APP.list_done_files(), conditional=True)
+
+    def _get_error_files(self, u):
+        return self._send(200, APP.list_error_files(), conditional=True)
+
+    def _get_hot_files(self, u):
+        return self._send(200, APP.list_hot_files(), conditional=True)
+
+    def _get_thumb(self, u):
+        q = parse_qs(u.query); jid = os.path.basename(q.get("id", [""])[0]); nm = os.path.basename(q.get("name", [""])[0])
+        thumbs_path = os.path.join(APP.home, "thumbs")
+        if os.path.islink(thumbs_path):
+            return self._send(404, {})
+        thumbs_root = os.path.realpath(thumbs_path)
+        f = os.path.join(thumbs_root, "by_name", nm + ".jpg") if nm else os.path.join(thumbs_root, jid + ".jpg")
+        try:
+            inside = os.path.commonpath((thumbs_root, os.path.realpath(f))) == thumbs_root
+            valid = inside and not os.path.islink(f) and os.path.isfile(f) and os.path.getsize(f) <= 10 * 1024 * 1024
+            return self._send(200, _read_binary_file(f), "image/jpeg") if valid else self._send(404, {})
+        except (OSError, ValueError):
+            return self._send(404, {})
+
+    def _get_brand_logo(self, u):
+        brand_path = os.path.join(APP.home, "brand")
+        brand_dir = os.path.realpath(brand_path)
+        home_real = os.path.realpath(APP.home)
+        if os.path.islink(brand_path) or os.path.commonpath((home_real, brand_dir)) != home_real:
+            return self._send(404, {})
+        f = os.path.join(brand_dir, "logo.png")
+        if not os.path.islink(f) and os.path.isfile(f) and os.path.realpath(f) == os.path.join(brand_dir, "logo.png"):
+            data = _read_binary_file(f, MAX_BRAND_LOGO_BYTES)
+            return self._send(200, data, "image/png") if data is not None else self._send(404, {})
+        return self._send(404, {})
+
+    def _get_settings(self, u):
+        return self._send(200, self._settings_public())
+
+    def _get_printexp_network(self, u):
+        try:
+            return self._send(200, {"local_ipv4s": printexp_network.local_ipv4s()})
+        except OSError:
+            return self._send(503, {"error": "Consulta de IPv4 indisponível; use configuração manual."})
+
+    def _get_mobile_access(self, u):
+        manager = self._mobile_manager()
+        url = manager.url() or _mobile_connection_url()
+        return self._send(200, {"interfaces": manager.interfaces(), "url": url,
+                                "enabled": bool(url), "can_disable": manager.server is not None,
+                                "selected_host": APP.s.mobile_host, "port": manager.primary.server_address[1]})
+
+    def _get_mobile_qr(self, u):
+        manager = getattr(APP, "mobile_access", None)
+        url = (manager.url() if manager is not None else None) or _mobile_connection_url()
+        if not url:
+            return self._send(409, {"error": "Ative o acesso pela rede local neste diálogo e escolha o IPv4 do computador."})
+        image = io.BytesIO()
+        pairing = APP.accounts.issue(pending=True)
+        # O celular que lê o QR entra direto na conta logada no PC; o texto
+        # exibido no diálogo continua sem a sessão.
+        target = f"{url}#pair={pairing}" if pairing else url
+        segno.make_qr(target, error="M").save(image, kind="svg", scale=7, border=4)
+        return self._send(200, {"url": url, "svg": image.getvalue().decode("utf-8"), "paired": bool(pairing)})
+
+    GET_ROUTES = {
+        "/api/state": _get_state,
+        "/api/prints": _get_prints,
+        "/api/prints/ink": _get_prints_ink,
+        "/api/report": _get_report,
+        "/api/diagnostics": _get_diagnostics,
+        "/api/report/summary": _get_report_summary,
+        "/api/prints/history": _get_prints_history,
+        "/api/done-files": _get_done_files,
+        "/api/error-files": _get_error_files,
+        "/api/hot-files": _get_hot_files,
+        "/api/thumb": _get_thumb,
+        "/api/brand-logo": _get_brand_logo,
+        "/api/settings": _get_settings,
+        "/api/printexp/network": _get_printexp_network,
+        "/api/mobile/access": _get_mobile_access,
+        "/api/mobile/qr": _get_mobile_qr,
+    }
+    # Toda rota exige sessão, salvo as listadas aqui.
+    PUBLIC_GET = frozenset(("/api/state", "/api/brand-logo"))
+
     def _do_get(self):
         if not self._host_allowed():
             return self._send(403, {"error": "host local nao autorizado"})
@@ -3376,157 +3064,15 @@ class H(BaseHTTPRequestHandler):
             # Ativos do pacote são imutáveis durante a execução: a memória evita
             # reler o disco e o ETag permite ao navegador revalidar com 304.
             return self._send(200, data, ctype, etag=etag, cache="no-cache")
-        if u.path == "/api/state":
-            global LAST_CLIENT_SEEN
-            LAST_CLIENT_SEEN = time.monotonic()
-            if not self._auth():
-                # Mantem o monitor do browser vivo na tela de login, sem expor
-                # filas, nomes de artes, logs ou caminhos de producao.
-                return self._send(200, dict(version=__version__, instance=INSTANCE_ID, has_pass=APP.has_pass(),
-                                            brand="AutoRIP", has_logo=False, locked=True,
-                                            has_accounts=APP.accounts.has_accounts(),
-                                            accounts=APP.accounts.names(),
-                                            accounts_error=APP.accounts.load_error))
-            with APP.lock:
-                jobs = [dict(job) for job in APP._retained_jobs(MAX_STATE_HISTORY)]
-                positions = {item[0]["id"]: index for index, item in enumerate(APP._waiting_items(), 1)}
-                for job in jobs:
-                    if job.get("id") in positions:
-                        job["position"] = positions[job["id"]]
-                queue_used = APP._queue_used()
-                queue_preparing = len(APP._admission_reservations)
-                queue_eta = APP._queue_eta(jobs, len(positions))
-                logs = list(APP.log_lines[-60:])
-            with APP.settings_lock:
-                auto = APP.auto
-                settings = APP.s
-                icc = os.path.basename(settings.icc_path) if settings.icc_path else "(sem perfil ICC — conversao generica)"
-                if APP.rip.icc_error:
-                    icc += " — erro ao carregar"
-                brand = settings.brand_name
-                offline = settings.offline_mode
-                hot_folder = settings.hot_folder
-                output_folder = settings.output_folder
-                printexp_tcp_ready = bool(settings.printexp_tcp_send and settings.printexp_host)
-                brand_path = os.path.join(APP.home, "brand")
-                brand_dir = os.path.realpath(brand_path)
-                logo_path = os.path.join(brand_dir, "logo.png")
-                has_logo = (not os.path.islink(brand_path) and not os.path.islink(logo_path)
-                            and os.path.isfile(logo_path)
-                            and os.path.commonpath((os.path.realpath(APP.home), brand_dir)) == os.path.realpath(APP.home))
-            disk_low = APP.disk_warning()
-            try:
-                pending = APP._outbox_counter.count(APP.home)
-            except Exception:
-                pending = -1
-            return self._send(200, dict(version=__version__, auto=auto, has_pass=APP.has_pass(),
-                                        jobs=jobs, log=logs, hot_folder=hot_folder, output_folder=output_folder,
-                                        hot_folder_drive=cloud_drive.is_drive_path(hot_folder),
-                                        icc=icc, brand=brand, offline=offline, pending=pending, has_logo=has_logo,
-                                        queue_used=queue_used, queue_limit=MAX_PENDING_JOBS, queue_eta=queue_eta,
-                                        queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
-                                        ai_providers=getattr(APP,"ai_provider_summary",[]),
-                                        account=APP.accounts.current(), accounts=APP.accounts.names(),
-                                        update=APP.update_summary()),
-                          conditional=True)
-        if u.path == "/api/prints":
-            return self._send(200, APP.list_prints(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
-        if u.path == "/api/prints/ink":
-            if not self._auth(): return self._send(401, {"error": "login"})
-            name = parse_qs(u.query).get("name", [""])[0]
-            try:
-                return self._send(200, APP.ink_estimate(name))
-            except FileNotFoundError:
-                return self._send(404, {"error": "PRT não encontrado na fila."})
-            except (OSError, ValueError) as exc:
-                return self._send(400, {"error": f"Não foi possível ler o PRT: {exc}"})
-        if u.path == "/api/report":
-            if not self._auth(): return self._send(401, {"error": "login"})
-            day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
-            try:
-                body = report.day_csv(APP.home, day).encode("utf-8")
-                # Sem ?day= vale o dia do computador do AutoRIP (o mesmo que grava o relatório),
-                # não o do celular: o nome do arquivo diz qual dia veio.
-                return self._send(200, body, "text/csv; charset=utf-8",
-                                  headers={"Content-Disposition": f'attachment; filename="autorip-{day}.csv"'})
-            except (ValueError, OSError) as exc:
-                return self._send(400, {"error": str(exc)})
-        if u.path == "/api/diagnostics":
-            if not self._auth(): return self._send(401, {"error": "login"})
-            body = json.dumps(APP.diagnostics(), ensure_ascii=False, indent=2, default=str).encode("utf-8")
-            return self._send(200, body, "application/json; charset=utf-8", headers={
-                "Content-Disposition": f'attachment; filename="autorip-diagnostico-{time.strftime("%Y-%m-%d-%H%M")}.json"'})
-        if u.path == "/api/report/summary":
-            if not self._auth(): return self._send(401, {"error": "login"})
-            day = parse_qs(u.query).get("day", [time.strftime("%Y-%m-%d")])[0]
-            try:
-                return self._send(200, report.day_summary(APP.home, day))
-            except (ValueError, OSError) as exc:
-                return self._send(400, {"error": str(exc)})
-        if u.path == "/api/prints/history":
-            return self._send(200, APP.list_printed(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
-        if u.path == "/api/done-files":
-            return self._send(200, APP.list_done_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
-        if u.path == "/api/error-files":
-            return self._send(200, APP.list_error_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
-        if u.path == "/api/hot-files":
-            return self._send(200, APP.list_hot_files(), conditional=True) if self._auth() else self._send(401, {"error": "login"})
-        if u.path == "/api/thumb":
-            if not self._auth(): return self._send(401, {"error": "login"})
-            q = parse_qs(u.query); jid = os.path.basename(q.get("id", [""])[0]); nm = os.path.basename(q.get("name", [""])[0])
-            thumbs_path = os.path.join(APP.home, "thumbs")
-            if os.path.islink(thumbs_path):
-                return self._send(404, {})
-            thumbs_root = os.path.realpath(thumbs_path)
-            f = os.path.join(thumbs_root, "by_name", nm + ".jpg") if nm else os.path.join(thumbs_root, jid + ".jpg")
-            try:
-                inside = os.path.commonpath((thumbs_root, os.path.realpath(f))) == thumbs_root
-                valid = inside and not os.path.islink(f) and os.path.isfile(f) and os.path.getsize(f) <= 10 * 1024 * 1024
-                return self._send(200, _read_binary_file(f), "image/jpeg") if valid else self._send(404, {})
-            except (OSError, ValueError):
-                return self._send(404, {})
-        if u.path == "/api/brand-logo":
-            brand_path = os.path.join(APP.home, "brand")
-            brand_dir = os.path.realpath(brand_path)
-            home_real = os.path.realpath(APP.home)
-            if os.path.islink(brand_path) or os.path.commonpath((home_real, brand_dir)) != home_real:
-                return self._send(404, {})
-            f = os.path.join(brand_dir, "logo.png")
-            if not os.path.islink(f) and os.path.isfile(f) and os.path.realpath(f) == os.path.join(brand_dir, "logo.png"):
-                data = _read_binary_file(f, MAX_BRAND_LOGO_BYTES)
-                return self._send(200, data, "image/png") if data is not None else self._send(404, {})
-            return self._send(404, {})
-        if u.path == "/api/settings":
-            return self._send(200, self._settings_public()) if self._auth() else self._send(401, {"error": "login"})
-        if u.path == "/api/printexp/network":
-            if not self._auth(): return self._send(401, {"error": "login"})
-            try:
-                return self._send(200, {"local_ipv4s": printexp_network.local_ipv4s()})
-            except OSError:
-                return self._send(503, {"error": "Consulta de IPv4 indisponível; use configuração manual."})
-        if u.path == "/api/mobile/access":
-            if not self._auth():
-                return self._send(401, {"error": "login"})
-            manager = self._mobile_manager()
-            url = manager.url() or _mobile_connection_url()
-            return self._send(200, {"interfaces": manager.interfaces(), "url": url,
-                                    "enabled": bool(url), "can_disable": manager.server is not None,
-                                    "selected_host": APP.s.mobile_host, "port": manager.primary.server_address[1]})
-        if u.path == "/api/mobile/qr":
-            if not self._auth():
-                return self._send(401, {"error": "login"})
-            manager = getattr(APP, "mobile_access", None)
-            url = (manager.url() if manager is not None else None) or _mobile_connection_url()
-            if not url:
-                return self._send(409, {"error": "Ative o acesso pela rede local neste diálogo e escolha o IPv4 do computador."})
-            image = io.BytesIO()
-            pairing = APP.accounts.issue(pending=True)
-            # O celular que lê o QR entra direto na conta logada no PC; o texto
-            # exibido no diálogo continua sem a sessão.
-            target = f"{url}#pair={pairing}" if pairing else url
-            segno.make_qr(target, error="M").save(image, kind="svg", scale=7, border=4)
-            return self._send(200, {"url": url, "svg": image.getvalue().decode("utf-8"), "paired": bool(pairing)})
-        self._send(404, {"error": "nao encontrado"})
+        return self._dispatch(u, self.GET_ROUTES, self.PUBLIC_GET)
+
+    def _dispatch(self, u, routes, public):
+        handler = routes.get(u.path)
+        if handler is None:
+            return self._send(404, {"error": "nao encontrado"})
+        if u.path not in public and not self._auth():
+            return self._send(401, {"error": "login"})
+        return handler(self, u)
 
     def do_POST(self):
         SERVER_METRICS.begin()
@@ -3565,6 +3111,331 @@ class H(BaseHTTPRequestHandler):
             self.rfile = raw
             SERVER_METRICS.end()
 
+    def _post_mobile_access(self, u):
+        data = self._json(max_bytes=4096)
+        if type(data.get("enabled")) is not bool:
+            raise ValueError("Informe se o acesso pelo celular deve ficar ativo.")
+        manager = self._mobile_manager()
+        with APP.mobile_access_lock:
+            if data["enabled"]:
+                previous = manager.host
+                manager.enable(data.get("host", ""))
+                try:
+                    APP.apply_settings({"mobile_enabled": True, "mobile_host": manager.host})
+                except BaseException:
+                    manager.close()
+                    if previous:
+                        manager.enable(previous)
+                    raise
+            else:
+                if manager.server is None and _mobile_connection_url():
+                    raise ValueError("Esse acesso foi configurado externamente. Ajuste o host de inicialização para desativá-lo.")
+                APP.apply_settings({"mobile_enabled": False})
+                manager.close()
+        return self._send(200, {"url": manager.url(), "enabled": bool(manager.url())})
+
+    def _post_printexp_network(self, u):
+        data = self._json(max_bytes=2048)
+        if not APP.printexp_network_lock.acquire(blocking=False):
+            return self._send(429, {"error": "Uma verificação de rede está em andamento; aguarde."})
+        try:
+            if u.path.endswith("/discover"):
+                return self._send(200, {"receivers": printexp_network.discover_receivers()})
+            return self._send(200, printexp_network.check_connection(data.get("host"), data.get("port")))
+        finally:
+            APP.printexp_network_lock.release()
+
+    def _post_layout_plan(self, u):
+        if not APP._layout_lock.acquire(blocking=False):
+            return self._send(429, {"error": "Um planejamento está em andamento; aguarde."})
+        try:
+            result = APP.plan_layout(self._json(max_bytes=65536))
+        finally:
+            APP._layout_lock.release()
+        return self._send(200, result)
+
+    def _post_auto(self, u):
+        on = self._json().get("on")
+        if type(on) is not bool: raise ValueError("O estado automatico precisa ser booleano.")
+        # Persistir a escolha antes de alterar o estado em memoria.
+        APP.apply_settings({"auto_mode": on})
+        APP.log("Modo automatico " + ("LIGADO" if on else "desligado"))
+        return self._send(200, {"auto": on})
+
+    def _post_open_folder(self, u):
+        if not self._is_loopback_client():
+            # Um telefone na rede não abre janelas no computador.
+            return self._send(403, {"error": "Disponível apenas no computador do AutoRIP."})
+        key = self._json(max_bytes=1024).get("folder")
+        if key not in OPENABLE_FOLDERS:
+            raise ValueError("Pasta desconhecida.")
+        with APP.settings_lock:
+            path = getattr(APP.s, key) or (APP.s.output_folder if key == "temp_folder" else "")
+        if not path:
+            raise ValueError("Pasta não configurada.")
+        os.makedirs(path, exist_ok=True)
+        open_in_file_manager(path)
+        return self._send(200, {"ok": True})
+
+    def _post_update_install(self, u):
+        self._json(max_bytes=1024)
+        try:
+            version = APP.install_update()
+        except UpdateBusyError as exc:
+            return self._send(409, {"error": str(exc)})
+        except FileNotFoundError as exc:
+            return self._send(404, {"error": str(exc)})
+        except (OSError, RuntimeError) as exc:
+            return self._send(500, {"error": str(exc)})
+        self._send(202, {"ok": True, "version": version,
+                         "message": f"Instalando o AutoRIP {version}. O programa fecha e abre de novo sozinho."})
+        threading.Thread(target=_close_for_update, daemon=True).start()
+        return
+
+    def _post_update_check(self, u):
+        self._json(max_bytes=1024)
+        if not getattr(sys, "frozen", False):
+            return self._send(200, {"ok": True, "update": None,
+                                    "message": "Rodando pelo código-fonte: atualize com git pull."})
+        with APP.settings_lock:
+            if APP.s.offline_mode:
+                return self._send(200, {"ok": True, "update": APP.update_summary(),
+                                        "message": "Modo offline: a procura de atualização está desligada."})
+        threading.Thread(target=APP.check_for_update, kwargs={"force": True, "manual": True}, daemon=True).start()
+        return self._send(202, {"ok": True, "update": APP.update_summary(),
+                                "message": "Procurando atualização…"})
+
+    def _post_shutdown(self, u):
+        self._send(202, {"ok": True, "message": "AutoRIP sera encerrado."})
+        threading.Thread(target=shutdown_server, daemon=True).start()
+        return
+
+    def _post_printexp_send(self, u):
+        data = self._json(max_bytes=2048)
+        job_id = data.get("id")
+        if not isinstance(job_id, str):
+            raise ValueError("Informe o trabalho.")
+        again = data.get("again")
+        if again is not None and not isinstance(again, str):
+            raise ValueError("Confirmação de reenvio inválida.")
+        try:
+            return self._send(200, APP.send_to_printexp(job_id, again=again))
+        except AlreadySent as exc:
+            return self._send(409, {"error": str(exc), "code": "already_sent", "previous": exc.previous})
+        except RuntimeError as exc:
+            return self._send(429, {"error": str(exc)})
+
+    def _post_jobs_control(self, u):
+        data = self._json(max_bytes=8192)
+        job_id, action = data.get("id"), data.get("action")
+        if not isinstance(job_id, str) or not isinstance(action, str):
+            raise ValueError("O controle precisa informar id e acao.")
+        return self._send(200, APP.control_job(job_id, action))
+
+    def _post_jobs_retry(self, u):
+        job_id = self._json(max_bytes=2048).get("id")
+        if not isinstance(job_id, str):
+            raise ValueError("Informe o trabalho.")
+        try:
+            return self._send(200, APP.retry_job(job_id))
+        except FileNotFoundError as exc:
+            return self._send(404, {"error": str(exc)})
+
+    def _post_jobs_note(self, u):
+        data = self._json(max_bytes=4096)
+        job_id = data.get("id")
+        if not isinstance(job_id, str) or not job_id:
+            raise ValueError("Informe o trabalho.")
+        try:
+            return self._send(200, APP.set_job_note(job_id, data.get("note", "")))
+        except KeyError:
+            return self._send(404, {"error": "Trabalho não encontrado."})
+
+    def _post_jobs_move(self, u):
+        data = self._json(max_bytes=2048)
+        job_id, where = data.get("id"), data.get("where")
+        if not isinstance(job_id, str) or not isinstance(where, str):
+            raise ValueError("Informe o trabalho e a posicao.")
+        return self._send(200, APP.move_job(job_id, where))
+
+    def _post_jobs_control_all(self, u):
+        action = self._json(max_bytes=2048).get("action")
+        if not isinstance(action, str):
+            raise ValueError("Informe a acao da fila.")
+        return self._send(200, APP.control_queue(action))
+
+    @staticmethod
+    def _requested_width(data):
+        width = data.get("width", "")
+        if not isinstance(width, (str, int, float)) or isinstance(width, bool):
+            raise ValueError("A largura precisa ser numerica.")
+        return width
+
+    def _post_done_files_redo(self, u):
+        data = self._json(max_bytes=8192)
+        name, width = data.get("name"), self._requested_width(data)
+        if not isinstance(name, str) or not name:
+            raise ValueError("Informe o nome do arquivo concluido.")
+        try:
+            return self._send(202, APP.redo_done_file(name, width))
+        except FileNotFoundError as exc:
+            return self._send(404, {"error": str(exc)})
+
+    def _post_error_files_enqueue(self, u):
+        data = self._json(max_bytes=8192)
+        name, width = data.get("name"), self._requested_width(data)
+        where = data.get("where", "erros")
+        if not isinstance(name, str) or not name or not isinstance(where, str):
+            raise ValueError("Informe o nome do arquivo da pasta de erros.")
+        try:
+            return self._send(202, APP.enqueue_error_file(name, width, where))
+        except FileNotFoundError as exc:
+            return self._send(404, {"error": str(exc)})
+
+    def _post_hot_files_enqueue(self, u):
+        data = self._json(max_bytes=8192)
+        name, width = data.get("name"), self._requested_width(data)
+        if not isinstance(name, str) or not name:
+            raise ValueError("Informe o nome do arquivo da hot folder.")
+        return self._send(202, APP.enqueue_hot_file(name, width))
+
+    def _post_upload(self, u):
+        q = parse_qs(u.query)
+        name = safe_filename(q.get("name", ["arte.png"])[0])
+        if not name.lower().endswith(EXTS):
+            return self._send(400, {"error": "formato nao suportado"})
+        job = APP.receive_upload(self, name, q.get("width", [""])[0], q.get("note", [""])[0])
+        return self._send(202, job)
+
+    def _post_login(self, u):
+        if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
+        password = self._json(max_bytes=8192).get("password", "")
+        if not isinstance(password, str) or len(password) > MAX_PASSWORD_LENGTH:
+            return self._send(400, {"error": f"a senha pode ter no maximo {MAX_PASSWORD_LENGTH} caracteres"})
+        success = APP.check_pass(password)
+        self._record_login(success)
+        if success:
+            return self._send(200, {"token": self._issue_token()})
+        return self._send(401, {"error": "senha incorreta"})
+
+    def _post_logout(self, u):
+        everyone = self._json(max_bytes=1024).get("all") is True
+        with APP.lock:
+            if everyone:
+                APP.tokens.clear()
+            else:
+                APP.tokens.discard(self.headers.get("X-Token", ""))
+            remaining = APP.tokens.active_count()
+        APP.log("Painel: saiu de todos os aparelhos" if everyone else "Painel: sessão encerrada")
+        return self._send(200, {"ok": True, "sessions": remaining})
+
+    def _post_setpass(self, u):
+        d = self._json(max_bytes=8192); new = d.get("new", "")
+        if not isinstance(new, str) or len(new) < MIN_PASSWORD_LENGTH or len(new) > MAX_PASSWORD_LENGTH:
+            return self._send(400, {"error": f"a senha precisa ter entre {MIN_PASSWORD_LENGTH} e {MAX_PASSWORD_LENGTH} caracteres"})
+        with APP.lock:
+            if APP.has_pass():
+                if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
+                current = d.get("password", "")
+                success = isinstance(current, str) and len(current) <= MAX_PASSWORD_LENGTH and APP.check_pass(current)
+                self._record_login(success)
+                if not success: return self._send(401, {"error": "senha atual incorreta"})
+            APP.set_pass(new)
+        return self._send(200, {"token": self._issue_token()})
+
+    def _post_prints_printed(self, u):
+        APP.mark_printed(self._json().get("name", "")); return self._send(200, {"ok": True})
+
+    def _post_prints_reprint(self, u):
+        return self._send(200, APP.reprint(self._json(max_bytes=2048).get("name", "")))
+
+    def _post_prints_delete(self, u):
+        APP.delete_print(self._json().get("name", "")); return self._send(200, {"ok": True})
+
+    def _post_agent(self, u):
+        with APP.settings_lock: settings = APP.s
+        if settings.offline_mode: return self._send(400, {"error": "Modo offline ligado. Desligue em Configuracoes para usar o agente."})
+        try:
+            d = self._json()
+            with APP.lock:
+                jobs, logs = [dict(job) for job in APP.jobs], list(APP.log_lines)
+            question = d.get("question")
+            if question is not None and not isinstance(question, str):
+                raise ValueError("A pergunta precisa ser texto.")
+            offline_check = lambda: APP.s.offline_mode
+            txt = agent.ask(settings, jobs, logs, question or None, offline_check=offline_check,
+                            provider=d.get("provider"))
+            APP.log("Agente de IA: sugestoes geradas"); return self._send(200, {"text": txt})
+        except Exception as e:
+            return self._send(502, {"error": str(e)})
+
+    def _post_brand_image(self, u):
+        length = self.headers.get("Content-Length", "0")
+        if not _is_ascii_decimal(length) or int(length) <= 0:
+            raise ValueError("arquivo de imagem vazio ou invalido")
+        if int(length) > MAX_IMAGE_UPLOAD_BYTES: raise OverflowError("imagem de marca excede 10 MiB")
+        data = self.rfile.read(int(length))
+        if len(data) != int(length): raise ValueError("upload da imagem incompleto")
+        with Image.open(io.BytesIO(data)) as source:
+            if source.width * source.height > 16_000_000: raise ValueError("imagem de marca acima de 16 megapixels")
+            source.load(); image = source.convert("RGBA")
+        bd = os.path.join(APP.home, "brand"); os.makedirs(bd, exist_ok=True)
+        filename = "logo.png" if u.path == "/api/logo" else "watermark.png"
+        f = os.path.join(bd, filename)
+        fd, temporary = tempfile.mkstemp(prefix=".brand.", suffix=".tmp", dir=bd); os.close(fd)
+        try:
+            image.save(temporary, format="PNG")
+            os.replace(temporary, f)
+        finally:
+            try: os.remove(temporary)
+            except OSError: pass
+        APP.apply_settings({"brand_logo" if u.path == "/api/logo" else "watermark_path": f})
+        return self._send(200, {"ok": True})
+
+    def _post_settings(self, u):
+        APP.apply_settings(self._json()); return self._send(200, self._settings_public())
+
+    POST_ROUTES = {
+        "/api/account/auto": _post_account_auto,
+        "/api/account/login": _post_account_login,
+        "/api/account/create": _post_account_create,
+        "/api/account/logout": _post_account_logout,
+        "/api/account/disconnect-others": _post_account_disconnect_others,
+        "/api/account/password": _post_account_password,
+        "/api/account/remove": _post_account_remove,
+        "/api/mobile/access": _post_mobile_access,
+        "/api/printexp/discover": _post_printexp_network,
+        "/api/printexp/check": _post_printexp_network,
+        "/api/layout/plan": _post_layout_plan,
+        "/api/auto": _post_auto,
+        "/api/open-folder": _post_open_folder,
+        "/api/update/install": _post_update_install,
+        "/api/update/check": _post_update_check,
+        "/api/shutdown": _post_shutdown,
+        "/api/printexp/send": _post_printexp_send,
+        "/api/jobs/control": _post_jobs_control,
+        "/api/jobs/retry": _post_jobs_retry,
+        "/api/jobs/note": _post_jobs_note,
+        "/api/jobs/move": _post_jobs_move,
+        "/api/jobs/control-all": _post_jobs_control_all,
+        "/api/done-files/redo": _post_done_files_redo,
+        "/api/error-files/enqueue": _post_error_files_enqueue,
+        "/api/hot-files/enqueue": _post_hot_files_enqueue,
+        "/api/upload": _post_upload,
+        "/api/login": _post_login,
+        "/api/logout": _post_logout,
+        "/api/setpass": _post_setpass,
+        "/api/prints/printed": _post_prints_printed,
+        "/api/prints/reprint": _post_prints_reprint,
+        "/api/prints/delete": _post_prints_delete,
+        "/api/agent": _post_agent,
+        "/api/logo": _post_brand_image,
+        "/api/watermark": _post_brand_image,
+        "/api/settings": _post_settings,
+    }
+    # Toda rota exige sessão, salvo as que abrem uma (cada uma faz a própria verificação).
+    PUBLIC_POST = frozenset(("/api/account/auto", "/api/account/login", "/api/account/create", "/api/login", "/api/setpass"))
+
     def _do_post(self):
         if not self._host_allowed():
             return self._send(403, {"error": "host local nao autorizado"})
@@ -3572,296 +3443,10 @@ class H(BaseHTTPRequestHandler):
         if not self._origin_allowed():
             return self._send(403, {"error": "origem da requisicao nao autorizada"})
         try:
-            if u.path == "/api/mobile/access":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                data = self._json(max_bytes=4096)
-                if type(data.get("enabled")) is not bool:
-                    raise ValueError("Informe se o acesso pelo celular deve ficar ativo.")
-                manager = self._mobile_manager()
-                with APP.mobile_access_lock:
-                    if data["enabled"]:
-                        previous = manager.host
-                        manager.enable(data.get("host", ""))
-                        try:
-                            APP.apply_settings({"mobile_enabled": True, "mobile_host": manager.host})
-                        except BaseException:
-                            manager.close()
-                            if previous:
-                                manager.enable(previous)
-                            raise
-                    else:
-                        if manager.server is None and _mobile_connection_url():
-                            raise ValueError("Esse acesso foi configurado externamente. Ajuste o host de inicialização para desativá-lo.")
-                        APP.apply_settings({"mobile_enabled": False})
-                        manager.close()
-                return self._send(200, {"url": manager.url(), "enabled": bool(manager.url())})
-            if u.path in ("/api/printexp/discover", "/api/printexp/check"):
-                if not self._auth(): return self._send(401, {"error": "login"})
-                data = self._json(max_bytes=2048)
-                if not APP.printexp_network_lock.acquire(blocking=False):
-                    return self._send(429, {"error": "Uma verificação de rede está em andamento; aguarde."})
-                try:
-                    if u.path.endswith("/discover"):
-                        return self._send(200, {"receivers": printexp_network.discover_receivers()})
-                    return self._send(200, printexp_network.check_connection(data.get("host"), data.get("port")))
-                finally:
-                    APP.printexp_network_lock.release()
-            if u.path == "/api/layout/plan":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                if not APP._layout_lock.acquire(blocking=False):
-                    return self._send(429, {"error": "Um planejamento está em andamento; aguarde."})
-                try:
-                    result = APP.plan_layout(self._json(max_bytes=65536))
-                finally:
-                    APP._layout_lock.release()
-                return self._send(200, result)
-            if u.path == "/api/auto":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                on = self._json().get("on")
-                if type(on) is not bool: raise ValueError("O estado automatico precisa ser booleano.")
-                # Persistir a escolha antes de alterar o estado em memoria.
-                APP.apply_settings({"auto_mode": on})
-                APP.log("Modo automatico " + ("LIGADO" if on else "desligado"))
-                return self._send(200, {"auto": on})
-            if u.path == "/api/open-folder":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                try:
-                    local = ipaddress.ip_address(self.client_address[0]).is_loopback
-                except ValueError:
-                    local = False
-                if not local:
-                    # Um telefone na rede não abre janelas no computador.
-                    return self._send(403, {"error": "Disponível apenas no computador do AutoRIP."})
-                key = self._json(max_bytes=1024).get("folder")
-                if key not in OPENABLE_FOLDERS:
-                    raise ValueError("Pasta desconhecida.")
-                with APP.settings_lock:
-                    path = getattr(APP.s, key) or (APP.s.output_folder if key == "temp_folder" else "")
-                if not path:
-                    raise ValueError("Pasta não configurada.")
-                os.makedirs(path, exist_ok=True)
-                open_in_file_manager(path)
-                return self._send(200, {"ok": True})
-            if u.path == "/api/update/install":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                self._json(max_bytes=1024)
-                try:
-                    version = APP.install_update()
-                except UpdateBusyError as exc:
-                    return self._send(409, {"error": str(exc)})
-                except FileNotFoundError as exc:
-                    return self._send(404, {"error": str(exc)})
-                except (OSError, RuntimeError) as exc:
-                    return self._send(500, {"error": str(exc)})
-                self._send(202, {"ok": True, "version": version,
-                                 "message": f"Instalando o AutoRIP {version}. O programa fecha e abre de novo sozinho."})
-                threading.Thread(target=_close_for_update, daemon=True).start()
-                return
-            if u.path == "/api/update/check":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                self._json(max_bytes=1024)
-                if not getattr(sys, "frozen", False):
-                    return self._send(200, {"ok": True, "update": None,
-                                            "message": "Rodando pelo código-fonte: atualize com git pull."})
-                with APP.settings_lock:
-                    if APP.s.offline_mode:
-                        return self._send(200, {"ok": True, "update": APP.update_summary(),
-                                                "message": "Modo offline: a procura de atualização está desligada."})
-                threading.Thread(target=APP.check_for_update, kwargs={"force": True, "manual": True}, daemon=True).start()
-                return self._send(202, {"ok": True, "update": APP.update_summary(),
-                                        "message": "Procurando atualização…"})
-            if u.path == "/api/shutdown":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                self._send(202, {"ok": True, "message": "AutoRIP sera encerrado."})
-                threading.Thread(target=shutdown_server, daemon=True).start()
-                return
-            if u.path == "/api/printexp/send":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                data = self._json(max_bytes=2048)
-                job_id = data.get("id")
-                if not isinstance(job_id, str):
-                    raise ValueError("Informe o trabalho.")
-                again = data.get("again")
-                if again is not None and not isinstance(again, str):
-                    raise ValueError("Confirmação de reenvio inválida.")
-                try:
-                    return self._send(200, APP.send_to_printexp(job_id, again=again))
-                except AlreadySent as exc:
-                    return self._send(409, {"error": str(exc), "code": "already_sent", "previous": exc.previous})
-                except RuntimeError as exc:
-                    return self._send(429, {"error": str(exc)})
-            if u.path == "/api/jobs/control":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                data = self._json(max_bytes=8192)
-                job_id, action = data.get("id"), data.get("action")
-                if not isinstance(job_id, str) or not isinstance(action, str):
-                    raise ValueError("O controle precisa informar id e acao.")
-                return self._send(200, APP.control_job(job_id, action))
-            if u.path == "/api/jobs/retry":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                job_id = self._json(max_bytes=2048).get("id")
-                if not isinstance(job_id, str):
-                    raise ValueError("Informe o trabalho.")
-                try:
-                    return self._send(200, APP.retry_job(job_id))
-                except FileNotFoundError as exc:
-                    return self._send(404, {"error": str(exc)})
-            if u.path == "/api/jobs/note":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                data = self._json(max_bytes=4096)
-                job_id = data.get("id")
-                if not isinstance(job_id, str) or not job_id:
-                    raise ValueError("Informe o trabalho.")
-                try:
-                    return self._send(200, APP.set_job_note(job_id, data.get("note", "")))
-                except KeyError:
-                    return self._send(404, {"error": "Trabalho não encontrado."})
-            if u.path == "/api/jobs/move":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                data = self._json(max_bytes=2048)
-                job_id, where = data.get("id"), data.get("where")
-                if not isinstance(job_id, str) or not isinstance(where, str):
-                    raise ValueError("Informe o trabalho e a posicao.")
-                return self._send(200, APP.move_job(job_id, where))
-            if u.path == "/api/jobs/control-all":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                action = self._json(max_bytes=2048).get("action")
-                if not isinstance(action, str):
-                    raise ValueError("Informe a acao da fila.")
-                return self._send(200, APP.control_queue(action))
-            if u.path == "/api/done-files/redo":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                data = self._json(max_bytes=8192)
-                name, width = data.get("name"), data.get("width", "")
-                if not isinstance(name, str) or not name:
-                    raise ValueError("Informe o nome do arquivo concluido.")
-                if not isinstance(width, (str, int, float)) or isinstance(width, bool):
-                    raise ValueError("A largura precisa ser numerica.")
-                try:
-                    return self._send(202, APP.redo_done_file(name, width))
-                except FileNotFoundError as exc:
-                    return self._send(404, {"error": str(exc)})
-            if u.path == "/api/error-files/enqueue":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                data = self._json(max_bytes=8192)
-                name, width = data.get("name"), data.get("width", "")
-                where = data.get("where", "erros")
-                if not isinstance(name, str) or not name or not isinstance(where, str):
-                    raise ValueError("Informe o nome do arquivo da pasta de erros.")
-                if not isinstance(width, (str, int, float)) or isinstance(width, bool):
-                    raise ValueError("A largura precisa ser numerica.")
-                try:
-                    return self._send(202, APP.enqueue_error_file(name, width, where))
-                except FileNotFoundError as exc:
-                    return self._send(404, {"error": str(exc)})
-            if u.path == "/api/hot-files/enqueue":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                data = self._json(max_bytes=8192)
-                name, width = data.get("name"), data.get("width", "")
-                if not isinstance(name, str) or not name:
-                    raise ValueError("Informe o nome do arquivo da hot folder.")
-                if not isinstance(width, (str, int, float)) or isinstance(width, bool):
-                    raise ValueError("A largura precisa ser numerica.")
-                return self._send(202, APP.enqueue_hot_file(name, width))
-            if u.path == "/api/upload":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                q = parse_qs(u.query)
-                name = safe_filename(q.get("name", ["arte.png"])[0])
-                if not name.lower().endswith(EXTS):
-                    return self._send(400, {"error": "formato nao suportado"})
-                job = APP.receive_upload(self, name, q.get("width", [""])[0], q.get("note", [""])[0])
-                return self._send(202, job)
-            if u.path.startswith("/api/account/"):
-                return self._account_post(u.path)
             if u.path in ("/api/login", "/api/setpass") and (APP.accounts.has_accounts() or APP.accounts.load_error):
                 # Com contas cadastradas, a senha única do painel deixa de abrir sessões.
                 return self._send(401, {"error": "Entre com a sua conta."})
-            if u.path == "/api/login":
-                if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
-                password = self._json(max_bytes=8192).get("password", "")
-                if not isinstance(password, str) or len(password) > MAX_PASSWORD_LENGTH:
-                    return self._send(400, {"error": f"a senha pode ter no maximo {MAX_PASSWORD_LENGTH} caracteres"})
-                success = APP.check_pass(password)
-                self._record_login(success)
-                if success:
-                    return self._send(200, {"token": self._issue_token()})
-                return self._send(401, {"error": "senha incorreta"})
-            if u.path == "/api/logout":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                everyone = self._json(max_bytes=1024).get("all") is True
-                with APP.lock:
-                    if everyone:
-                        APP.tokens.clear()
-                    else:
-                        APP.tokens.discard(self.headers.get("X-Token", ""))
-                    remaining = APP.tokens.active_count()
-                APP.log("Painel: saiu de todos os aparelhos" if everyone else "Painel: sessão encerrada")
-                return self._send(200, {"ok": True, "sessions": remaining})
-            if u.path == "/api/setpass":
-                d = self._json(max_bytes=8192); new = d.get("new", "")
-                if not isinstance(new, str) or len(new) < MIN_PASSWORD_LENGTH or len(new) > MAX_PASSWORD_LENGTH:
-                    return self._send(400, {"error": f"a senha precisa ter entre {MIN_PASSWORD_LENGTH} e {MAX_PASSWORD_LENGTH} caracteres"})
-                with APP.lock:
-                    if APP.has_pass():
-                        if self._login_limited(): return self._send(429, {"error": "muitas tentativas; aguarde um minuto"})
-                        current = d.get("password", "")
-                        success = isinstance(current, str) and len(current) <= MAX_PASSWORD_LENGTH and APP.check_pass(current)
-                        self._record_login(success)
-                        if not success: return self._send(401, {"error": "senha atual incorreta"})
-                    APP.set_pass(new)
-                return self._send(200, {"token": self._issue_token()})
-            if u.path == "/api/prints/printed":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                APP.mark_printed(self._json().get("name", "")); return self._send(200, {"ok": True})
-            if u.path == "/api/prints/reprint":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                return self._send(200, APP.reprint(self._json(max_bytes=2048).get("name", "")))
-            if u.path == "/api/prints/delete":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                APP.delete_print(self._json().get("name", "")); return self._send(200, {"ok": True})
-            if u.path == "/api/agent":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                with APP.settings_lock: settings = APP.s
-                if settings.offline_mode: return self._send(400, {"error": "Modo offline ligado. Desligue em Configuracoes para usar o agente."})
-                try:
-                    d = self._json()
-                    with APP.lock:
-                        jobs, logs = [dict(job) for job in APP.jobs], list(APP.log_lines)
-                    question = d.get("question")
-                    if question is not None and not isinstance(question, str):
-                        raise ValueError("A pergunta precisa ser texto.")
-                    offline_check = lambda: APP.s.offline_mode
-                    txt = agent.ask(settings, jobs, logs, question or None, offline_check=offline_check,
-                                    provider=d.get("provider"))
-                    APP.log("Agente de IA: sugestoes geradas"); return self._send(200, {"text": txt})
-                except Exception as e:
-                    return self._send(502, {"error": str(e)})
-            if u.path in ("/api/logo", "/api/watermark"):
-                if not self._auth(): return self._send(401, {"error": "login"})
-                length = self.headers.get("Content-Length", "0")
-                if not _is_ascii_decimal(length) or int(length) <= 0:
-                    raise ValueError("arquivo de imagem vazio ou invalido")
-                if int(length) > MAX_IMAGE_UPLOAD_BYTES: raise OverflowError("imagem de marca excede 10 MiB")
-                data = self.rfile.read(int(length))
-                if len(data) != int(length): raise ValueError("upload da imagem incompleto")
-                with Image.open(io.BytesIO(data)) as source:
-                    if source.width * source.height > 16_000_000: raise ValueError("imagem de marca acima de 16 megapixels")
-                    source.load(); image = source.convert("RGBA")
-                bd = os.path.join(APP.home, "brand"); os.makedirs(bd, exist_ok=True)
-                filename = "logo.png" if u.path == "/api/logo" else "watermark.png"
-                f = os.path.join(bd, filename)
-                fd, temporary = tempfile.mkstemp(prefix=".brand.", suffix=".tmp", dir=bd); os.close(fd)
-                try:
-                    image.save(temporary, format="PNG")
-                    os.replace(temporary, f)
-                finally:
-                    try: os.remove(temporary)
-                    except OSError: pass
-                APP.apply_settings({"brand_logo" if u.path == "/api/logo" else "watermark_path": f})
-                return self._send(200, {"ok": True})
-            if u.path == "/api/settings":
-                if not self._auth(): return self._send(401, {"error": "login"})
-                APP.apply_settings(self._json()); return self._send(200, self._settings_public())
+            return self._dispatch(u, self.POST_ROUTES, self.PUBLIC_POST)
         except QueueFullError as e:
             return self._send(429, {"error": str(e)})
         except FileNotFoundError as e:
@@ -3879,7 +3464,6 @@ class H(BaseHTTPRequestHandler):
         except Exception as e:
             SERVER_METRICS.internal_error()
             traceback.print_exc(); return self._send(500, {"error": str(e)})
-        self._send(404, {"error": "nao encontrado"})
 
 
 def _can_close_idle_browser(app):

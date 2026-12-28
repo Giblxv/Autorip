@@ -4,7 +4,6 @@ O arquivo pode conter tokens de integrações; ele é gravado atomicamente e com
 permissões privadas quando o sistema operacional suporta chmod POSIX.
 """
 import json
-import ipaddress
 import math
 import re
 import os
@@ -14,6 +13,7 @@ from urllib.parse import urlsplit
 
 from . import ink_curves
 from .paths import sync_directory
+from .net_safety import is_loopback_host
 
 # Padrões antigos que mudaram, por versão. Uma configuração gravada antes da
 # mudança e ainda no padrão antigo passa ao novo; valor escolhido pelo usuário
@@ -327,21 +327,13 @@ class Settings:
             if not host or parsed.username or parsed.password or parsed.query or parsed.fragment:
                 raise ValueError(f"Configuracao invalida: URL {name} nao deve conter credenciais, query ou fragmento.")
             if hosts and not any(host == allowed or host.endswith("." + allowed) for allowed in hosts):
-                if not (parsed.scheme == "http" and _is_loopback(host)):
+                if not (parsed.scheme == "http" and is_loopback_host(host)):
                     raise ValueError(f"Configuracao invalida: host de {name} fora da allowlist.")
             if parsed.scheme == "https":
                 return
-            if parsed.scheme == "http" and _is_loopback(host):
+            if parsed.scheme == "http" and is_loopback_host(host):
                 return
             raise ValueError(f"Configuracao invalida: {name} precisa usar HTTPS.")
-
-        def _is_loopback(host):
-            if host == "localhost":
-                return True
-            try:
-                return ipaddress.ip_address(host).is_loopback
-            except ValueError:
-                return False
 
         endpoint("webhook_url", self.webhook_url)
         endpoint("trello_base", self.trello_base, ("trello.com",))

@@ -9,8 +9,9 @@ from .config import Settings
 from .engine import Rip
 from .watcher import watch, run_once, _signature
 from .paths import (ProcessLock, next_available_path, manual_journal_path,
-                    file_sha256, find_marked_output, write_json_atomic)
-from .prt import read_header
+                    file_sha256, write_json_atomic)
+from .journal import (journal_info, marked_output, never_published, require_same_source,
+                      write_output_metadata)
 
 
 _JOURNAL_VERSION = 1
@@ -63,23 +64,6 @@ def _read_manual_journal(path, canonical_source):
         return None
 
 
-def _write_manual_metadata(output, info):
-    fields = ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_dots", "n_rows", "has_alpha")
-    metadata = {key: info[key] for key in fields if key in info}
-    write_json_atomic(output + ".meta.json", metadata, prefix=".meta.")
-
-
-def _manual_output(marker):
-    output = find_marked_output(marker)
-    if output is None:
-        return None
-    try:
-        read_header(output)
-        return output
-    except (OSError, ValueError, TypeError):
-        return None
-
-
 def _process_manual_file(source, rip, s, width_cm=None, force=False):
     source = os.fspath(source)
     if os.path.islink(source):
@@ -93,39 +77,26 @@ def _process_manual_file(source, rip, s, width_cm=None, force=False):
     journal = manual_journal_path(s.output_folder, source)
     marker = _read_manual_journal(journal, canonical)
     if marker and marker.get("fingerprint") == fingerprint and not force:
-        output = _manual_output(marker)
-        phase = marker["phase"]
-        if phase == "success":
-            if output:
-                info = marker.get("info") or {}
-                if not marker.get("metadata_written"):
-                    _write_manual_metadata(output, info)
-                    marker["metadata_written"] = True
-                    write_json_atomic(journal, marker)
-                print(f"Já processado; PRT validado por hash: {output}")
-            else:
-                print("Journal indica conclusão, mas a saída não está disponível; não vou repetir o RIP automaticamente.")
-            return None
-        if phase == "error" and output:
-            marker.update(phase="success", output=os.path.basename(output))
+        output = marked_output(marker)
+        if output:
+            already_done = marker["phase"] == "success"
+            changed = not already_done
+            marker.update(phase="success")
+            if changed:
+                marker["output"] = os.path.basename(output)
             info = marker.get("info") or {}
-            if info and not marker.get("metadata_written"):
-                _write_manual_metadata(output, info)
-                marker["metadata_written"] = True
-            write_json_atomic(journal, marker)
-            print(f"Recuperado sem repetir o RIP; PRT validado por hash: {output}")
-            return None
-        if phase == "processing" and marker.get("output_sha256"):
-            if output:
-                marker.update(phase="success", output=os.path.basename(output))
-                info = marker.get("info") or {}
-                if info and not marker.get("metadata_written"):
-                    _write_manual_metadata(output, info)
-                    marker["metadata_written"] = True
+            if not marker.get("metadata_written") and (info or already_done):
+                write_output_metadata(output, info)
+                marker["metadata_written"] = changed = True
+            if changed:
                 write_json_atomic(journal, marker)
-                print(f"Recuperado sem repetir o RIP; PRT validado por hash: {output}")
-            else:
-                print("Journal ambíguo: hash foi preparado antes da publicação, mas o PRT correspondente não foi encontrado. Entrada preservada; confira a pasta de saída antes de usar --force.")
+            print(f"{'Já processado' if already_done else 'Recuperado sem repetir o RIP'}; PRT validado por hash: {output}")
+            return None
+        if marker["phase"] == "success":
+            print("Journal indica conclusão, mas a saída não está disponível; não vou repetir o RIP automaticamente.")
+            return None
+        if marker["phase"] == "processing" and not never_published(marker):
+            print("Journal ambíguo: hash foi preparado antes da publicação, mas o PRT correspondente não foi encontrado. Entrada preservada; confira a pasta de saída antes de usar --force.")
             return None
         # Um marcador processing sem hash prova que a publicação ainda não começou; erro pode ser repetido.
 
@@ -149,21 +120,18 @@ def _process_manual_file(source, rip, s, width_cm=None, force=False):
     def before_publish(temporary_path, preview):
         # A origem pode ter sido substituída ou editada enquanto o RIP rodava.
         # Não vincule então o PRT à assinatura/hash capturados no início.
-        if _signature(source) != signature:
-            raise RuntimeError("A imagem de entrada mudou durante o RIP; o PRT não será publicado.")
+        require_same_source(signature, _signature(source))
         marker["output_sha256"] = file_sha256(temporary_path)
-        marker["info"] = {key: preview[key] for key in
-                           ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")}
+        marker["info"] = journal_info(preview)
         write_json_atomic(journal, marker)
 
     try:
         info = rip.process(source, preferred, width_cm, progress=lambda p: print(f"\r{p*100:5.1f}%", end=""),
                            before_publish=before_publish)
         output = info.pop("output_path")
-        _write_manual_metadata(output, info)
+        write_output_metadata(output, info)
         marker.update(phase="success", output=os.path.basename(output), metadata_written=True,
-                      info={key: info[key] for key in
-                            ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")})
+                      info=journal_info(info))
         write_json_atomic(journal, marker)
         print(f"\nConcluído: {output}")
         print(info)

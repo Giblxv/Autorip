@@ -1,6 +1,5 @@
 """Integracoes opcionais, downloads limitados e outbox duravel para operacao DTF."""
 import base64
-import ipaddress
 import json
 import os
 import secrets
@@ -12,6 +11,7 @@ import urllib.parse
 import urllib.request
 from .imaging import Image
 from .paths import publish_unique_file, safe_filename, sync_directory
+from .net_safety import NoRedirect, is_loopback_host
 
 IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 MAX_API_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -95,11 +95,6 @@ def _load_trello_seen(home):
 
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, newurl):
-        return None
-
-
 def _req(url, data=None, headers=None, method=None, timeout=20):
     h = {"User-Agent": "AutoRIP/0.6"}
     h.update(headers or {})
@@ -109,7 +104,7 @@ def _req(url, data=None, headers=None, method=None, timeout=20):
         h.setdefault("Content-Type", "application/json")
     request = urllib.request.Request(url, data=body, headers=h,
                                      method=method or ("POST" if body is not None else "GET"))
-    opener = urllib.request.build_opener(_NoRedirect())
+    opener = urllib.request.build_opener(NoRedirect())
     with opener.open(request, timeout=timeout) as response:
         length = response.headers.get("Content-Length")
         if (length := _content_length(length, MAX_API_RESPONSE_BYTES)) is not None and length > MAX_API_RESPONSE_BYTES:
@@ -125,18 +120,9 @@ def _trello(s, path, **query):
     parsed = urllib.parse.urlsplit(s.trello_base)
     host = (parsed.hostname or "").lower().rstrip(".")
     if not ((parsed.scheme == "https" and (host == "trello.com" or host.endswith(".trello.com")))
-            or (parsed.scheme == "http" and _loopback_host(host))):
+            or (parsed.scheme == "http" and is_loopback_host(host))):
         raise ValueError("Base Trello precisa ser HTTPS em trello.com (ou loopback para testes locais).")
     return f"{s.trello_base.rstrip('/')}{path}?{urllib.parse.urlencode(query)}"
-
-
-def _loopback_host(host):
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def _trello_headers(s):
@@ -248,7 +234,7 @@ def _allowed_attachment_url(url, allow_loopback=False):
     if parsed.username or parsed.password or not host:
         return False
     if parsed.scheme == "http":
-        return allow_loopback and _loopback_host(host)
+        return allow_loopback and is_loopback_host(host)
     if parsed.scheme != "https":
         return False
     return (host == "trello.com" or host.endswith(".trello.com")
@@ -358,7 +344,7 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
         TRELLO_METRICS.api_failure()
         raise
     trello_base = urllib.parse.urlsplit(s.trello_base)
-    allow_loopback = trello_base.scheme == "http" and _loopback_host(trello_base.hostname or "")
+    allow_loopback = trello_base.scheme == "http" and is_loopback_host(trello_base.hostname or "")
     count = 0
     for card, attachment in _trello_attachments(cards, log, TRELLO_METRICS):
         if _is_offline(s, offline_check):

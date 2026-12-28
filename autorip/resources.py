@@ -1,5 +1,4 @@
 """Recursos disponíveis ao processo, sem dependências opcionais."""
-import math
 import os
 import posixpath
 import sys
