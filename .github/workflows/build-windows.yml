@@ -25,7 +25,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          fetch-depth: 0                 # a tag é comparada com a main, e um dos testes usa uma tela antiga
           persist-credentials: false
+
+      # Primeiro de tudo: tag com o número errado ou criada fora da main não vira instalador.
+      - name: Conferir a tag da versão
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python3 tools/check_release_version.py "$GITHUB_REF_NAME"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::A tag $GITHUB_REF_NAME não está na main. Apague a tag e crie de novo com o alvo main."; exit 1; }
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -49,10 +58,18 @@ jobs:
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/panel-browser" playwright@1.66.1
           "$RUNNER_TEMP/panel-browser/node_modules/.bin/playwright" install --with-deps chromium
 
-      - name: Abrir o painel no navegador, entrar e trocar a senha
+      # O instalador depende deste job: com qualquer tela do painel travada, nada é compilado.
+      - name: Abrir e usar cada tela do painel num navegador
         env:
           AUTORIP_PLAYWRIGHT_MODULE: ${{ runner.temp }}/panel-browser/node_modules/playwright
-        run: node tools/smoke_account_ui.cjs
+        run: |
+          failed=0
+          for script in tools/smoke_*.cjs; do
+            echo "::group::$script"
+            timeout 240 node "$script" "$RUNNER_TEMP/$(basename "$script" .cjs)" || { failed=1; echo "::error::$script falhou"; }
+            echo "::endgroup::"
+          done
+          exit $failed
 
   build-windows:
     name: Build Windows and Inno Setup
