@@ -4,7 +4,6 @@ Nunca leva senhas, tokens nem contas. Restaurar soma: uma linha de relatório qu
 from collections import Counter
 import csv
 from datetime import date
-import io
 import json
 import os
 import re
@@ -85,25 +84,15 @@ def _entries(source):
     return found, settings
 
 
-def _rows(data):
-    text = data.decode("utf-8-sig")
-    return [tuple(row) for row in list(csv.reader(io.StringIO(text), delimiter=";"))[1:] if row]
-
-
 def _merge_report(home, month, data):
     """Acrescenta ao mês as linhas que faltam, na ordem do relógio. Devolve quantas entraram."""
-    try:
-        incoming = _rows(data)
-    except (UnicodeDecodeError, csv.Error) as exc:
-        raise ValueError(_BAD) from exc
-    # Só linhas de relatório de verdade: data e hora na primeira coluna.
-    incoming = [row for row in incoming if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", row[0]) and row[0][:7] == month
-                and len(row) >= len(report.FIELDS)]
+    # Só linhas de relatório de verdade; uma linha estragada por queda de energia não impede as outras de voltar.
+    incoming = [row for row in report.stored_rows(data) if row[0][:7] == month]
     with report.locked(home, month) as path:
         current = []
         if os.path.exists(path):
             with open(path, "rb") as source:
-                current = _rows(source.read())
+                current = report.stored_rows(source.read())
         missing = Counter(incoming) - Counter(current)
         if not missing:
             return 0

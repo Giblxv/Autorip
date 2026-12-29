@@ -105,9 +105,7 @@ def _add_waiting(path):
                 size = target.seek(0, os.SEEK_END)
                 target.seek(max(0, size - len(rows)))
                 if target.read() != rows:            # uma queda entre juntar e apagar não repete as linhas
-                    if not size:
-                        target.write(_header())
-                    target.write(rows)
+                    target.write(_joint(target, size) + rows)
         except PermissionError:
             return rows
     try:
@@ -116,6 +114,14 @@ def _add_waiting(path):
         with suppress(OSError):
             open(waiting, "wb").close()              # sem conseguir apagar, esvazia: nada pode entrar duas vezes
     return b""
+
+
+def _joint(target, size):
+    """O que vai antes da linha nova: o cabeçalho, ou a quebra que faltou se a energia caiu no meio da última."""
+    if not size:
+        return _header()
+    target.seek(size - 1)
+    return b"" if target.read(1) == b"\n" else b"\r\n"
 
 
 def _header():
@@ -146,11 +152,12 @@ def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=Non
         csv.writer(text, delimiter=";").writerow(row)
         if not os.path.exists(path + ".espera"):
             with suppress(PermissionError):
-                with open(path, "ab") as target:
-                    target.write((b"" if target.tell() else _header()) + text.getvalue().encode("utf-8"))
+                with open(path, "a+b") as target:
+                    target.write(_joint(target, target.seek(0, os.SEEK_END)) + text.getvalue().encode("utf-8"))
                 return True
-        with patiently(open, path + ".espera", "ab") as target:
-            target.write(text.getvalue().encode("utf-8"))
+        with patiently(open, path + ".espera", "a+b") as target:
+            size = target.seek(0, os.SEEK_END)
+            target.write((_joint(target, size) if size else b"") + text.getvalue().encode("utf-8"))
         return not _add_waiting(path)
 
 
@@ -162,10 +169,23 @@ def _decode_report(raw):
             break
     try:
         return raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        # Uma cópia interrompida pode terminar no meio de um caractere. As
-        # linhas completas anteriores continuam sendo um relatório útil.
-        return raw[:exc.start].decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    # Uma queda de energia deixa uma linha cortada no meio de um caractere, ou com
+    # lixo. Só ela se perde: as de antes e as de depois continuam no relatório.
+    good = []
+    for line in raw.splitlines(keepends=True):
+        try:
+            good.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            continue
+    return "".join(good)
+
+
+def stored_rows(raw):
+    """Linhas inteiras do arquivo de um mês, com data e hora de verdade; cabeçalho e linhas danificadas ficam de fora."""
+    return [tuple(row) for row in _report_rows(_decode_report(raw))
+            if len(row) >= len(FIELDS) and re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", row[0])]
 
 
 def _report_rows(text, *, allow_unterminated=True):
