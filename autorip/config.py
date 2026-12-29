@@ -136,6 +136,7 @@ class Settings:
     label_enabled: bool = True
     label_color: str = "K"     # cor do índice nas margens (ver LABEL_COLORS)
     # Integracoes
+    backup_folder: str = ""             # cópia de segurança semanal; vazio = desligada
     webhook_url: str = ""
     trello_key: str = ""
     trello_token: str = ""
@@ -193,6 +194,8 @@ class Settings:
             if base is not None and not os.path.isabs(value):
                 value = os.path.join(base, value)
             self.temp_folder = os.path.realpath(value)
+        if isinstance(self.backup_folder, str):
+            self.backup_folder = self.backup_folder.strip()
         return self
 
     def validate(self):
@@ -278,7 +281,7 @@ class Settings:
                 raise ValueError(f"Configuração inválida: limite de tinta {channel} precisa estar entre 0 e 100%.")
 
         string_fields = (
-            "icc_path", "brand_name", "brand_logo", "watermark_path", "webhook_url",
+            "icc_path", "backup_folder", "brand_name", "brand_logo", "watermark_path", "webhook_url",
             "trello_key", "trello_token", "trello_base", "trello_in_list", "trello_out_list",
             "notion_token", "notion_db", "notion_base", "jira_url", "jira_email", "jira_token",
             "jira_project", "anthropic_key", "anthropic_model", "anthropic_base", "mobile_host", "printexp_exe", "hot_folder",

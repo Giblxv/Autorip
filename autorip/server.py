@@ -32,7 +32,7 @@ from .watcher import EXTS, FolderWake, HOT_FOLDER_METRICS, _signature, _stable_f
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, source_signature_matches, write_json_atomic)
-from . import folder_browser, icc_profiles, integration_check, proof_art, prt_preview
+from . import backup, folder_browser, icc_profiles, integration_check, proof_art, prt_preview
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
 from .accounts import Accounts, AccountsReadOnly, clean_name as clean_account_name
@@ -2041,6 +2041,82 @@ class App:
         self.log(f"Tirada da entrada sem imprimir: {os.path.basename(source)}")
         return {"name": os.path.basename(moved)}
 
+    def backup_settings(self):
+        """Configurações que podem sair deste computador: sem senhas, tokens, contas nem o endereço do webhook."""
+        with self.settings_lock:
+            values = asdict(self.s)
+        return {key: value for key, value in values.items() if key not in SECRET_FIELDS and key not in BACKUP_LEFT_OUT}
+
+    def _weekly_backup(self):
+        """Confere de hora em hora; grava uma cópia por semana na pasta escolhida."""
+        clock = time.monotonic()
+        if clock < self.__dict__.get("_backup_check_at", 0.0):
+            return
+        self._backup_check_at = clock + BACKUP_CHECK_SECONDS
+        with self.settings_lock:
+            folder = self.s.backup_folder
+        if not folder:
+            return
+        try:
+            saved = backup.weekly(folder, self.home, self.backup_settings(), __version__)
+        except OSError as exc:
+            if not self.__dict__.get("_backup_failed"):              # pen drive fora: avisa uma vez, não toda hora
+                self._backup_failed = True
+                self.log(f"AVISO: a cópia de segurança não foi feita em {folder} ({operator_os_error(exc)}). Tento de novo sozinho.")
+            return
+        self._backup_failed = False
+        if saved:
+            self.log(f"Cópia de segurança da semana: {os.path.basename(saved)}")
+
+    def restore_backup(self, source):
+        """Soma a cópia ao que já existe aqui. Pastas que não existem neste computador ficam como estão."""
+        summary, settings, brand = backup.restore(self.home, source)
+        for key, data in brand.items():
+            try:
+                settings[key] = self.save_brand_image(key, data)
+            except (ValueError, OSError):
+                settings.pop(key, None)
+        for key in ("brand_logo", "watermark_path"):
+            if key not in brand:
+                settings.pop(key, None)
+        kept = [key for key in (*OPENABLE_FOLDERS, "backup_folder") if settings.get(key) and not os.path.isdir(str(settings[key]))]
+        for key in (*kept, *SECRET_FIELDS, *BACKUP_LEFT_OUT):
+            settings.pop(key, None)
+        if summary["roll"]:
+            self.film_roll = FilmRoll(self.home)
+        try:
+            try:
+                self.apply_settings(settings)
+            except (ValueError, OSError):
+                # Pasta ocupada por outro AutoRIP ou que não serve aqui: vale o resto, com as pastas deste computador.
+                kept = [key for key in (*OPENABLE_FOLDERS, "backup_folder") if settings.pop(key, None)]
+                if not kept:
+                    raise
+                self.apply_settings(settings)
+            summary["settings"] = True
+        except (ValueError, OSError) as exc:
+            summary["settings"] = False
+            summary["problem"] = str(exc)
+        summary["folders_kept"] = bool(kept)
+        self.log(f"Cópia de segurança restaurada: {summary['rows']} linha(s) de relatório em {summary['months']} mês(es)")
+        return summary
+
+    def save_brand_image(self, key, data):
+        """Grava o logo ou a marca d'água como PNG e devolve o caminho."""
+        with Image.open(io.BytesIO(data)) as source:
+            if source.width * source.height > 16_000_000: raise ValueError("imagem de marca acima de 16 megapixels")
+            source.load(); image = source.convert("RGBA")
+        folder = os.path.join(self.home, "brand"); os.makedirs(folder, exist_ok=True)
+        target = os.path.join(folder, "logo.png" if key == "brand_logo" else "watermark.png")
+        fd, temporary = tempfile.mkstemp(prefix=".brand.", suffix=".tmp", dir=folder); os.close(fd)
+        try:
+            image.save(temporary, format="PNG")
+            os.replace(temporary, target)
+        finally:
+            try: os.remove(temporary)
+            except OSError: pass
+        return target
+
     def _clean_printed(self, now=None, force=False, days=None):
         """Apaga PRTs impressos antigos (opção, 0 = nunca). Só *.PRT comuns da pasta de impressos,
         pela data da impressão; o .meta.json vai junto. No máximo uma vez por hora."""
@@ -2640,6 +2716,7 @@ class App:
                                ("na liberação programada", self._scheduled_release),
                                ("ao observar a pasta de impressos", self._watch_printed),
                                ("na limpeza de impressos antigos", self._clean_printed),
+                               ("na cópia de segurança", self._weekly_backup),
                                ("ao conferir a pasta de entrada", self._check_unsupported_files),
                                ("no resumo da fila", self._close_batch),
                                ("ao conferir o acesso pelo celular", self._check_mobile_address)):
@@ -3878,6 +3955,45 @@ class H(BaseHTTPRequestHandler):
         except (ValueError, OSError) as exc:
             return self._send(400, {"error": str(exc)})
 
+    def _get_customers(self, u):
+        query = parse_qs(u.query)
+        period = query.get("month", [""])[0] or query.get("day", [time.strftime("%Y-%m-%d")])[0]
+        with APP.settings_lock:
+            sale = APP.s.sale_price_per_m
+        try:
+            found = report.customers(APP.home, period)
+        except (ValueError, OSError) as exc:
+            return self._send(400, {"error": str(exc)})
+        for entry in found:
+            entry["value"] = round(entry["meters"] * sale, 2) if sale > 0 else None
+            entry["meters"] = round(entry["meters"], 2)
+            del entry["area"]
+        return self._send(200, {"period": period, "customers": found})
+
+    def _get_backup(self, u):
+        with io.BytesIO() as output:
+            backup.write(output, APP.home, APP.backup_settings(), __version__)
+            body = output.getvalue()
+        return self._send(200, body, "application/zip", headers={
+            "Content-Disposition": f'attachment; filename="{backup.file_name()}"'})
+
+    def _post_backup_restore(self, u):
+        length = self.headers.get("Content-Length", "0")
+        if not _is_ascii_decimal(length) or int(length) <= 0:
+            raise ValueError("O arquivo da cópia está vazio.")
+        if int(length) > backup.MAX_UPLOAD_BYTES:
+            raise OverflowError("A cópia de segurança passa de 200 MB.")
+        with tempfile.TemporaryFile() as received:
+            left = int(length)
+            while left:
+                chunk = self.rfile.read(min(left, 1024 * 1024))
+                if not chunk:
+                    raise ValueError("O envio da cópia parou no meio. Tente de novo.")
+                received.write(chunk)
+                left -= len(chunk)
+            received.seek(0)
+            return self._send(200, {"ok": True, **APP.restore_backup(received)})
+
     def _get_diagnostics(self, u):
         body = json.dumps(APP.diagnostics(), ensure_ascii=False, indent=2, default=str).encode("utf-8")
         return self._send(200, body, "application/json; charset=utf-8", headers={
@@ -4055,6 +4171,8 @@ class H(BaseHTTPRequestHandler):
         "/api/thumb": _get_thumb,
         "/api/brand-logo": _get_brand_logo,
         "/api/settings": _get_settings,
+        "/api/customers": _get_customers,
+        "/api/backup": _get_backup,
         "/api/icc": _get_icc,
         "/api/folders": _get_folders,
         "/api/printexp/network": _get_printexp_network,
@@ -4443,20 +4561,8 @@ class H(BaseHTTPRequestHandler):
         if int(length) > MAX_IMAGE_UPLOAD_BYTES: raise OverflowError("imagem de marca excede 10 MiB")
         data = self.rfile.read(int(length))
         if len(data) != int(length): raise ValueError("upload da imagem incompleto")
-        with Image.open(io.BytesIO(data)) as source:
-            if source.width * source.height > 16_000_000: raise ValueError("imagem de marca acima de 16 megapixels")
-            source.load(); image = source.convert("RGBA")
-        bd = os.path.join(APP.home, "brand"); os.makedirs(bd, exist_ok=True)
-        filename = "logo.png" if u.path == "/api/logo" else "watermark.png"
-        f = os.path.join(bd, filename)
-        fd, temporary = tempfile.mkstemp(prefix=".brand.", suffix=".tmp", dir=bd); os.close(fd)
-        try:
-            image.save(temporary, format="PNG")
-            os.replace(temporary, f)
-        finally:
-            try: os.remove(temporary)
-            except OSError: pass
-        APP.apply_settings({"brand_logo" if u.path == "/api/logo" else "watermark_path": f})
+        key = "brand_logo" if u.path == "/api/logo" else "watermark_path"
+        APP.apply_settings({key: APP.save_brand_image(key, data)})
         return self._send(200, {"ok": True})
 
     def _post_settings(self, u):
@@ -4511,6 +4617,7 @@ class H(BaseHTTPRequestHandler):
         "/api/agent": _post_agent,
         "/api/logo": _post_brand_image,
         "/api/icc": _post_icc,
+        "/api/backup/restore": _post_backup_restore,
         "/api/integrations/check": _post_integrations_check,
         "/api/folders": _post_folders,
         "/api/watermark": _post_brand_image,
@@ -4819,6 +4926,8 @@ FACTORY_KEYS = ("dpi_x", "dpi_y", "auto_rotate", "experimental_fast_rip", "margi
                 "small_drop_ratio", "ink_curve", "ink_limit", "generic_black", "white_enabled", "white_density",
                 "white_drop_size", "white_choke_mm", "white_fill_holes_mm", "white_alpha_threshold")
 FACTORY_SETTINGS = Settings()
+BACKUP_LEFT_OUT = ("ai_accounts", "webhook_url")
+BACKUP_CHECK_SECONDS = 3600.0
 INTEGRATION_FIELDS = ("webhook_url", "trello_key", "trello_token", "trello_in_list", "trello_out_list", "notion_token",
                       "notion_db", "jira_url", "jira_email", "jira_token", "jira_project")
 OPENABLE_FOLDERS = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder", "temp_folder")

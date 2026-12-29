@@ -452,7 +452,10 @@ class Rip:
                 if not os.path.isfile(s.icc_path):
                     raise FileNotFoundError(s.icc_path)
                 srgb = ImageCms.createProfile("sRGB")
-                prof = ImageCms.getOpenProfile(s.icc_path)
+                # Pelos bytes, não pelo caminho: aberto pelo caminho, o Windows não deixa trocar nem apagar
+                # o arquivo, nem tirar o pen drive, enquanto o AutoRIP estiver aberto.
+                with open(s.icc_path, "rb") as source:
+                    prof = ImageCms.getOpenProfile(io.BytesIO(source.read()))
                 flags = ImageCms.Flags.BLACKPOINTCOMPENSATION if s.black_point_comp else 0
                 # LittleCMS: transforme compartilhada por threads exige desativar cache de pixel.
                 flags |= ImageCms.Flags.NOCACHE

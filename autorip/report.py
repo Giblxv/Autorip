@@ -77,6 +77,16 @@ def _text(value):
     return "'" + value if dangerous else value
 
 
+@contextmanager
+def locked(home, month):
+    """O arquivo do mês, parado para quem precisa reescrevê-lo inteiro."""
+    folder = _folder(home)
+    path = os.path.join(folder, month + ".csv")
+    with _lock, _process_lock(path + ".lock"):
+        os.makedirs(folder, exist_ok=True)
+        yield path
+
+
 def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=None, now=None, note="", operator=""):
     stamp = time.localtime(now if now is not None else time.time())
     row = (time.strftime("%Y-%m-%d %H:%M:%S", stamp), _text(event), _text(name), _text(prt),
@@ -237,21 +247,27 @@ def arts_csv(home, period, price_per_m2=0.0, sale_per_m=0.0):
 CUSTOMERS_HEADER = ("Cliente ou observação", "Artes", *ARTS_HEADER[2:])
 
 
+def customers(home, period):
+    """Quem teve arte impressa no período, em ordem alfabética, com as artes de cada um; sem observação vem no fim."""
+    found = {}
+    for (name, note), (count, meters, area) in _printed_arts(home, period).items():
+        note = re.sub(r"(?: · |^)Folha com \d+ peça\(s\) de \d+ arte\(s\)$", "", note)
+        entry = found.setdefault(note.casefold(), {"name": note, "arts": [], "prints": 0, "meters": 0.0, "area": 0.0})
+        entry["arts"].append({"name": name, "prints": count})
+        entry["prints"] += count
+        entry["meters"] += meters
+        entry["area"] += area
+    return sorted(found.values(), key=lambda item: (not item["name"], item["name"].casefold()))
+
+
 def customers_csv(home, period, price_per_m2=0.0, sale_per_m=0.0):
     """O mesmo de ``arts_csv``, somado por cliente (a observação do trabalho): uma linha para cada cobrança."""
-    customers = {}
-    for (_, note), (count, meters, area) in _printed_arts(home, period).items():
-        note = re.sub(r"(?: · |^)Folha com \d+ peça\(s\) de \d+ arte\(s\)$", "", note)
-        entry = customers.setdefault(note.casefold(), [note, 0, 0, 0.0, 0.0])
-        entry[1] += 1
-        entry[2] += count
-        entry[3] += meters
-        entry[4] += area
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
     writer.writerow(CUSTOMERS_HEADER)
-    for note, arts, count, meters, area in sorted(customers.values(), key=lambda item: (not item[0], item[0].casefold())):
-        writer.writerow((note or "(sem observação)", arts, count, _number(meters), _number(area),
+    for entry in customers(home, period):
+        meters, area = entry["meters"], entry["area"]
+        writer.writerow((entry["name"] or "(sem observação)", len(entry["arts"]), entry["prints"], _number(meters), _number(area),
                          _number(area * price_per_m2) if price_per_m2 > 0 else "",
                          _number(meters * sale_per_m) if sale_per_m > 0 else ""))
     return "\ufeff" + out.getvalue()

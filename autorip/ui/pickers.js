@@ -1,6 +1,6 @@
 "use strict";
 // Botões das Configurações que poupam digitar caminhos: perfil ICC, pastas e volta ao padrão.
-const FOLDER_FIELDS={hot_folder:"a pasta de entrada",output_folder:"a pasta de saída",printed_folder:"a pasta dos já impressos",done_folder:"a pasta dos concluídos",error_folder:"a pasta de erros",temp_folder:"a pasta temporária"};
+const FOLDER_FIELDS={hot_folder:"a pasta de entrada",output_folder:"a pasta de saída",printed_folder:"a pasta dos já impressos",done_folder:"a pasta dos concluídos",error_folder:"a pasta de erros",temp_folder:"a pasta temporária",backup_folder:"a pasta da cópia"};
 const COLOR_FIELDS=["icc_path","print_mode","mirror"];
 let iccRequest=0,folderRequest=0,folderKey="",folderPath="";
 function pickButton(text,action){const b=document.createElement("button");b.type="button";b.className="sm k";b.textContent=text;b.addEventListener("click",()=>action(b));return b}
@@ -60,3 +60,23 @@ function renderIntegration(g,service){const box=document.createElement("div"),sa
 // O campo de código continua valendo; a lista só o preenche.
 function chooseList(key,lists){const input=$("f_"+key);if(!input||!lists.length)return;let select=$("pick_"+key);if(!select){select=document.createElement("select");select.id="pick_"+key;select.setAttribute("aria-label",key==="trello_in_list"?"Lista de entrada":"Lista de prontos");select.addEventListener("change",()=>fillCfg("f_"+key,select.value));input.closest("label").append(select)}
  const none=document.createElement("option");none.value="";none.textContent="Nenhuma";select.replaceChildren(none,...lists.map(l=>{const o=document.createElement("option");o.value=l.id;o.textContent=l.name;return o}));select.value=lists.some(l=>l.id===input.value)?input.value:""}
+
+async function restoreBackup(input){const file=input.files[0];input.value="";if(!file)return;
+ if(!confirm(`Restaurar ${file.name}?\n\nOs relatórios da cópia são somados aos daqui, sem repetir. As configurações, o perfil ICC e a marca passam a ser os da cópia. Senhas, contas e pastas deste computador ficam.`))return;
+ const button=$("backupRestore");button.disabled=true;cfgSaid("Restaurando a cópia…");const r=await api("/api/backup/restore",{method:"POST",body:file});button.disabled=false;if(r.stale)return;
+ if(!r.ok){cfgSaid(r.d.error||"Não foi possível restaurar a cópia.");return}
+ const d=r.d,rows=d.rows?`${d.rows} ${d.rows===1?"linha nova":"linhas novas"} de relatório`:"nenhum relatório novo",text=`Cópia restaurada: ${rows}`+(d.settings?", configurações aplicadas.":`. As configurações ficaram como estavam: ${cfgError(d.problem)}`)+(d.folders_kept?" As pastas que não existem aqui foram mantidas.":"");
+ await showCfg();cfgSaid(text);poll(true)}
+
+// Clientes do dia ou do mês escolhido no relatório, com a mensagem de pedido pronto.
+let customersRequest=0;
+function openCustomers(){if(!token){openCfg();return}$("customersDlg").showModal();loadCustomers(false)}
+function customerMessage(c){const arts=c.arts.slice(0,20).map(a=>`- ${a.name}${a.prints>1?` (${a.prints} vezes)`:""}`);if(c.arts.length>20)arts.push(`- e mais ${c.arts.length-20}`);
+ return `Olá, ${c.name}! Seu pedido está pronto:\n${arts.join("\n")}\nTotal: ${c.meters.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})} m de filme${c.value!=null?`, ${reais(c.value)}`:""}`}
+async function loadCustomers(month){const request=++customersRequest,day=$("reportDay").value||reportToday;$("customersDay").setAttribute("aria-pressed",String(!month));$("customersMonth").setAttribute("aria-pressed",String(month));$("customersMsg").textContent="Somando…";
+ const r=await api("/api/customers"+(!day?"":month?`?month=${day.slice(0,7)}`:`?day=${day}`));if(r.stale||request!==customersRequest)return;if(!r.ok){$("customersMsg").textContent=r.d.error||"Não foi possível ler o relatório.";return}
+ const list=r.d.customers,when=r.d.period.split("-").reverse().join("/"),named=list.filter(c=>c.name).length;
+ $("customersMsg").textContent=list.length?`${when}: ${named} ${named===1?"cliente":"clientes"}. O nome vem da observação de cada arte.`:`${when}: nada impresso.`;
+ $("customersList").replaceChildren(...list.map(c=>{const li=document.createElement("li"),name=document.createElement("strong"),text=document.createElement("small");name.textContent=c.name||"Sem observação";
+  text.textContent=`${c.arts.length} ${c.arts.length===1?"arte":"artes"}, ${c.prints} ${c.prints===1?"impressão":"impressões"}, ${c.meters.toLocaleString("pt-BR",{maximumFractionDigits:2})} m${c.value!=null?`, ${reais(c.value)}`:""}`;li.append(name,text);
+  if(c.name){const copy=pickButton("📋 Copiar aviso de pedido pronto",async b=>{const label=b.textContent;b.textContent=await copyText(customerMessage(c))?"✓ Copiado":"Não deu para copiar";setTimeout(()=>{b.textContent=label},2500)});li.append(copy)}return li}))}
