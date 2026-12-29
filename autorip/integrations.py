@@ -74,6 +74,7 @@ def _refused_item(exc):
 def _service_key(s, name):
     """Trocar endereço, conta ou destino nos Ajustes vale como serviço novo, sem espera."""
     fields = {"webhook": ("webhook_url",), "Trello": ("trello_base", "trello_key", "trello_token", "trello_out_list"),
+              "Trello entrada": ("trello_base", "trello_key", "trello_token", "trello_in_list"),
               "Notion": ("notion_base", "notion_token", "notion_db"),
               "Jira": ("jira_url", "jira_email", "jira_token", "jira_project")}[name]
     return name, hash(tuple(getattr(s, field, "") for field in fields))
@@ -527,11 +528,11 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None, on_
 
 def trello_ready(s):
     """Conta recusada ou Trello fora do ar: espera antes de perguntar de novo, em vez de insistir a cada 10 s."""
-    return _SERVICE_BACKOFF.ready(("Trello entrada", hash((s.trello_base, s.trello_key, s.trello_token, s.trello_in_list))))
+    return _SERVICE_BACKOFF.ready(_service_key(s, "Trello entrada"))
 
 
 def trello_result(s, failed):
-    key = ("Trello entrada", hash((s.trello_base, s.trello_key, s.trello_token, s.trello_in_list)))
+    key = _service_key(s, "Trello entrada")
     _SERVICE_BACKOFF.failed(key) if failed else _SERVICE_BACKOFF.succeeded(key)
 
 
