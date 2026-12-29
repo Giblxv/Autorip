@@ -4037,6 +4037,7 @@ class H(BaseHTTPRequestHandler):
             hot_folder = settings.hot_folder
             output_folder = settings.output_folder
             sale_price, sound_alerts = settings.sale_price_per_m, settings.sound_alerts
+            sale_minimum = settings.sale_minimum
             print_speed, mirrored = settings.print_speed_m_h, settings.mirror
             phone_ok = settings.mobile_enabled
             icc_ok = bool(settings.icc_path) and not APP.rip.icc_error
@@ -4060,7 +4061,7 @@ class H(BaseHTTPRequestHandler):
                                     queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
                                     unsupported=APP.unsupported_files[:20],
                                     hot_subfolders=APP.hot_subfolders[:20], queue_done=APP.queue_done,
-                                    film_roll=APP.film_roll.status(), sale_price=sale_price, sound=sound_alerts, print_speed=print_speed, mirrored=mirrored,
+                                    film_roll=APP.film_roll.status(), sale_price=sale_price, sale_minimum=sale_minimum, sound=sound_alerts, print_speed=print_speed, mirrored=mirrored,
                                     first_steps=APP.first_steps.status(icc_ok=icc_ok, phone_ok=phone_ok),
                                     folder_problems=APP.folder_problems, config_notice=APP.config_notice,
                                     ai_providers=getattr(APP,"ai_provider_summary",[]),

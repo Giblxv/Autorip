@@ -113,7 +113,7 @@ async function computeSheetPlan(event){
   const preview=document.getElementById("sheetPreview");preview.src=sheetObjectURL;preview.hidden=false;
   const svg=document.getElementById("sheetSvg");svg.href=sheetObjectURL;svg.hidden=false;document.getElementById("sheetJson").hidden=false;document.getElementById("sheetCompose").hidden=false;
   const number=value=>Number(value).toLocaleString("pt-BR",{maximumFractionDigits:2});
-  document.getElementById("sheetSummary").textContent=`Folha: ${number(r.d.sheet_width_cm)} × ${number(r.d.sheet_height_cm)} cm · Aproveitamento: ${number(r.d.utilization*100)}% · ${r.d.items.length} peças`+(salePrice>0?` · A cobrar: ${reais(r.d.sheet_height_cm/100*salePrice)}`:"");
+  document.getElementById("sheetSummary").textContent=`Folha: ${number(r.d.sheet_width_cm)} × ${number(r.d.sheet_height_cm)} cm · Aproveitamento: ${number(r.d.utilization*100)}% · ${r.d.items.length} peças`+(salePrice>0?` · A cobrar: ${toCharge(r.d.sheet_height_cm)}`:"");
   document.getElementById("sheetMessage").textContent="Planejamento pronto. Confira o desenho e monte a folha.";
  }finally{if(request===sheetComputeRequest){sheetComputing=false;sheetButtons()}}
 }

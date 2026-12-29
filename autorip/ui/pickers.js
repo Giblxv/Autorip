@@ -40,6 +40,18 @@ async function newFolder(){const name=$("folderNew").value.trim();if(!name){$("f
  $("folderNew").value="";await showFolder(r.d.path)}
 function useFolder(){fillCfg("f_"+folderKey,folderPath);$("folderDlg").close();cfgSaid("Pasta escolhida. Clique em Salvar para usar.");$("f_"+folderKey).focus()}
 
+// "Quanto cobrar pelo metro?": a mesma conta da página de vendas, com o que já está nas Configurações.
+const COST_FIELDS=[["film","Filme, R$ por metro"],["inkMl","Tinta, mL por metro"],["inkLiter","Tinta, R$ por litro"],["powderG","Pó, gramas por metro"],["powderKg","Pó, R$ por quilo"],["hour","Trabalho e energia, R$ por hora"],["speed","Metros por hora"],["other","Outros, R$ por metro"],["waste","Perda (%)"],["margin","Margem (%)"]];
+function pricePerMeter(v){const parts=[v.film,v.inkMl*v.inkLiter/1000,v.powderG*v.powderKg/1000,v.speed>0?v.hour/v.speed:0,v.other];
+ if(!Object.values(v).every(n=>Number.isFinite(n)&&n>=0)||v.waste>90||v.margin>95)return null;const cost=parts.reduce((a,b)=>a+b,0)/(1-v.waste/100);return{cost,price:cost/(1-v.margin/100)}}
+function renderPriceHelp(g,d){
+ const box=document.createElement("details"),title=document.createElement("summary"),grid=document.createElement("div"),said=document.createElement("p"),inputs={};box.className="full fold price-help";box.dataset.follow="1";box.id="priceHelp";title.textContent="🧮 Fazer a conta de quanto cobrar";grid.className="price-grid";said.id="priceSaid";said.setAttribute("role","status");
+ const read=()=>Object.fromEntries(Object.entries(inputs).map(([key,input])=>[key,input.value.trim()===""?0:Number(input.value.replace(",","."))]));let price=0;
+ const use=pickButton("Usar este preço",()=>{fillCfg("f_sale_price_per_m",price.toFixed(2));cfgSaid("Preço preenchido. Clique em Salvar para usar.")});use.id="priceUse";use.hidden=true;
+ const show=()=>{const result=pricePerMeter(read()),half=read().hour>0&&!(read().speed>0);price=result?result.price:0;use.hidden=!(price>0);said.textContent=!result?"Confira os números: perda até 90% e margem até 95%.":price>0?`Cobre ${reais(result.price)} por metro. Ele custa ${reais(result.cost)} e sobram ${reais(result.price-result.cost)}.`+(half?" Falta dizer quantos metros por hora para somar o trabalho.":""):"Preencha pelo menos o preço do filme."};
+ const start={inkLiter:d.ink_price_per_liter,speed:d.print_speed_m_h,waste:"5",margin:"50"};
+ for(const [key,label] of COST_FIELDS){const holder=document.createElement("label"),input=document.createElement("input");input.type="text";input.inputMode="decimal";input.id="price_"+key;input.maxLength=9;input.value=Number(start[key])>0?String(start[key]).replace(".",","):"";input.addEventListener("input",event=>{event.stopPropagation();show()});inputs[key]=input;holder.append(label,input);grid.append(holder)}
+ box.append(title,grid,said,use);g.append(box);show()}
 function factoryCfg(){const wanted=window._cfg&&window._cfg._defaults;if(!wanted)return;let changed=0;
  for(const [key,value] of Object.entries(wanted)){const pairs=key==="ink_limit"?Object.entries(value).map(([c,v])=>["ink_"+c,v]):[["f_"+key,value]];
   for(const [id,want] of pairs){const input=$(id);if(!input)continue;const before=input.type==="checkbox"?input.checked:input.value;fillCfg(id,want);if(before!==(input.type==="checkbox"?input.checked:input.value))changed++}}

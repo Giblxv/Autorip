@@ -120,6 +120,7 @@ class Settings:
     film_price_per_m2: float = 0.0
     # Quanto a loja cobra pelo metro de rolo (0 = não mostrar o valor a cobrar).
     sale_price_per_m: float = 0.0
+    sale_minimum: float = 0.0
     # Metros de rolo por hora que a impressora faz (0 = não estimar o tempo da fila de impressão).
     print_speed_m_h: float = 0.0
     # Atalho (.lnk) ou PrintExp.exe já existente, aberto pela aba "PrintExp" com
@@ -240,6 +241,7 @@ class Settings:
         number("ink_price_per_liter", 0, 1_000_000)
         number("film_price_per_m2", 0, 1_000_000)
         number("sale_price_per_m", 0, 1_000_000)
+        number("sale_minimum", 0, 1_000_000)
         number("print_speed_m_h", 0, 1000)
         number("printed_retention_days", 0, 3650, integer=True)
         number("white_choke_mm", 0, 2)
