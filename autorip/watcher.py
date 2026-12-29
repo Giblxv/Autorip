@@ -1,4 +1,5 @@
 """Observacao de hot-folder com journal duravel, locks e recuperação de arquivamento."""
+import contextlib
 import os
 import stat
 import threading
@@ -10,7 +11,7 @@ from .paths import (ProcessLock, archive_marker_path, move_unique, next_availabl
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, file_signature, source_signature_matches)
 from .journal import (journal_info, marked_output, never_published, reconcile, require_same_source,
-                      write_output_metadata)
+                      still_unpublished, write_output_metadata)
 
 EXTS = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 
@@ -250,7 +251,11 @@ def _recover_marked(source, s, log, archive_pending, seen):
             archive_pending[source] = (s.error_folder, "pasta de erros", 0, time.monotonic() + 1)
             log(f"[AVISO] Entrada pendente de arquivamento: {message}")
         return True
-    if never_published(marker):
+    unpublished = still_unpublished(marker, s.printed_folder)
+    if never_published(marker) or unpublished:
+        if unpublished:
+            with contextlib.suppress(OSError):
+                os.remove(marker["temporary"])
         remove_archive_marker(source)
         if seen is not None:
             seen.pop(source, None)
@@ -358,6 +363,7 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
             def before_publish(temporary_path, preview, marker=marker, src=src):
                 require_same_source(signature, _signature(src))
                 marker["output_sha256"] = preview.get("output_sha256") or file_sha256(temporary_path)
+                marker["temporary"] = os.path.abspath(temporary_path)
                 marker["info"] = journal_info(preview)
                 write_archive_marker(src, marker)
             before_publish.requires_output_sha256 = True

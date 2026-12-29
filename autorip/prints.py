@@ -56,11 +56,11 @@ class PrintCatalog:
         self._invalid = {}
         self._lock = threading.Lock()
 
-    def list_prints(self, folder, margins, thumbnail_folder, read_metadata):
+    def list_prints(self, folder, margins, thumbnail_folder, read_metadata, read_note=lambda _path: ""):
         with self._lock:
-            return self._scan(folder, margins, thumbnail_folder, read_metadata)
+            return self._scan(folder, margins, thumbnail_folder, read_metadata, read_note)
 
-    def _scan(self, folder, margins, thumbnail_folder, read_metadata):
+    def _scan(self, folder, margins, thumbnail_folder, read_metadata, read_note):
         previous, current, result = self._cache, {}, []
         seen_prt_paths = set()
         try:
@@ -84,13 +84,14 @@ class PrintCatalog:
                         continue
                     cached = previous.get(entry.path)
                     if cached is not None and cached[0] == key:
-                        header, metadata = cached[1]
+                        header, metadata, note = cached[1]
                     else:
                         header = read_header(entry.path)
                         metadata = _metadata_dimensions(read_metadata(entry.path))
+                        note = read_note(entry.path)
                     self._invalid.pop(entry.path, None)
                     if len(current) < MAX_CACHED_PRINTS:
-                        current[entry.path] = (key, (header, metadata))
+                        current[entry.path] = (key, (header, metadata, note))
                     rows = header["n_rows"] - int(sum(margins) * header["dpi_y"])
                     width, height = metadata if metadata is not None else (
                         header["n_dots"] / header["dpi_x"] * 2.54,
@@ -103,6 +104,8 @@ class PrintCatalog:
                                 height_cm=round(height, 2),
                                 film_cm=round(header["n_rows"] / header["dpi_y"] * 2.54, 2),
                                 thumb="/api/thumb?" + urlencode({"name": stem, "v": version}))
+                    if note:
+                        item["note"] = note
                     # Preserve nanossegundos para o FIFO e desempate por nome estável.
                     result.append((info.st_mtime_ns, entry.name.casefold(), entry.name, item))
                 except (OSError, ValueError, TypeError, KeyError, OverflowError):

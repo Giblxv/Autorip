@@ -275,3 +275,6 @@ main > section > .first-steps { animation-delay: 0s; }
 @media (max-width: 720px) { .art-grid { grid-template-columns: minmax(0, 1fr); } .hot-file { flex-wrap: wrap; } .hot-file .hot-name { flex-basis: 100%; } }
 #uploadDlg #uploadClearBox { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; }
 #uploadClearBox input { flex: none; margin-top: 3px; }
+.pq small.pq-note { display: block; margin-top: 2px; font: 600 13px/1.4 inherit; font-family: inherit; color: var(--text); overflow-wrap: anywhere; }
+#pqFind { margin: 8px 0; }
+#pqFilter { flex: 1 1 240px; min-width: 0; min-height: 42px; }

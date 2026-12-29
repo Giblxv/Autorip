@@ -1553,6 +1553,9 @@ class Rip:
         operator = getattr(self, "label_operator", "")
         if operator:
             text = f"{text} - {operator}"      # conta logada no AutoRIP
+        customer = getattr(self, "label_customer", "")
+        if customer:
+            text = f"{customer} - {text}"      # na frente: é o que se procura na bancada, com o filme já cortado
         try: font = ImageFont.load_default(size=28)
         except TypeError: font = ImageFont.load_default()
         probe = ImageDraw.Draw(Image.new("L", (1, 1)))

@@ -8,8 +8,9 @@ import json
 import os
 import re
 import secrets
+import stat
 
-from .paths import find_marked_output, write_json_atomic
+from .paths import find_marked_output, read_archive_marker, write_archive_marker, write_json_atomic
 from .prt import read_header
 
 INFO_FIELDS = ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")
@@ -70,6 +71,50 @@ def require_same_source(signature, current):
 def never_published(marker):
     """O hash é gravado antes de publicar; sem hash, nenhuma saída deste trabalho pode existir."""
     return marker["phase"] == "processing" and not marker.get("output_sha256")
+
+
+_TEMPORARY_PRT = re.compile(r"\..+\.prt\.[a-z0-9_]{8}\.part", re.IGNORECASE)
+
+
+def still_unpublished(marker, printed_folder=None):
+    """A queda veio com o PRT pronto, mas antes de ele ir para a pasta de saída?
+
+    A prova é o temporário anotado no journal: publicar é a última coisa antes de apagá-lo.
+    Se há cópia dele com nome final (na saída ou nos impressos), já foi publicado."""
+    temporary = marker.get("temporary")
+    if marker["phase"] != "processing" or not isinstance(temporary, str) or not os.path.isabs(temporary):
+        return False
+    if not _TEMPORARY_PRT.fullmatch(os.path.basename(temporary)):      # só um PRT temporário nosso serve de prova
+        return False
+    try:
+        info = os.lstat(temporary)
+    except (OSError, ValueError):
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or find_marked_output(marker):
+        return False
+    return not (printed_folder and find_marked_output(dict(marker, output_dir=os.path.realpath(printed_folder))))
+
+
+def release_unpublished(folders, printed_folder=None):
+    """Antes da limpeza ao abrir: deixa refazer as artes cujo PRT ficou pronto e não foi publicado."""
+    released = []
+    for folder in folders:
+        try:
+            names = [name for name in os.listdir(folder) if name.endswith(".autorip.json")]
+        except OSError:
+            continue
+        for name in names:
+            source = os.path.join(folder, name[:-len(".autorip.json")])
+            marker = read_archive_marker(source)
+            if marker and still_unpublished(marker, printed_folder):
+                marker.pop("output_sha256", None)
+                marker.pop("temporary", None)
+                try:
+                    write_archive_marker(source, marker)
+                except OSError:
+                    continue
+                released.append(os.path.basename(source))
+    return released
 
 
 def reconcile(marker, output):

@@ -42,7 +42,7 @@ from .http_request import (MAX_JSON_DEPTH, MAX_REQUEST_HEADER_BYTES, MAX_REQUEST
                            _DeadlineHeaderReader, _is_ascii_decimal, _validate_json_depth,
                            _validate_request_framing, _validate_request_headers, parse_json_object)
 from .journal import (INFO_FIELDS, SOURCE_DPI_FIELDS, marked_output, never_published, new_print_id, reconcile,
-                      require_same_source, write_output_metadata)
+                      release_unpublished, require_same_source, still_unpublished, write_output_metadata)
 from .net_safety import is_loopback_host
 from .os_errors import operator_os_error
 from .redaction import _redact_diagnostic_log
@@ -86,6 +86,7 @@ ROLL_LOW_M = 3.0
 EMPTY_FILM_WARN_CM = 2.0
 BATCH_IDLE_SECONDS = 8.0
 REQUEST_SUFFIX = ".request.json"
+_SHEET_NOTE = re.compile(r"(?: · |^)Folha com \d+ peça\(s\) de \d+ arte\(s\)$")
 MAX_SHEET_PIECES = 300
 REDO_RESERVE_BYTES = 128 * 1024 ** 2
 DISK_CHECK_SECONDS = 15.0
@@ -137,6 +138,12 @@ def _clean_note(value):
     if len(text) > MAX_NOTE_LENGTH:
         raise ValueError(f"A observação pode ter no máximo {MAX_NOTE_LENGTH} caracteres.")
     return text
+
+
+def _label_customer(note):
+    """Começo da observação que cabe no índice do filme, sem partir a palavra no meio."""
+    note = _SHEET_NOTE.sub("", note or "").strip()
+    return note if len(note) <= 40 else note[:41].rsplit(" ", 1)[0][:40]
 
 
 def _fold(text):
@@ -337,6 +344,15 @@ def art_warnings(info, white=True, empty_cm=0.0):
 
 # Cópias pela metade do próprio programa: PRT em gravação, folha, refazer, reimpressão, publicação e anexo.
 _LEFTOVER = re.compile(r"\.(?:.+\.prt|folha|redo|reprint|publish|move|trello|prova|ajuste)\.[a-z0-9_]{8}\.part", re.IGNORECASE)
+
+
+def _journal_folders(settings, home):
+    """Onde pode haver arte com journal: a entrada, a reserva do modo automático e cada envio pelo painel."""
+    inbox = os.path.join(home, "manual")
+    folders = [settings.hot_folder, os.path.join(settings.hot_folder, ".autorip_processing"), inbox]
+    with contextlib.suppress(OSError), os.scandir(inbox) as entries:
+        folders += [entry.path for entry in entries if entry.is_dir(follow_symlinks=False)]
+    return folders
 
 
 def remove_leftovers(settings):
@@ -897,10 +913,14 @@ class App:
             self.log(f"Aviso: journal sem identidade correspondente; preservando {os.path.basename(source)} em erros.")
             self._archive_input(source, settings.error_folder, None, "pasta de erros")
             return True
-        if never_published(marker):
+        if never_published(marker) or still_unpublished(marker, settings.printed_folder):
             remove_archive_marker(source)
             return False
         output = marked_output(marker)
+        if marker["phase"] == "processing" and not output:
+            self.log(f"ATENÇÃO: o computador desligou bem na hora de salvar o PRT de {os.path.basename(source)}, e ele não está "
+                     "na pasta de saída. Para não imprimir em dobro, a arte vai para a pasta de erros: se ela ainda não "
+                     "foi impressa, use “Voltar para a fila”.")
         if marker["phase"] == "success" and not output:
             # Uma fase success sem o PRT do hash exato não é prova suficiente para concluir o job.
             self.log(f"Aviso: PRT do journal não confere ou não foi encontrado; entrada {os.path.basename(source)} vai para erros para revisão.")
@@ -2516,6 +2536,7 @@ class App:
                     if not move:
                         return
                     marker["output_sha256"] = preview.get("output_sha256") or file_sha256(temporary_path)
+                    marker["temporary"] = os.path.abspath(temporary_path)
                     marker["info"] = {key: preview[key] for key in INFO_FIELDS + SOURCE_DPI_FIELDS if key in preview}
                     write_archive_marker(path, marker)
                 before_publish.requires_output_sha256 = move
@@ -2526,6 +2547,7 @@ class App:
                         raise JobPaused()
                 # Índice com o nome de quem enviou (ou de quem está logado agora).
                 rip.label_operator = job.get("operator") or self.accounts.current() or ""
+                rip.label_customer = _label_customer(job.get("note"))
                 info = rip.process(path, out, width_cm, progress=prog,
                                    before_publish=before_publish, control=control_check,
                                    source_ready=source_preview.capture)
@@ -3048,7 +3070,7 @@ class App:
             margins = (settings.margin_top_in, settings.margin_bottom_in)
         return self.print_catalog.list_prints(
             folder, margins, os.path.join(self.home, "thumbs", "by_name"),
-            self._read_output_metadata)
+            self._read_output_metadata, self._read_output_note)
 
     def _print_file(self, name):
         name = safe_filename(name)
@@ -3082,7 +3104,14 @@ class App:
         self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm, note=note, film_cm=film_cm)
 
     def print_first(self, name):
-        """Passa um PRT para a frente da fila: o painel e o agente seguem a ordem de chegada."""
+        """Passa um PRT, ou vários na ordem dada, para a frente: o painel e o agente seguem a ordem de chegada."""
+        if isinstance(name, list):
+            if not 1 <= len(name) <= MAX_PRINTED_BATCH or not all(isinstance(item, str) and item for item in name):
+                raise ValueError("Informe os PRTs que vão para a frente.")
+            for item in reversed(name):
+                with contextlib.suppress(FileNotFoundError):       # impresso enquanto a lista estava na tela
+                    self.print_first(item)
+            return {"names": name}
         with self.print_lock:
             target = self._print_file(name)
             with self.settings_lock:
@@ -4618,8 +4647,9 @@ class H(BaseHTTPRequestHandler):
         APP.mark_printed(self._json().get("name", "")); return self._send(200, {"ok": True})
 
     def _post_prints_first(self, u):
-        name = self._json(max_bytes=8192).get("name")
-        if not isinstance(name, str) or not name:
+        data = self._json(max_bytes=256 * 1024)
+        name = data.get("names") or data.get("name")
+        if not isinstance(name, (str, list)) or not name:
             raise ValueError("Informe o PRT.")
         return self._send(200, APP.print_first(name))
 
@@ -4807,8 +4837,11 @@ def serve(port=8765, open_browser=True, status_callback=None):
             output_locks.append(ProcessLock(os.path.join(initial.output_folder, ".autorip.output.lock")).acquire())
         except OSError:
             missing.add("output_folder")
+        redo = [] if missing else release_unpublished(_journal_folders(initial, home), initial.printed_folder)
         leftovers = (0, 0) if missing else remove_leftovers(initial)
         APP = App()
+        for name in redo:
+            APP.log(f"A energia caiu antes de salvar o PRT de {name}: o RIP será refeito.")
         if leftovers[0]:
             APP.log(f"Limpeza: {leftovers[0]} arquivo(s) pela metade de quando o programa foi interrompido "
                     f"({leftovers[1] / 1048576:.0f} MB liberados).")
