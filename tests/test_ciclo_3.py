@@ -57,7 +57,11 @@ def test_imprimir_primeiro_passa_na_frente_do_painel_e_do_agente(idle_app):
 def test_todos_impressos_so_leva_os_que_estavam_na_tela(idle_app):
     app = idle_app
     put_prts(app, "a.PRT", "b.PRT", "chegou-agora.PRT")
-    assert app.mark_all_printed(["a.PRT", "b.PRT", "sumiu.PRT"]) == {"done": 2, "left": ["sumiu.PRT"]}
+    assert app.mark_all_printed(["a.PRT", "b.PRT", "sumiu.PRT"]) == {"done": 2, "left": [], "gone": 1}      # outra tela já tinha dado baixa
+    with pytest.raises(FileNotFoundError, match="a.PRT não está mais na fila de impressão"):
+        app.mark_printed("a.PRT")
+    with pytest.raises(FileNotFoundError, match="nunca.PRT não está mais no histórico de impressos"):
+        app.reprint("nunca.PRT")
     assert order(app) == ["chegou-agora.PRT"]
     assert {"a.PRT", "b.PRT"} <= set(os.listdir(app.s.printed_folder))
     for wrong in ([], "a.PRT", [1], None, ["x"] * 501):

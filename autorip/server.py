@@ -3130,7 +3130,8 @@ class App:
         with self.settings_lock:
             folder = self.s.output_folder
         f = os.path.join(folder, name)
-        if not name.lower().endswith(".prt") or os.path.islink(f) or not os.path.isfile(f): raise FileNotFoundError(name)
+        if not name.lower().endswith(".prt") or os.path.islink(f) or not os.path.isfile(f):
+            raise FileNotFoundError(f"{name} não está mais na fila de impressão.")
         from .prt import read_header
         read_header(f)
         return f
@@ -3191,14 +3192,16 @@ class App:
         if (not isinstance(names, list) or not 1 <= len(names) <= MAX_PRINTED_BATCH
                 or not all(isinstance(name, str) and name for name in names)):
             raise ValueError("Informe os PRTs que já foram impressos.")
-        done, left = 0, []
+        done, left, gone = 0, [], 0
         for name in dict.fromkeys(names):
             try:
                 self.mark_printed(name)
                 done += 1
+            except FileNotFoundError:
+                gone += 1                         # outra tela ou o PrintExp deu baixa enquanto a lista estava aberta
             except (OSError, ValueError):
-                left.append(name)                 # sumiu, mudou de lugar ou está aberto no PrintExp
-        return {"done": done, "left": left}
+                left.append(name)                 # aberto no PrintExp ou danificado
+        return {"done": done, "left": left, "gone": gone}
 
     def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None, note="", operator=None,
                 film_cm=None):
@@ -3318,7 +3321,7 @@ class App:
                 printed_folder, output_folder = self.s.printed_folder, self.s.output_folder
             source = os.path.join(printed_folder, name)
             if not name.lower().endswith(".prt") or os.path.islink(source) or not os.path.isfile(source):
-                raise FileNotFoundError(name)
+                raise FileNotFoundError(f"{name} não está mais no histórico de impressos.")
             read_header(source)
             os.makedirs(output_folder, exist_ok=True)
             # Cópia nova (data de agora: entra no fim da fila), gravada oculta e
