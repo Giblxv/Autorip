@@ -30,7 +30,7 @@ from .watcher import EXTS, FolderWake, HOT_FOLDER_METRICS, _signature, _stable_f
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, source_signature_matches, write_json_atomic)
-from . import proof_art, prt_preview
+from . import folder_browser, icc_profiles, proof_art, prt_preview
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
 from .accounts import Accounts, AccountsReadOnly, clean_name as clean_account_name
@@ -404,7 +404,7 @@ UI_ASSETS = {
     "/index.html": ("index.html", "text/html; charset=utf-8", None),
     "/looney.css": ("looney.css", "text/css; charset=utf-8", None),
     **{f"/{name}": (name, "application/javascript; charset=utf-8", None) for name in (
-        "planner.js", "printexp-network.js", "printexp-panel.js", "mobile-connect.js", "ai-accounts.js",
+        "planner.js", "printexp-network.js", "printexp-panel.js", "pickers.js", "mobile-connect.js", "ai-accounts.js",
         "uploads.js", "motion.js")},
     **{f"/{name}": (name, "image/png", 256 * 1024) for name in (
         "brand-mark.png", "mobile-android-qr.png", "mobile-ios-guide-qr.png")},
@@ -3194,7 +3194,7 @@ class App:
                                  "(127.0.0.1 se ele está neste computador).")
             new_rip = Rip(candidate)
             if new_rip.icc_error:
-                raise ValueError(new_rip.icc_error)
+                raise ValueError(icc_profiles.problem(candidate.icc_path) or new_rip.icc_error)
             new_watch_lock = None
             new_output_lock = None
             current_hot = os.path.normcase(self.s.hot_folder)
@@ -3473,6 +3473,9 @@ class H(BaseHTTPRequestHandler):
             else:
                 folder_status[key] = "ok"
         result["_folder_status"] = folder_status
+        result["_icc_problem"] = icc_profiles.problem(result["icc_path"]) if result["icc_path"] else ""
+        result["_defaults"] = {key: getattr(FACTORY_SETTINGS, key) for key in FACTORY_KEYS}
+        result["_local"] = self._is_loopback_client()
         for key in SECRET_FIELDS:
             result[key] = ""
         result["ai_accounts"] = ai_accounts.public(result["ai_accounts"])
@@ -3921,6 +3924,34 @@ class H(BaseHTTPRequestHandler):
     def _get_settings(self, u):
         return self._send(200, self._settings_public())
 
+    def _get_icc(self, u):
+        with APP.settings_lock:
+            current = APP.s.icc_path
+        return self._send(200, {"profiles": icc_profiles.available(APP.home, current), "current": current})
+
+    def _post_icc(self, u):
+        length = self.headers.get("Content-Length", "0")
+        if not _is_ascii_decimal(length) or int(length) <= 0:
+            raise ValueError("O arquivo do perfil está vazio.")
+        if int(length) > icc_profiles.MAX_ICC_BYTES:
+            raise OverflowError("Perfil ICC acima de 32 MB.")
+        data = self.rfile.read(int(length))
+        if len(data) != int(length):
+            raise ValueError("O envio do perfil parou no meio. Tente de novo.")
+        path, name = icc_profiles.store(APP.home, parse_qs(u.query).get("name", [""])[0], data)
+        return self._send(200, {"ok": True, "path": path, "name": name})
+
+    def _get_folders(self, u):
+        if not self._is_loopback_client():
+            return self._send(403, {"error": "Escolher pasta só funciona no computador do AutoRIP."})
+        return self._send(200, folder_browser.listing(parse_qs(u.query).get("path", [""])[0]))
+
+    def _post_folders(self, u):
+        data = self._json(max_bytes=8192)
+        if not self._is_loopback_client():
+            return self._send(403, {"error": "Criar pasta só funciona no computador do AutoRIP."})
+        return self._send(200, {"ok": True, "path": folder_browser.create(data.get("parent"), data.get("name", ""))})
+
     def _get_printexp_network(self, u):
         try:
             return self._send(200, {"local_ipv4s": printexp_network.local_ipv4s()})
@@ -3965,6 +3996,8 @@ class H(BaseHTTPRequestHandler):
         "/api/thumb": _get_thumb,
         "/api/brand-logo": _get_brand_logo,
         "/api/settings": _get_settings,
+        "/api/icc": _get_icc,
+        "/api/folders": _get_folders,
         "/api/printexp/network": _get_printexp_network,
         "/api/mobile/access": _get_mobile_access,
         "/api/mobile/qr": _get_mobile_qr,
@@ -4418,6 +4451,8 @@ class H(BaseHTTPRequestHandler):
         "/api/prints/delete": _post_prints_delete,
         "/api/agent": _post_agent,
         "/api/logo": _post_brand_image,
+        "/api/icc": _post_icc,
+        "/api/folders": _post_folders,
         "/api/watermark": _post_brand_image,
         "/api/settings": _post_settings,
     }
@@ -4719,6 +4754,11 @@ class _RequestBody:
         # requisição no mesmo socket.
         return self.remaining == 0 and not self.incomplete
 # Só pastas configuradas, nunca um caminho vindo do cliente.
+# O que "Voltar ao padrão" repõe: só cor, branco e resolução, nunca pastas, contas ou preços.
+FACTORY_KEYS = ("dpi_x", "dpi_y", "auto_rotate", "experimental_fast_rip", "margin_top_in", "margin_bottom_in",
+                "small_drop_ratio", "ink_curve", "ink_limit", "generic_black", "white_enabled", "white_density",
+                "white_drop_size", "white_choke_mm", "white_fill_holes_mm", "white_alpha_threshold")
+FACTORY_SETTINGS = Settings()
 OPENABLE_FOLDERS = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder", "temp_folder")
 
 

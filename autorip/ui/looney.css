@@ -239,3 +239,17 @@ main > section > .first-steps { animation-delay: 0s; }
 .prt-options label { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; }
 #prtCloth { margin: 8px 0 16px; padding: 12px; border-radius: 12px; border: 1px solid var(--surface); text-align: center; background: #15151a; }
 #prtImage { max-width: 100%; max-height: 44vh; }
+.pick-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: -6px; }
+.pick-row[hidden] { display: none; }
+.pick-row select { max-width: 100%; }
+.pick-row small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+#folderDlg { width: min(620px, 94vw); }
+#folderDlg .pick-row { margin: 10px 0; }
+#folderNow { font-weight: 700; overflow-wrap: anywhere; }
+#folderList { list-style: none; margin: 0; padding: 0; height: min(38vh, 340px); overflow: auto; border: 1px solid var(--muted); border-radius: 10px; }
+.folder-row { display: block; width: 100%; min-height: 40px; text-align: left; background: none; border: 0; box-shadow: none; border-radius: 0; color: inherit; overflow-wrap: anywhere; }
+.folder-row:hover, .folder-row:focus-visible { background: color-mix(in srgb, currentColor 12%, transparent); }
+#cfgNone:empty { display: none; }
+#cfgSearch, #folderNew { min-height: 42px; padding: 8px 10px; border: 1px solid var(--muted); border-radius: 10px; background: #0b0713; color: var(--text, #fff); font: inherit; }
+#folderNew { flex: 1 1 200px; min-width: 0; }
+.folder-status-warning { color: #ffd166; }
