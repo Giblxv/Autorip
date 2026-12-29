@@ -144,7 +144,7 @@ def write_json_atomic(path, value, prefix=".autorip."):
 def write_archive_marker(source, marker):
     """Persiste estado de um RIP junto da entrada antes de arquivá-la."""
     if not isinstance(marker, dict):
-        raise ValueError("Marcador de arquivo invalido.")
+        raise ValueError("Marcador de arquivo inválido.")
     marker = dict(marker)
     marker["version"] = 1
     write_json_atomic(archive_marker_path(source), marker)
@@ -288,16 +288,16 @@ def publish_unique_file(source, preferred_path):
                     except NotImplementedError as exc:
                         raise OSError(
                             errno.ENOTSUP,
-                            "Publicacao atomica sem sobrescrita indisponivel neste filesystem.",
+                            "Publicação atômica sem sobrescrita indisponível neste filesystem.",
                             final,
                         ) from exc
-                raise FileExistsError("Nao foi possivel encontrar nome livre para publicar.")
+                raise FileExistsError("Não foi possível encontrar nome livre para publicar.")
             finally:
                 try:
                     os.remove(temporary)
                 except OSError:
                     pass
-    raise FileExistsError("Nao foi possivel reservar um nome unico depois de 1.000.000 tentativas.")
+    raise FileExistsError("Não foi possível reservar um nome único depois de 1.000.000 tentativas.")
 
 
 def _remove_if_identity(path, identity):
@@ -353,7 +353,7 @@ def _rename_unique(source, preferred):
                 _remove_if_identity(destination, (info.st_dev, info.st_ino))
                 raise
             return destination
-    raise FileExistsError("Nao foi possivel encontrar nome livre para mover o arquivo.")
+    raise FileExistsError("Não foi possível encontrar nome livre para mover o arquivo.")
 
 
 def move_unique(source, folder, name=None):
@@ -365,7 +365,7 @@ def move_unique(source, folder, name=None):
     folder = _canonical_folder(folder)
     os.makedirs(folder, exist_ok=True)
     if os.path.islink(source) or not os.path.isfile(source):
-        raise ValueError("A origem do movimento precisa ser um arquivo regular, nao um symlink.")
+        raise ValueError("A origem do movimento precisa ser um arquivo regular, não um symlink.")
     preferred = os.path.join(folder, safe_filename(name or os.path.basename(source)))
     try:
         return _rename_unique(source, preferred)
@@ -430,7 +430,7 @@ class ProcessLock:
         except (OSError, BlockingIOError) as exc:
             self._file.close()
             self._file = None
-            raise RuntimeError(f"recurso ja esta sendo usado por outro processo: {self.path}") from exc
+            raise RuntimeError(f"recurso já está sendo usado por outro processo: {self.path}") from exc
         return self
 
     def release(self):

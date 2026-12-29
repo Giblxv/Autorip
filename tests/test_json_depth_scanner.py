@@ -31,5 +31,5 @@ def test_scanner_considera_escapes_e_delimitadores_em_strings(text):
     # combinações de aspas e barras que parecem delimitadores ao scanner.
     over_limit = (b'{"payload":' + b"[" * server.MAX_JSON_DEPTH
                   + encoded_text + b"]" * server.MAX_JSON_DEPTH + b"}")
-    with pytest.raises(ValueError, match="profundidade maxima"):
+    with pytest.raises(ValueError, match="profundidade máxima"):
         server._validate_json_depth(over_limit)

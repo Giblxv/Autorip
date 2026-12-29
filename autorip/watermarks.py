@@ -43,7 +43,7 @@ class WatermarkCache:
         self._generation = 0
 
     def clear(self):
-        """Descarta imagens prontas e invalida decodificações ainda em curso."""
+        """Descarta imagens prontas e inválida decodificações ainda em curso."""
         with self._lock:
             images = [cached[0] for cached in self._images.values()]
             self._images.clear()

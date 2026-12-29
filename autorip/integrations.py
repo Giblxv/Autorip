@@ -1,4 +1,4 @@
-"""Integracoes opcionais, downloads limitados e outbox duravel para operacao DTF."""
+"""Integrações opcionais, downloads limitados e outbox duravel para operação DTF."""
 import base64
 import json
 import math
@@ -84,7 +84,7 @@ def _content_length(value, limit):
     if value is None or value == "":
         return None
     if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
-        raise ValueError("Content-Length da integracao invalido.")
+        raise ValueError("Content-Length da integração inválido.")
     digits = value.lstrip("0") or "0"
     limit_digits = str(limit)
     if len(digits) > len(limit_digits):
@@ -128,20 +128,20 @@ def _trello_seen_path(home):
 
 
 def _load_trello_seen(home):
-    """Preserva registros invalidos para inspeção, sem repetir downloads em silencio."""
+    """Preserva registros inválidos para inspeção, sem repetir downloads em silêncio."""
     try:
         with open(_trello_seen_path(home), "rb") as source:
             raw = source.read(MAX_TRELLO_SEEN_BYTES + 1)
     except FileNotFoundError:
         return []
     if len(raw) > MAX_TRELLO_SEEN_BYTES:
-        raise ValueError("Registro de anexos Trello excede o limite de 8 MiB; downloads suspensos para evitar duplicacao.")
+        raise ValueError("Registro de anexos Trello excede o limite de 8 MiB; downloads suspensos para evitar duplicação.")
     stored = json.loads(raw.decode("utf-8"))
     if (not isinstance(stored, list) or len(stored) > _TRELLO_SEEN_LIMIT
             or any(type(identifier) is not str or not 1 <= len(identifier) <= 128
                    for identifier in stored)
             or len(set(stored)) != len(stored)):
-        raise ValueError("Registro de anexos Trello invalido; downloads suspensos para evitar duplicacao.")
+        raise ValueError("Registro de anexos Trello inválido; downloads suspensos para evitar duplicação.")
     return stored
 
 
@@ -159,10 +159,10 @@ def _req(url, data=None, headers=None, method=None, timeout=20):
     with opener.open(request, timeout=timeout) as response:
         length = response.headers.get("Content-Length")
         if (length := _content_length(length, MAX_API_RESPONSE_BYTES)) is not None and length > MAX_API_RESPONSE_BYTES:
-            raise ValueError("Resposta da integracao excede o limite de 16 MiB.")
+            raise ValueError("Resposta da integração excede o limite de 16 MiB.")
         raw = response.read(MAX_API_RESPONSE_BYTES + 1)
     if len(raw) > MAX_API_RESPONSE_BYTES:
-        raise ValueError("Resposta da integracao excede o limite de 16 MiB.")
+        raise ValueError("Resposta da integração excede o limite de 16 MiB.")
     normalized = raw.lstrip()
     return json.loads(raw) if normalized[:1] in (b"{", b"[") else raw
 
@@ -233,11 +233,11 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=(), on
         try:
             fn()
             results[name] = True
-            log(f"Integracao {name}: enviado")
+            log(f"Integração {name}: enviado")
         except Exception as exc:
             # Nao imprimir URLs, cabecalhos ou query strings que podem conter credenciais.
             detail = f" {exc.code}" if isinstance(exc, urllib.error.HTTPError) else ""
-            log(f"Integracao {name}: falhou ({type(exc).__name__}{detail})")
+            log(f"Integração {name}: falhou ({type(exc).__name__}{detail})")
             if on_failure is not None:
                 on_failure(name, exc)
 
@@ -313,7 +313,7 @@ def _download_attachment(url, path, headers, timeout=120, allow_loopback=False):
     opener = urllib.request.build_opener(SafeRedirect())
     with opener.open(request, timeout=timeout) as response:
         if not _allowed_attachment_url(response.geturl(), allow_loopback=allow_loopback):
-            raise ValueError("Redirecionamento do anexo para host nao permitido.")
+            raise ValueError("Redirecionamento do anexo para host não permitido.")
         content_length = response.headers.get("Content-Length")
         if ((content_length := _content_length(content_length, MAX_ATTACHMENT_BYTES)) is not None
                 and content_length > MAX_ATTACHMENT_BYTES):
@@ -349,19 +349,19 @@ def _trello_attachments(cards, log, metric=None):
         log(message)
 
     if not isinstance(cards, list):
-        mark_invalid("Trello: resposta de cartões ignorada (formato invalido).")
+        mark_invalid("Trello: resposta de cartões ignorada (formato inválido).")
         return
     for card in cards:
         if not isinstance(card, dict):
-            mark_invalid("Trello: cartão ignorado (formato invalido).")
+            mark_invalid("Trello: cartão ignorado (formato inválido).")
             continue
         attachments = card.get("attachments", [])
         if not isinstance(attachments, list):
-            mark_invalid("Trello: anexos do cartão ignorados (formato invalido).")
+            mark_invalid("Trello: anexos do cartão ignorados (formato inválido).")
             continue
         for attachment in attachments:
             if not isinstance(attachment, dict):
-                mark_invalid("Trello: anexo ignorado (formato invalido).")
+                mark_invalid("Trello: anexo ignorado (formato inválido).")
                 continue
             identifier = attachment.get("id")
             name = attachment.get("name")
@@ -369,7 +369,7 @@ def _trello_attachments(cards, log, metric=None):
             if (type(identifier) is not str or not 1 <= len(identifier) <= 128
                     or type(name) is not str or not name
                     or type(url) is not str or not url):
-                mark_invalid("Trello: anexo ignorado (campos invalidos).")
+                mark_invalid("Trello: anexo ignorado (campos inválidos).")
                 continue
             yield card, attachment
 
@@ -412,7 +412,7 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
         if not _ITEM_BACKOFF.ready(retry_key):
             continue
         if not _allowed_attachment_url(url, allow_loopback=allow_loopback):
-            log("Trello: anexo ignorado (URL nao permitida)")
+            log("Trello: anexo ignorado (URL não permitida)")
             continue
         host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
         headers = {}
@@ -492,14 +492,14 @@ def outbox_load(home):
         return []
     if (not isinstance(items, list) or len(items) > MAX_OUTBOX_ITEMS
             or any(not isinstance(item, dict) for item in items)):
-        raise ValueError("Arquivo de outbox invalido; os avisos locais foram preservados.")
+        raise ValueError("Arquivo de outbox inválido; os avisos locais foram preservados.")
     for item in items:
         sent = item.get("sent", [])
         if not isinstance(sent, list) or any(not isinstance(name, str) for name in sent):
-            raise ValueError("Campo de status invalido na outbox; os avisos locais foram preservados.")
+            raise ValueError("Campo de status inválido na outbox; os avisos locais foram preservados.")
         required = item.get("required", [])
         if not isinstance(required, list) or any(not isinstance(name, str) for name in required):
-            raise ValueError("Destinos invalidos na outbox; os avisos locais foram preservados.")
+            raise ValueError("Destinos inválidos na outbox; os avisos locais foram preservados.")
     return items
 
 

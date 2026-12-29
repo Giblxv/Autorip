@@ -109,4 +109,4 @@ def wait_for_job(job, timeout=30):
         if job.get("status") in ("pronto", "erro"):
             return job
         time.sleep(0.05)
-    raise AssertionError(f"job nao terminou em {timeout}s: {job}")
+    raise AssertionError(f"job não terminou em {timeout}s: {job}")

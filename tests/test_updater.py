@@ -177,7 +177,7 @@ def test_cache_recente_valido_mantem_intervalo_de_consultas(tmp_path, monkeypatc
     (tmp_path / "update_state.json").write_text(json.dumps({"checked_at": 990}))
 
     def forbidden():
-        pytest.fail("Cache recente nao deve disparar consulta de rede")
+        pytest.fail("Cache recente não deve disparar consulta de rede")
 
     monkeypatch.setattr(updater, "_latest_release", forbidden)
     assert updater.stage_latest(str(tmp_path), "0.8.4") is None
@@ -236,7 +236,7 @@ def test_stage_nao_baixa_release_com_tag_insegura(tmp_path, monkeypatch):
         "installer_url": "https://github.com/file", "manifest_url": "https://github.com/manifest",
     })
     def forbidden(*args, **kwargs):
-        pytest.fail("Release com tag insegura nao pode baixar arquivos")
+        pytest.fail("Release com tag insegura não pode baixar arquivos")
     monkeypatch.setattr(updater, "_download", forbidden)
     assert updater.stage_latest(str(tmp_path), "0.8.7", force=True) is None
     assert not (tmp_path / "updates").exists()
@@ -298,7 +298,7 @@ def test_stage_falha_de_rede_preserva_aplicacao_e_registra_erro(tmp_path, monkey
     monkeypatch.setattr(sys, "frozen", True, raising=False)
 
     def unavailable():
-        raise urllib.error.URLError("rede indisponivel")
+        raise urllib.error.URLError("rede indisponível")
 
     monkeypatch.setattr(updater, "_latest_release", unavailable)
     logs = []

@@ -42,14 +42,14 @@ def _reject_duplicate_keys(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"Configuracao invalida: chave JSON duplicada: {key}")
+            raise ValueError(f"Configuração inválida: chave JSON duplicada: {key}")
         result[key] = value
     return result
 
 
 def _reject_non_finite(value):
     """JSON estrito não aceita NaN/Infinity, que não fazem parte do padrão."""
-    raise ValueError(f"Configuracao invalida: constante JSON nao finita: {value}")
+    raise ValueError(f"Configuração inválida: constante JSON não finita: {value}")
 
 
 @dataclass
@@ -120,6 +120,8 @@ class Settings:
     film_price_per_m2: float = 0.0
     # Quanto a loja cobra pelo metro de rolo (0 = não mostrar o valor a cobrar).
     sale_price_per_m: float = 0.0
+    # Metros de rolo por hora que a impressora faz (0 = não estimar o tempo da fila de impressão).
+    print_speed_m_h: float = 0.0
     # Atalho (.lnk) ou PrintExp.exe já existente, aberto pela aba "PrintExp" com
     # os parâmetros salvos dele. Vazio: procura um atalho "PrintExp" na Área de
     # Trabalho e no menu Iniciar.
@@ -180,7 +182,7 @@ class Settings:
         for name in ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"Configuracao invalida: {name} nao pode ficar vazio.")
+                raise ValueError(f"Configuração inválida: {name} não pode ficar vazio.")
             if base is not None and not os.path.isabs(value):
                 value = os.path.join(base, value)
             setattr(self, name, os.path.realpath(value))
@@ -198,15 +200,15 @@ class Settings:
         def number(name, minimum, maximum, integer=False):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-                raise ValueError(f"Configuracao invalida: {name} precisa ser numerico.")
+                raise ValueError(f"Configuração inválida: {name} precisa ser numérico.")
             if integer and not isinstance(value, int):
-                raise ValueError(f"Configuracao invalida: {name} precisa ser inteiro.")
+                raise ValueError(f"Configuração inválida: {name} precisa ser inteiro.")
             if value < minimum or value > maximum:
-                raise ValueError(f"Configuracao invalida: {name} precisa estar entre {minimum} e {maximum}.")
+                raise ValueError(f"Configuração inválida: {name} precisa estar entre {minimum} e {maximum}.")
 
         for name in ("black_point_comp", "generic_black", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate", "printexp_tcp_send", "hold_new_jobs", "sound_alerts"):
             if type(getattr(self, name)) is not bool:
-                raise ValueError(f"Configuracao invalida: {name} precisa ser verdadeiro ou falso.")
+                raise ValueError(f"Configuração inválida: {name} precisa ser verdadeiro ou falso.")
 
         number("dpi_x", 72, 9600, integer=True)
         from .printexp_network import printer_endpoint
@@ -229,12 +231,13 @@ class Settings:
         number("white_alpha_threshold", 0, 1)
         if (not isinstance(self.hold_release_time, str)
                 or (self.hold_release_time and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", self.hold_release_time))):
-            raise ValueError("Configuracao invalida: hold_release_time precisa ser HH:MM (ex.: 22:30) ou vazio.")
+            raise ValueError("Configuração inválida: hold_release_time precisa ser HH:MM (ex.: 22:30) ou vazio.")
         for name in ("ink_drop_small_pl", "ink_drop_medium_pl", "ink_drop_large_pl"):
             number(name, 0, 200)
         number("ink_price_per_liter", 0, 1_000_000)
         number("film_price_per_m2", 0, 1_000_000)
         number("sale_price_per_m", 0, 1_000_000)
+        number("print_speed_m_h", 0, 1000)
         number("printed_retention_days", 0, 3650, integer=True)
         number("white_choke_mm", 0, 2)
         number("small_drop_ratio", 0.05, 0.95)
@@ -246,33 +249,33 @@ class Settings:
         if (not isinstance(self.channel_order, list) or len(self.channel_order) != 4
                 or any(type(channel) is not str for channel in self.channel_order)
                 or set(self.channel_order) != {"K", "C", "M", "Y"}):
-            raise ValueError("Configuracao invalida: channel_order precisa ser uma permutacao de K, C, M e Y.")
+            raise ValueError("Configuração inválida: channel_order precisa ser uma permutacao de K, C, M e Y.")
         if not isinstance(self.white_planes, list) or any(type(p) is not int or p < 4 or p > 11 for p in self.white_planes) or len(set(self.white_planes)) != len(self.white_planes):
-            raise ValueError("Configuracao invalida: white_planes aceita canais unicos de 4 a 11.")
+            raise ValueError("Configuração inválida: white_planes aceita canais únicos de 4 a 11.")
         if self.white_enabled and not self.white_planes:
-            raise ValueError("Configuracao invalida: selecione pelo menos um canal de branco ou desative o branco automatico.")
+            raise ValueError("Configuração inválida: selecione pelo menos um canal de branco ou desative o branco automático.")
         if not isinstance(self.label_color, str) or self.label_color not in LABEL_COLORS:
-            raise ValueError("Configuracao invalida: label_color precisa ser uma das cores do indice.")
+            raise ValueError("Configuração inválida: label_color precisa ser uma das cores do índice.")
         if not isinstance(self.print_mode, str) or self.print_mode not in PRINT_MODES:
-            raise ValueError("Configuracao invalida: print_mode precisa ser dtf ou dtf_uv.")
+            raise ValueError("Configuração inválida: print_mode precisa ser dtf ou dtf_uv.")
         if type(self.varnish_plane) is not int or not 4 <= self.varnish_plane <= 11:
-            raise ValueError("Configuracao invalida: varnish_plane aceita um canal de 4 a 11.")
+            raise ValueError("Configuração inválida: varnish_plane aceita um canal de 4 a 11.")
         if self.print_mode == "dtf_uv":
             if not self.white_enabled:
-                raise ValueError("Configuracao invalida: o DTF UV copia a camada de branco para o verniz; ative o branco automatico.")
+                raise ValueError("Configuração inválida: o DTF UV copia a camada de branco para o verniz; ative o branco automático.")
             if self.varnish_plane in self.white_planes:
-                raise ValueError("Configuracao invalida: o canal do verniz precisa ser diferente dos canais de branco.")
+                raise ValueError("Configuração inválida: o canal do verniz precisa ser diferente dos canais de branco.")
         if type(self.defaults_version) is not int or self.defaults_version < 1:
-            raise ValueError("Configuracao invalida: defaults_version precisa ser inteiro positivo.")
+            raise ValueError("Configuração inválida: defaults_version precisa ser inteiro positivo.")
         if not isinstance(self.white_drop_size, str) or self.white_drop_size not in WHITE_DROP_LEVELS:
-            raise ValueError("Configuracao invalida: white_drop_size precisa ser large, medium ou small.")
+            raise ValueError("Configuração inválida: white_drop_size precisa ser large, medium ou small.")
         if not isinstance(self.ink_curve, str) or self.ink_curve not in ink_curves.PRESETS:
-            raise ValueError("Configuracao invalida: ink_curve precisa ser " + " ou ".join(sorted(ink_curves.PRESETS)) + ".")
+            raise ValueError("Configuração inválida: ink_curve precisa ser " + " ou ".join(sorted(ink_curves.PRESETS)) + ".")
         if not isinstance(self.ink_limit, dict) or set(self.ink_limit) != {"K", "C", "M", "Y"}:
-            raise ValueError("Configuracao invalida: ink_limit precisa ter K, C, M e Y.")
+            raise ValueError("Configuração inválida: ink_limit precisa ter K, C, M e Y.")
         for channel, value in self.ink_limit.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or value > 100:
-                raise ValueError(f"Configuracao invalida: limite de tinta {channel} precisa estar entre 0 e 100%.")
+                raise ValueError(f"Configuração inválida: limite de tinta {channel} precisa estar entre 0 e 100%.")
 
         string_fields = (
             "icc_path", "brand_name", "brand_logo", "watermark_path", "webhook_url",
@@ -284,20 +287,20 @@ class Settings:
         for name in string_fields:
             value = getattr(self, name)
             if not isinstance(value, str) or "\x00" in value:
-                raise ValueError(f"Configuracao invalida: {name} precisa ser texto valido.")
+                raise ValueError(f"Configuração inválida: {name} precisa ser texto válido.")
 
         # Tokens são enviados em headers e parâmetros de autenticação; caracteres
         # de controle podem quebrar o protocolo ou alterar a interpretação remota.
         for name in ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key"):
             if any(ord(char) < 32 or ord(char) == 127 for char in getattr(self, name)):
-                raise ValueError(f"Configuracao invalida: {name} nao pode conter caracteres de controle.")
+                raise ValueError(f"Configuração inválida: {name} não pode conter caracteres de controle.")
 
         folders = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder")
         canonical = {}
         for name in folders:
             value = getattr(self, name)
             if not value.strip():
-                raise ValueError(f"Configuracao invalida: {name} nao pode ficar vazio.")
+                raise ValueError(f"Configuração inválida: {name} não pode ficar vazio.")
             canonical[name] = os.path.normcase(os.path.realpath(value))
         for index, left in enumerate(folders):
             for right in folders[index + 1:]:
@@ -307,7 +310,7 @@ class Settings:
                 except ValueError:  # unidades/volumes diferentes no Windows
                     continue
                 if common == a or common == b:
-                    raise ValueError(f"Configuracao invalida: as pastas {left} e {right} precisam ser distintas e nao sobrepostas.")
+                    raise ValueError(f"Configuração inválida: as pastas {left} e {right} precisam ser distintas e não sobrepostas.")
 
         if not self.temp_folder.strip():
             self.temp_folder = ""   # só espaços = usar a pasta de saída
@@ -320,7 +323,7 @@ class Settings:
                 except ValueError:
                     continue
                 if common in (temp, canonical[name]):
-                    raise ValueError(f"Configuracao invalida: a pasta temporaria nao pode coincidir ou se sobrepor a {name}.")
+                    raise ValueError(f"Configuração inválida: a pasta temporária não pode coincidir ou se sobrepor a {name}.")
 
         def endpoint(name, value, hosts=None):
             if not value:
@@ -330,17 +333,17 @@ class Settings:
                 host = (parsed.hostname or "").lower().rstrip(".")
                 _ = parsed.port
             except ValueError as exc:
-                raise ValueError(f"Configuracao invalida: URL {name} malformada.") from exc
+                raise ValueError(f"Configuração inválida: URL {name} malformada.") from exc
             if not host or parsed.username or parsed.password or parsed.query or parsed.fragment:
-                raise ValueError(f"Configuracao invalida: URL {name} nao deve conter credenciais, query ou fragmento.")
+                raise ValueError(f"Configuração inválida: URL {name} não deve conter credenciais, query ou fragmento.")
             if hosts and not any(host == allowed or host.endswith("." + allowed) for allowed in hosts):
                 if not (parsed.scheme == "http" and is_loopback_host(host)):
-                    raise ValueError(f"Configuracao invalida: host de {name} fora da allowlist.")
+                    raise ValueError(f"Configuração inválida: host de {name} fora da allowlist.")
             if parsed.scheme == "https":
                 return
             if parsed.scheme == "http" and is_loopback_host(host):
                 return
-            raise ValueError(f"Configuracao invalida: {name} precisa usar HTTPS.")
+            raise ValueError(f"Configuração inválida: {name} precisa usar HTTPS.")
 
         endpoint("webhook_url", self.webhook_url)
         endpoint("trello_base", self.trello_base, ("trello.com",))
@@ -350,7 +353,7 @@ class Settings:
         from .ai_accounts import normalize
         self.ai_accounts = normalize(self.ai_accounts)
         if len(self.brand_name) > 100:
-            raise ValueError("Configuracao invalida: brand_name pode ter no maximo 100 caracteres.")
+            raise ValueError("Configuração inválida: brand_name pode ter no máximo 100 caracteres.")
         return self
 
     @staticmethod
@@ -360,11 +363,11 @@ class Settings:
             with open(path, "rb") as source:
                 raw = source.read(MAX_CONFIG_BYTES + 1)
             if len(raw) > MAX_CONFIG_BYTES:
-                raise ValueError("Configuracao invalida: arquivo acima do limite de 8 MiB.")
+                raise ValueError("Configuração inválida: arquivo acima do limite de 8 MiB.")
             data = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys,
                               parse_constant=_reject_non_finite)
             if not isinstance(data, dict):
-                raise ValueError("O arquivo de configuracao precisa conter um objeto JSON.")
+                raise ValueError("O arquivo de configuração precisa conter um objeto JSON.")
             for key, value in data.items():
                 if key in settings.__dataclass_fields__:
                     setattr(settings, key, value)

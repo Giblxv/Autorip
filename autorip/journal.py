@@ -87,10 +87,10 @@ def reconcile(marker, output):
     if phase == "error":
         return False
     if phase == "processing":
-        reason = "Publicacao ambigua: hash preparado, mas a saida correspondente nao foi encontrada."
+        reason = "Publicação ambígua: hash preparado, mas a saída correspondente não foi encontrada."
     elif not marker.get("output_sha256"):
-        reason = "Marcador sem hash verificavel; PRT nao pode ser associado com seguranca."
+        reason = "Marcador sem hash verificável; PRT não pode ser associado com segurança."
     else:
-        reason = "PRT correspondente ao hash do journal nao foi encontrado; revisao manual necessaria."
+        reason = "PRT correspondente ao hash do journal não foi encontrado; revisão manual necessaria."
     marker.update(phase="error", target="error", error=reason)
     return True

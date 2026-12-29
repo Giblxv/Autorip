@@ -60,7 +60,7 @@ def test_trocar_de_conta_derruba_sessoes_da_anterior(tmp_path):
 
 def test_arquivo_corrompido_nao_derruba_o_programa(tmp_path):
     path = tmp_path / "accounts.json"
-    path.write_text("{nao e json", encoding="utf-8")
+    path.write_text("{não e json", encoding="utf-8")
     accounts = Accounts(str(path))
     assert accounts.names() == [] and accounts.current() is None
 
@@ -293,7 +293,7 @@ def test_sem_conta_o_historico_nao_ganha_campo(idle_app, sample_png):  # noqa: F
 
 def test_conta_invalida_no_meta_json_e_ignorada(tmp_path):
     prt = tmp_path / "a.PRT"
-    for raw in ('{"operator": 5}', '{"operator": "' + "x" * 80 + '"}', "nao é json", '{"operator": "  "}'):
+    for raw in ('{"operator": 5}', '{"operator": "' + "x" * 80 + '"}', "não é json", '{"operator": "  "}'):
         (tmp_path / "a.PRT.meta.json").write_text(raw, encoding="utf-8")
         assert server.App._read_output_operator(str(prt)) == ""
     (tmp_path / "a.PRT.meta.json").write_text('{"operator": " Jhonatan  Silva "}', encoding="utf-8")

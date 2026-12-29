@@ -1,4 +1,4 @@
-"""Agente opcional de melhoria. Pesquisa e sugere; nunca altera configuracoes."""
+"""Agente opcional de melhoria. Pesquisa e sugere; nunca altera configurações."""
 import ipaddress
 import json
 import urllib.parse
@@ -8,10 +8,10 @@ import copy
 from . import ai_accounts
 from .net_safety import NoRedirect
 
-SYSTEM = ("Voce e especialista em RIP e impressao digital DTF e DTF UV (cabecotes Epson i3200, placas Hosonsoft, "
-          "software PrintExp, perfis ICC, branco/underbase, meio-tom estocastico). Pesquise na web praticas atuais de "
-          "RIPs profissionais e proponha melhorias concretas e priorizadas para o RIP do usuario. "
-          "Responda em portugues, separando fatos de hipoteses e incluindo fontes verificaveis.")
+SYSTEM = ("Você e especialista em RIP e impressão digital DTF e DTF UV (cabeçotes Epson i3200, placas Hosonsoft, "
+          "software PrintExp, perfis ICC, branco/underbase, meio-tom estocástico). Pesquise na web práticas atuais de "
+          "RIPs profissionais e proponha melhorias concretas e priorizadas para o RIP do usuário. "
+          "Responda em portugues, separando fatos de hipóteses e incluindo fontes verificáveis.")
 
 _TECHNICAL_FIELDS = (
     "intent", "black_point_comp", "channel_order", "dpi_x", "dpi_y", "mirror",
@@ -24,7 +24,7 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
 def safe_settings(s):
-    """Lista de permissao: nao envia chaves, URLs de integracao nem caminhos locais."""
+    """Lista de permissao: não envia chaves, URLs de integração nem caminhos locais."""
     result = {key: copy.deepcopy(getattr(s, key)) for key in _TECHNICAL_FIELDS}
     result["icc_profile_configured"] = bool(s.icc_path)
     return result
@@ -51,7 +51,7 @@ def ask(s, jobs, log_lines, question=None, timeout=120, offline_check=None, prov
     if s.offline_mode or (offline_check and offline_check()):
         raise RuntimeError("Modo offline ligado; nenhuma chamada externa foi iniciada.")
     if question is not None and (not isinstance(question, str) or len(question) > 4000):
-        raise ValueError("A pergunta precisa ter ate 4.000 caracteres.")
+        raise ValueError("A pergunta precisa ter até 4.000 caracteres.")
 
     context = {
         "configuracoes_tecnicas": safe_settings(s),
@@ -82,12 +82,12 @@ def ask(s, jobs, log_lines, question=None, timeout=120, offline_check=None, prov
     if not s.anthropic_key:
         raise RuntimeError("Configure uma chave de API em Configurações > Agentes de IA.")
     if not _allowed_base(s.anthropic_base):
-        raise RuntimeError("Base Anthropic nao autorizada: use api.anthropic.com em HTTPS.")
+        raise RuntimeError("Base Anthropic não autorizada: use api.anthropic.com em HTTPS.")
     body = {"model": s.anthropic_model, "max_tokens": 1500, "system": SYSTEM,
             "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 4}],
             "messages": [{"role": "user", "content": prompt + "\n\nContexto tecnico (JSON):\n" + json.dumps(context, ensure_ascii=False)}]}
     if s.offline_mode or (offline_check and offline_check()):
-        raise RuntimeError("Modo offline ativado antes da chamada; nenhuma requisicao foi enviada.")
+        raise RuntimeError("Modo offline ativado antes da chamada; nenhuma requisição foi enviada.")
     request = urllib.request.Request(
         s.anthropic_base.rstrip("/") + "/v1/messages",
         data=json.dumps(body).encode(), method="POST",

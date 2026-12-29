@@ -63,7 +63,7 @@ TOKEN_INTEGRITY_LEVEL = 25
 
 def _reject_non_finite(value):
     """Rejeita extensões NaN/Infinity que não fazem parte do JSON padrão."""
-    raise ValueError(f"Constante JSON nao finita: {value}")
+    raise ValueError(f"Constante JSON não finita: {value}")
 
 
 class UIPICompatibilityError(RuntimeError):

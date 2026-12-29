@@ -452,7 +452,7 @@ def test_cabecalhos_http_expiram_por_prazo_total_mesmo_com_bytes_lentos(monkeypa
     connection = Connection()
     reader = server_module._DeadlineHeaderReader(
         TrickleReader(), connection, clock[0] + 2.0)
-    with pytest.raises(socket.timeout, match="cabecalhos"):
+    with pytest.raises(socket.timeout, match="cabeçalhos"):
         reader.readline()
     assert connection.gettimeout() == 180.0
 
@@ -532,10 +532,10 @@ def test_limite_agregado_de_cabecalhos_rejeita_bloco_grande():
     headers = Message()
     for _ in range(server_module.MAX_REQUEST_HEADER_FIELDS + 1):
         headers.add_header("X-Test", "x")
-    with pytest.raises(ValueError, match="cabecalhos"):
+    with pytest.raises(ValueError, match="cabeçalhos"):
         server_module._validate_request_headers(headers)
     headers = [("X-Test", "x" * (server_module.MAX_REQUEST_HEADER_BYTES + 1))]
-    with pytest.raises(ValueError, match="cabecalhos"):
+    with pytest.raises(ValueError, match="cabeçalhos"):
         server_module._validate_request_headers(dict(headers))
 
 
@@ -553,7 +553,7 @@ def test_requisicao_real_com_cabecalhos_excessivos_recebe_431_e_fecha(panel):
                 break
             response.extend(chunk)
     assert response.startswith(b"HTTP/1.0 431")
-    assert b"cabecalhos" in response.lower()
+    assert "cabeçalhos".encode() in response.lower()
 
 
 def test_painel_rejeita_host_remoto_e_porta_incorreta(panel):
@@ -562,7 +562,7 @@ def test_painel_rejeita_host_remoto_e_porta_incorreta(panel):
                  f"127.0.0.1:{porta}@evil.example"):
         status, body, _ = request(panel, "/api/state", headers={"Host": host})
         assert status == 403
-        assert json.loads(body)["error"] == "host local nao autorizado"
+        assert json.loads(body)["error"] == "host local não autorizado"
         status, _, _ = request(panel, "/api/login", "POST",
                                json.dumps({"password": "qualquer"}).encode(),
                                headers={"Host": host})
@@ -1188,7 +1188,7 @@ def test_hot_folder_retry_sidecar_apos_enqueue_no_mesmo_processo(app, sample_png
     try:
         os.symlink(app.s.hot_folder, alias, target_is_directory=True)
     except OSError:
-        pytest.skip("symlink indisponivel neste ambiente")
+        pytest.skip("symlink indisponível neste ambiente")
     app.apply_settings({"hot_folder": alias})
     assert app.s.hot_folder == os.path.realpath(alias)
     app.s.poll_seconds = 0.25
@@ -1317,7 +1317,7 @@ def test_upload_rejeita_sessao_ausente_ou_invalida(panel, app, sample_png, monke
 
     def forbidden(*args, **kwargs):
         called.append(True)
-        pytest.fail("Upload sem sessao nao pode chegar ao disco nem a fila")
+        pytest.fail("Upload sem sessão não pode chegar ao disco nem a fila")
 
     monkeypatch.setattr(app, "receive_upload", forbidden)
     for headers in (
@@ -1366,7 +1366,7 @@ def test_json_de_comando_limita_aninhamento_antes_de_processar(panel, app, array
 
     assert status == expected_status
     if expected_status == 400:
-        assert "profundidade maxima" in json.loads(response)["error"]
+        assert "profundidade máxima" in json.loads(response)["error"]
         assert not app.has_pass()
     else:
         assert app.has_pass()
@@ -1468,7 +1468,7 @@ def test_modo_automatico_nao_ativa_se_salvar_configuracao_falhar(
     assert previous is False
 
     def cannot_save(self, path):
-        raise OSError("disco indisponivel durante a persistencia")
+        raise OSError("disco indisponível durante a persistencia")
 
     monkeypatch.setattr(Settings, "save", cannot_save)
     status, _, _ = request(panel, "/api/auto", "POST",
@@ -1526,7 +1526,7 @@ def test_previa_nao_serve_raiz_de_cache_redirecionada(panel, app, tmp_path):
     try:
         os.symlink(outside, os.path.join(app.home,'thumbs'),target_is_directory=True)
     except (OSError,NotImplementedError):
-        pytest.skip('symlink indisponivel')
+        pytest.skip('symlink indisponível')
     app.tokens.add('thumb-boundary')
     status,body,_=request(panel,'/api/thumb?id=pedido',headers={'X-Token':'thumb-boundary'})
     assert status==404 and b'fora-do-cache' not in body
@@ -1615,7 +1615,7 @@ def test_geracao_de_preview_recusa_diretorio_symlink(app, sample_png, tmp_path):
     try:
         os.symlink(outside, link, target_is_directory=True)
     except (OSError, NotImplementedError):
-        pytest.skip("symlink de diretorio indisponivel")
+        pytest.skip("symlink de diretorio indisponível")
     assert app._thumb("job-symlink", str(sample_png)) == ""
     assert not list(outside.iterdir())
 
@@ -1630,7 +1630,7 @@ def test_journal_ilegivel_bloqueia_reprocessamento_automatico(app, sample_png, t
     marker.write_text('{"version":1,"phase":"success","output":"arquivo.PRT"', encoding="utf-8")
     def warnings():
         return [item for item in app.log_lines
-                if "journal invalido" in item.lower() and source.name in item]
+                if "journal inválido" in item.lower() and source.name in item]
 
     warnings_before = len(warnings())
     assert app._recover_marked_source(str(source), app.s) is True
@@ -1655,7 +1655,7 @@ def test_journal_symlink_bloqueia_rip_e_preserva_evidencia(app, sample_png, tmp_
     try:
         os.symlink(external, marker)
     except (OSError, NotImplementedError):
-        pytest.skip("symlink indisponivel")
+        pytest.skip("symlink indisponível")
     assert app._recover_marked_source(str(source), app.s) is True
     assert marker.is_symlink()
     assert external.read_text(encoding="utf-8") == "conteudo-externo"

@@ -31,7 +31,7 @@ class SessionTokens:
 
     def add(self, token):
         if not isinstance(token, str) or not token:
-            raise ValueError("O token de sessao precisa ser uma string nao vazia.")
+            raise ValueError("O token de sessão precisa ser uma string não vazia.")
         with self._lock:
             self._last_used.pop(token, None)
             self._last_used[token] = self.clock()

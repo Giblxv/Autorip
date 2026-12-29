@@ -56,7 +56,7 @@ def test_rgb_is_private_and_has_original_metadata_contract(shape, metadata):
 def test_fully_transparent_render_skips_rgb_extraction():
     rip = Rip(Settings(dpi_x=300, dpi_y=300, label_enabled=False))
     def forbidden(*args):
-        raise AssertionError('sem pixels visiveis, nao extrair RGB')
+        raise AssertionError('sem pixels visiveis, não extrair RGB')
     rip._strip_rgb = forbidden
     with Image.new('RGBA', (513, 512), (127, 63, 191, 0)) as source:
         planes = rip._render(source, 0, 512, 0, 512, 513, [])

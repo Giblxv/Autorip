@@ -81,7 +81,7 @@ def test_disco_cheio_nao_perde_o_desconto_nem_derruba_a_baixa(idle_app, monkeypa
 def test_arte_de_prova_mede_10_cm_e_vai_para_a_fila(idle_app, tmp_path):
     path = tmp_path / "prova.png"
     with open(path, "wb") as target:
-        proof_art.save(target, "dtf_uv")
+        proof_art.save(target, False)
     with Image.open(path) as image:
         assert image.mode == "RGBA" and image.size == (1181, 1181)
         assert round(image.info["dpi"][0]) == 300

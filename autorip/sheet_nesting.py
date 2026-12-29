@@ -170,7 +170,7 @@ def _pack_once(items, sheet_w, margin, gap, order, heuristic, allow_rot, height_
 
 def check_layout(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEET_WIDTH_CM,
                  margin_cm: float = DEFAULT_MARGIN_CM, gap_cm: float = DEFAULT_GAP_CM) -> bool:
-    """True se todas as pecas estao dentro da largura util e sem sobreposicao (respeitando o gap)."""
+    """True se todas as peças estão dentro da largura util e sem sobreposicao (respeitando o gap)."""
     try:
         sheet_width_cm, margin_cm, gap_cm = _parameters(sheet_width_cm, margin_cm, gap_cm)
         items = validate_items((_normalized(item) for item in items), sheet_width_cm, margin_cm)

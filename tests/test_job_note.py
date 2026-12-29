@@ -178,5 +178,5 @@ def test_meta_json_invalido_nao_quebra(tmp_path):
     prt = tmp_path / "a.PRT"
     (tmp_path / "a.PRT.meta.json").write_text('{"note": 5}')
     assert server.App._read_output_note(str(prt)) == ""
-    (tmp_path / "a.PRT.meta.json").write_text("nao é json")
+    (tmp_path / "a.PRT.meta.json").write_text("não é json")
     assert server.App._read_output_note(str(prt)) == ""

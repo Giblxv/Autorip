@@ -172,7 +172,7 @@ def test_falha_transitoria_na_descoberta_preserva_cache_anterior(monkeypatch):
         monkeypatch.setattr(
             cloud_drive,
             "find_roots",
-            lambda: (_ for _ in ()).throw(OSError("volume indisponivel")),
+            lambda: (_ for _ in ()).throw(OSError("volume indisponível")),
         )
         monkeypatch.setattr(
             cloud_drive.time,
@@ -189,7 +189,7 @@ def test_falha_inicial_na_descoberta_retorna_lista_vazia(monkeypatch):
     monkeypatch.setattr(
         cloud_drive,
         "find_roots",
-        lambda: (_ for _ in ()).throw(ValueError("caminho invalido")),
+        lambda: (_ for _ in ()).throw(ValueError("caminho inválido")),
     )
     try:
         assert cloud_drive.cached_roots() == []

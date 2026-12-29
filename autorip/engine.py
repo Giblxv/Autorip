@@ -1,4 +1,4 @@
-"""Motor do RIP: PNG -> (ICC) CMYK -> meio-tom estocastico 2 bits + branco automatico -> .PRT"""
+"""Motor do RIP: PNG -> (ICC) CMYK -> meio-tom estocástico 2 bits + branco automático -> .PRT"""
 import math
 import os
 import io
@@ -459,7 +459,7 @@ class Rip:
                 self.transform = ImageCms.buildTransform(
                     srgb, prof, "RGB", "CMYK", renderingIntent=ImageCms.Intent(s.intent), flags=flags)
             except Exception as exc:
-                self.icc_error = f"Perfil ICC indisponivel ou invalido: {exc}"
+                self.icc_error = f"Perfil ICC indisponível ou inválido: {exc}"
 
     @staticmethod
     def _build_source_transform(embedded, mode, intent, flags, output_mode="RGBA"):
@@ -562,7 +562,7 @@ class Rip:
                 raise
             return rgba
         except Exception as exc:
-            raise ValueError(f"Perfil ICC de entrada indisponivel ou invalido: {exc}") from exc
+            raise ValueError(f"Perfil ICC de entrada indisponível ou inválido: {exc}") from exc
 
     # Referências estáveis preservam hooks de carregadores/conversores personalizados.
     _builtin_source_rgba = _source_rgba
@@ -575,7 +575,7 @@ class Rip:
         try:
             transform = self._source_transform(embedded, "RGB", "RGB") if embedded else None
         except Exception as exc:
-            raise ValueError(f"Perfil ICC de entrada indisponivel ou invalido: {exc}") from exc
+            raise ValueError(f"Perfil ICC de entrada indisponível ou inválido: {exc}") from exc
         reuse = in_place and not source.readonly
         rgb = source if reuse else source.copy()
         try:
@@ -584,7 +584,7 @@ class Rip:
                     if not self._parallel_source_transform(rgb, embedded, transform):
                         ImageCms.applyTransform(rgb, transform, inPlace=True)
                 except Exception as exc:
-                    raise ValueError(f"Perfil ICC de entrada indisponivel ou invalido: {exc}") from exc
+                    raise ValueError(f"Perfil ICC de entrada indisponível ou inválido: {exc}") from exc
             # O wrapper não mantém ImageFile/descritor vivo e compartilha só o core
             # privado. O carregador fecha a origem antes de entregar o raster.
             return rgb._new(rgb.im) if reuse else rgb
@@ -1613,23 +1613,23 @@ class Rip:
             physical_ratio = (im.height / source_dpi_y) / (im.width / source_dpi_x)
             art_rows = int(round(physical_ratio * w_cm / 2.54 * s.dpi_y))
             if n_dots <= 0 or art_rows <= 0:
-                raise ValueError("A largura ou a resolucao escolhida gera uma arte sem pixels de saida; aumente as medidas.")
+                raise ValueError("A largura ou a resolução escolhida gera uma arte sem pixels de saída; aumente as medidas.")
             print_dpi = round(im.width * 2.54 / w_cm, 1)     # resolução da arte no tamanho impresso
             top = int(round(s.margin_top_in * s.dpi_y)); bot = int(round(s.margin_bottom_in * s.dpi_y))
             n_rows = top + art_rows + bot
             if n_rows <= 0 or n_rows >= 2**32 or n_dots >= 2**32:
-                raise ValueError("As dimensoes de saida excedem o limite representavel pelo formato PRT.")
+                raise ValueError("As dimensões de saída excedem o limite representável pelo formato PRT.")
             labels = self._make_labels(os.path.basename(png_path), w_cm, art_rows / s.dpi_y * 2.54, n_dots, top, art_rows, bot) if s.label_enabled else []
             estimated_bytes = HEADER_SIZE + n_rows * 12 * plane_bytes_for(n_dots)
             temp_dir = os.path.realpath(s.temp_folder) if getattr(s, "temp_folder", "") else out_dir
             os.makedirs(temp_dir, exist_ok=True)
             cross_volume = temp_dir != out_dir and not _same_volume(temp_dir, out_dir)
             # Em outro disco, o PRT ocupa espaço na pasta temporária e depois na saída.
-            for folder, label in ((temp_dir, "na pasta temporaria"), (out_dir, "na pasta de saida"))[:2 if cross_volume else 1]:
+            for folder, label in ((temp_dir, "na pasta temporária"), (out_dir, "na pasta de saída"))[:2 if cross_volume else 1]:
                 free_bytes = shutil.disk_usage(folder).free
                 if estimated_bytes + MIN_FREE_DISK_BYTES > free_bytes:
                     where = f" {label}" if cross_volume else ""
-                    raise ValueError(f"Espaco insuficiente{where}: o PRT deve ocupar aproximadamente {estimated_bytes / 1024**3:.2f} GiB, alem de 128 MiB de reserva livre.")
+                    raise ValueError(f"Espaco insuficiente{where}: o PRT deve ocupar aproximadamente {estimated_bytes / 1024**3:.2f} GiB, além de 128 MiB de reserva livre.")
             fill_rows = int(np.ceil(s.white_fill_holes_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             choke_rows = int(np.ceil(s.white_choke_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             halo = 2 * fill_rows + choke_rows + 2

@@ -150,7 +150,7 @@ def _process_manual_file(source, rip, s, width_cm=None, force=False):
 def main():
     ap = argparse.ArgumentParser(prog="autorip")
     ap.add_argument("--config", default="autorip.json")
-    ap.add_argument("--watch", action="store_true", help="modo automatico (hot folder)")
+    ap.add_argument("--watch", action="store_true", help="modo automático (hot folder)")
     ap.add_argument("--once", action="store_true", help="processa a hot folder uma vez")
     ap.add_argument("--icc")
     ap.add_argument("--width-cm", type=float)

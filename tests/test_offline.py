@@ -44,7 +44,7 @@ def test_modo_offline_nao_chama_rede_e_preserva_outbox(app, sample_png, tmp_path
         job = app.enqueue(str(source), 3, move_to_done=False)
         wait_for_job(job)
         # "pronto" indica o PRT pronto; a persistencia da notificacao vem depois.
-        assert outbox_saved.wait(timeout=10), "A notificacao offline nao foi persistida"
+        assert outbox_saved.wait(timeout=10), "A notificacao offline não foi persistida"
 
         assert job["status"] == "pronto" and os.path.exists(job["out"])
         assert hits == []

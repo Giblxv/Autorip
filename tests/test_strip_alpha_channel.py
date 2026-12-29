@@ -42,7 +42,7 @@ def test_alpha_values_storage_and_source_lifetime(shape, alpha_kind):
 def test_transparent_strip_still_skips_color_and_white():
     rip = Rip(Settings(label_enabled=False))
     def forbidden(*args):
-        raise AssertionError('faixa totalmente transparente nao precisa de cor/branco')
+        raise AssertionError('faixa totalmente transparente não precisa de cor/branco')
     rip._strip_rgb = forbidden
     rip._to_cmyk = forbidden
     rip._white_levels = forbidden

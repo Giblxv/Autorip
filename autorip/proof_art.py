@@ -19,7 +19,7 @@ def _font(points):
         return ImageFont.load_default()
 
 
-def build(mode="dtf", when=None):
+def build(mirrored=True, when=None):
     side = _px(SIZE_CM)
     art = Image.new("RGBA", (side, side), (0, 0, 0, 0))
     draw = ImageDraw.Draw(art)
@@ -40,7 +40,7 @@ def build(mode="dtf", when=None):
 
     text(1.1, 1.0, "AutoRIP: prova 10 x 10 cm", 13)
     # A letra embutida no Pillow não tem acentos: os textos da arte evitam palavras acentuadas.
-    hint = "DTF UV: na folha, este texto fica do lado certo" if mode == "dtf_uv" else "DTF: depois de prensado, este texto fica do lado certo"
+    hint = "Depois de prensado, este texto fica do lado certo" if mirrored else "Na folha, este texto fica do lado certo"
     text(1.1, 1.65, f"{hint} · {time.strftime('%d/%m/%Y', time.localtime(when))}", 6)
 
     colors = ((0, 174, 239), (236, 0, 140), (255, 242, 0), (0, 0, 0), (237, 28, 36), (0, 166, 81), (46, 49, 146), (255, 255, 255))
@@ -78,6 +78,6 @@ def build(mode="dtf", when=None):
     return art
 
 
-def save(target, mode="dtf"):
-    with build(mode) as art:
+def save(target, mirrored=True):
+    with build(mirrored) as art:
         art.save(target, "PNG", dpi=(DPI, DPI))

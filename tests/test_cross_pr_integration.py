@@ -42,7 +42,7 @@ def test_preview_atomico_e_remocao_do_trabalho_andam_juntos(app, sample_png):
 
 def test_rip_publica_prt_integro_quando_hardlink_falha(tmp_path, sample_png, monkeypatch):
     def bloqueia_hardlink(*_args, **_kwargs):
-        raise OSError(errno.EPERM, "hardlink indisponivel (teste)")
+        raise OSError(errno.EPERM, "hardlink indisponível (teste)")
 
     monkeypatch.setattr(paths.os, "link", bloqueia_hardlink)
     output = tmp_path / "resultado-integrado.PRT"

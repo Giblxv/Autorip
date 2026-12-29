@@ -50,7 +50,7 @@ def test_fila_ignora_symlink_para_fora_da_pasta(app, tmp_path):
     try:
         os.symlink(outside, link)
     except (OSError, NotImplementedError):
-        pytest.skip("symlink indisponivel neste sistema")
+        pytest.skip("symlink indisponível neste sistema")
     assert all(item["name"] != "externo.PRT" for item in app.list_prints())
     with pytest.raises(FileNotFoundError):
         app.mark_printed("externo.PRT")

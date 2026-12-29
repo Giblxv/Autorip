@@ -49,6 +49,7 @@ jobs:
       - name: Baixar repositório
         uses: actions/checkout@v6
         with:
+          fetch-depth: 0                 # um dos testes compara com a tela de uma versão antiga
           persist-credentials: false
       - name: Configurar Python
         uses: actions/setup-python@v6

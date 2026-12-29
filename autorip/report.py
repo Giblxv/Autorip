@@ -204,26 +204,54 @@ def _film(row):
 ARTS_HEADER = ("Arte", "Observação", "Impressões", "Metros de filme", "Filme (m²)", "Custo do filme (R$)", "Valor a cobrar (R$)")
 
 
-def arts_csv(home, period, price_per_m2=0.0, sale_per_m=0.0):
-    """Quanto filme cada arte gastou no mês ``AAAA-MM`` ou no dia, para cobrar o cliente.
-
-    Conta só o que foi impresso; reimpressões entram porque também gastam filme."""
+def _printed_arts(home, period):
+    """{(arte, observação): [impressões, metros, m²]} do mês ou do dia, sem arredondar."""
     text = month_csv(home, period) if isinstance(period, str) and len(period) == 7 else day_csv(home, period)
     arts = {}
     for row in list(csv.reader(io.StringIO(text.lstrip("\ufeff")), delimiter=";"))[1:]:
         if not row[1].startswith("Impresso"):
             continue
-        name = re.sub(r"(?i)\.prt$", "", row[2])
-        entry = arts.setdefault((name, row[7]), [0, 0.0, 0.0])
+        entry = arts.setdefault((re.sub(r"(?i)\.prt$", "", row[2]), row[7]), [0, 0.0, 0.0])
         width, height = _film(row)
         entry[0] += 1
         entry[1] += height / 100
         entry[2] += width * height / 10_000
+    return arts
+
+
+def arts_csv(home, period, price_per_m2=0.0, sale_per_m=0.0):
+    """Quanto filme cada arte gastou no mês ``AAAA-MM`` ou no dia, para cobrar o cliente.
+
+    Conta só o que foi impresso; reimpressões entram porque também gastam filme."""
+    arts = _printed_arts(home, period)
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
     writer.writerow(ARTS_HEADER)
     for (name, note), (count, meters, area) in sorted(arts.items(), key=lambda item: (-item[1][2], item[0])):
         writer.writerow((name, note, count, _number(meters), _number(area),
+                         _number(area * price_per_m2) if price_per_m2 > 0 else "",
+                         _number(meters * sale_per_m) if sale_per_m > 0 else ""))
+    return "\ufeff" + out.getvalue()
+
+
+CUSTOMERS_HEADER = ("Cliente ou observação", "Artes", *ARTS_HEADER[2:])
+
+
+def customers_csv(home, period, price_per_m2=0.0, sale_per_m=0.0):
+    """O mesmo de ``arts_csv``, somado por cliente (a observação do trabalho): uma linha para cada cobrança."""
+    customers = {}
+    for (_, note), (count, meters, area) in _printed_arts(home, period).items():
+        note = re.sub(r"(?: · |^)Folha com \d+ peça\(s\) de \d+ arte\(s\)$", "", note)
+        entry = customers.setdefault(note.casefold(), [note, 0, 0, 0.0, 0.0])
+        entry[1] += 1
+        entry[2] += count
+        entry[3] += meters
+        entry[4] += area
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
+    writer.writerow(CUSTOMERS_HEADER)
+    for note, arts, count, meters, area in sorted(customers.values(), key=lambda item: (not item[0], item[0].casefold())):
+        writer.writerow((note or "(sem observação)", arts, count, _number(meters), _number(area),
                          _number(area * price_per_m2) if price_per_m2 > 0 else "",
                          _number(meters * sale_per_m) if sale_per_m > 0 else ""))
     return "\ufeff" + out.getvalue()

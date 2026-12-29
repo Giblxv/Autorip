@@ -98,7 +98,7 @@ def test_arquivo_de_historico_estranho_e_ignorado(tmp_path):
     path = tmp_path / "h.json"
     now = 10_000_000.0
     good = ["a" * 64, 20.0, "a.png", now - 60, "k"]
-    for content in ("nao e json", '{"version": 2, "items": []}', '{"version": 1, "items": 5}'):
+    for content in ("não e json", '{"version": 2, "items": []}', '{"version": 1, "items": 5}'):
         path.write_text(content)
         assert server._load_recent_art(str(path), now) == {}
     import json

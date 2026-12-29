@@ -79,10 +79,10 @@ def test_engine_digest_is_explicit_callback_metadata_only(tmp_path, sample_png, 
 def test_callback_failure_still_removes_temporary_and_prevents_publication(tmp_path, sample_png):
     def before_publish(path, info):
         assert info["output_sha256"] == file_sha256(path)
-        raise RuntimeError("journal indisponivel")
+        raise RuntimeError("journal indisponível")
     before_publish.requires_output_sha256 = True
     destination = tmp_path / "out.PRT"
-    with pytest.raises(RuntimeError, match="journal indisponivel"):
+    with pytest.raises(RuntimeError, match="journal indisponível"):
         Rip(Settings(dpi_x=300, dpi_y=300, label_enabled=False)).process(
             str(sample_png), str(destination), width_cm=1.27, before_publish=before_publish)
     assert not destination.exists() and not list(tmp_path.glob("*.part"))
