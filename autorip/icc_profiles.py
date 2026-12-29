@@ -6,6 +6,8 @@ import tempfile
 
 from PIL import ImageCms
 
+from .paths import patiently
+
 MAX_ICC_BYTES = 32 * 1024 * 1024
 MAX_LISTED = 200
 _SUFFIXES = (".icc", ".icm")
@@ -79,7 +81,7 @@ def store(home, filename, data):
             output.write(data)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, target)
+        patiently(os.replace, temporary, target)
     except BaseException:
         try:
             os.remove(temporary)

@@ -9,7 +9,7 @@ import os
 import time
 
 from .config import MAX_CONFIG_BYTES, Settings
-from .paths import publish_unique_file, sync_directory
+from .paths import patiently, publish_unique_file, sync_directory
 
 COPY_SUFFIX = ".copia"
 RECOVERED = ("O arquivo de configurações estava danificado. As configurações voltaram da última cópia boa "
@@ -35,7 +35,7 @@ def keep_copy(path):
             target.write(data)
             target.flush()
             os.fsync(target.fileno())
-        os.replace(temporary, path + COPY_SUFFIX)
+        patiently(os.replace, temporary, path + COPY_SUFFIX)
         sync_directory(os.path.dirname(os.path.abspath(path)))
     except OSError:
         try:
