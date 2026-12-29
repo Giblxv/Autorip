@@ -12,7 +12,7 @@ from dataclasses import dataclass, asdict, field
 from urllib.parse import urlsplit
 
 from . import ink_curves
-from .paths import sync_directory
+from .paths import patiently, sync_directory
 from .net_safety import is_loopback_host
 
 # Padrões antigos que mudaram, por versão. Uma configuração gravada antes da
@@ -398,7 +398,7 @@ class Settings:
                 json.dump(asdict(self), target, indent=2, ensure_ascii=False, allow_nan=False)
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(temporary, path)
+            patiently(os.replace, temporary, path)
             sync_directory(directory)
         except BaseException:
             try:

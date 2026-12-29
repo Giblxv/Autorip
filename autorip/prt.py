@@ -10,6 +10,8 @@ import threading
 import hashlib
 import numpy as np
 
+from .paths import patiently
+
 HEADER_SIZE = 48
 MAGIC = 0x5555
 MAX_CHANNELS = 12
@@ -175,7 +177,7 @@ class PrtWriter:
         self._sync_error = None
         self._digest = hashlib.sha256() if hash_output else None
         self.output_sha256 = None
-        self.f = open(path, "wb")
+        self.f = patiently(open, path, "wb")
         try:
             self._write_all(header)
             if self._digest is not None:

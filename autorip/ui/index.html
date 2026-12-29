@@ -90,6 +90,9 @@
    <label>Cliente ou pedido (opcional)<input id="sheetNote" type="text" maxlength="80" placeholder="Vai para o cartão e o relatório"></label>
   </div>
   <div class="sheet-actions" style="margin-top:12px"><button id="sheetRefresh" type="button" class="sm">Atualizar artes</button><button id="sheetAll" type="button" class="sm">Marcar todas</button><span id="sheetCount" role="status">0 peças selecionadas</span></div>
+  <details id="sheetOrder" class="fold"><summary>📋 Colar um pedido do WhatsApp</summary><small>Vale para o pedido feito na página "Confira sua arte". Marca as artes, com a quantidade e a largura que o cliente pediu.</small>
+   <label for="sheetOrderText">Mensagem do cliente</label><textarea id="sheetOrderText" rows="5" maxlength="8000" placeholder="Pedido de DTF…&#10;10 × logo.png: 8,0 × 6,5 cm"></textarea>
+   <div class="sheet-actions"><button id="sheetOrderUse" type="button" class="sm c">Preencher com o pedido</button></div></details>
   <div class="sheet-table" role="region" aria-label="Artes para planejamento" tabindex="0"><table><thead><tr><th scope="col">Arte</th><th scope="col">Quantidade</th><th scope="col">Largura (cm)</th></tr></thead><tbody id="sheetSources"></tbody></table></div>
   <div class="sheet-actions"><button id="sheetCompute" type="submit" class="c">Calcular encaixe</button><button type="button" onclick="sheetDlg.close()">Fechar</button></div>
  </form>

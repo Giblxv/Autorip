@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from .imaging import Image
-from .paths import publish_unique_file, safe_filename, sync_directory
+from .paths import patiently, publish_unique_file, safe_filename, sync_directory
 from .net_safety import NoRedirect, is_loopback_host
 
 IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
@@ -552,7 +552,7 @@ def _atomic_json(path, value):
             json.dump(value, target, ensure_ascii=False)
             target.flush()
             os.fsync(target.fileno())
-        os.replace(temporary, path)
+        patiently(os.replace, temporary, path)
         sync_directory(directory)
     except BaseException:
         try: os.close(fd)

@@ -7,7 +7,7 @@ aviso no log e nunca interrompem a produção.
 from __future__ import annotations
 
 import csv
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import date
 import io
 import itertools
@@ -16,6 +16,8 @@ import os
 import re
 import threading
 import time
+
+from .paths import patiently
 
 FIELDS = ("data_hora", "evento", "arquivo", "prt", "largura_cm", "altura_cm", "duracao_s")
 HEADER = ("Data e hora", "Evento", "Arquivo", "PRT", "Largura (cm)", "Altura (cm)", "Duração (s)", "Observação", "Conta")
@@ -30,7 +32,7 @@ _lock = threading.Lock()
 def _process_lock(path):
     """Serializa acesso ao relatório entre processos do servidor e do agente."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    handle = open(path, "a+b")
+    handle = patiently(open, path, "a+b")
     try:
         handle.seek(0)
         if os.path.getsize(path) == 0:
@@ -87,7 +89,52 @@ def locked(home, month):
         yield path
 
 
+def _add_waiting(path):
+    """Junta ao relatório as linhas guardadas enquanto ele estava preso em outro programa.
+
+    Devolve as que ainda não puderam entrar. Quem chama já tem a trava do mês."""
+    waiting = path + ".espera"
+    try:
+        with patiently(open, waiting, "rb") as source:
+            rows = source.read()
+    except FileNotFoundError:
+        return b""
+    if rows:
+        try:
+            with open(path, "a+b") as target:
+                size = target.seek(0, os.SEEK_END)
+                target.seek(max(0, size - len(rows)))
+                if target.read() != rows:            # uma queda entre juntar e apagar não repete as linhas
+                    if not size:
+                        target.write(_header())
+                    target.write(rows)
+        except PermissionError:
+            return rows
+    try:
+        patiently(os.remove, waiting)
+    except OSError:
+        with suppress(OSError):
+            open(waiting, "wb").close()              # sem conseguir apagar, esvazia: nada pode entrar duas vezes
+    return b""
+
+
+def _header():
+    text = io.StringIO()
+    csv.writer(text, delimiter=";").writerow(HEADER)
+    return text.getvalue().encode("utf-8-sig")
+
+
+def settle(home):
+    """Junta tudo o que estiver em espera, antes de copiar os relatórios."""
+    with suppress(OSError):
+        for name in os.listdir(_folder(home)):
+            if re.fullmatch(r"\d{4}-\d{2}\.csv\.espera", name):
+                with locked(home, name[:7]) as path:
+                    _add_waiting(path)
+
+
 def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=None, now=None, note="", operator=""):
+    """Acrescenta uma linha ao mês. Falso quando ela ficou em espera: o arquivo está preso, por exemplo no Excel."""
     stamp = time.localtime(now if now is not None else time.time())
     row = (time.strftime("%Y-%m-%d %H:%M:%S", stamp), _text(event), _text(name), _text(prt),
            _number(width_cm), _number(height_cm), _number(seconds), _text(note), _text(operator))
@@ -95,12 +142,16 @@ def record(home, event, name, prt="", width_cm=None, height_cm=None, seconds=Non
     path = os.path.join(folder, time.strftime("%Y-%m", stamp) + ".csv")
     with _lock, _process_lock(path + ".lock"):
         os.makedirs(folder, exist_ok=True)
-        new = not os.path.exists(path)
-        with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as target:
-            writer = csv.writer(target, delimiter=";")
-            if new:
-                writer.writerow(HEADER)
-            writer.writerow(row)
+        text = io.StringIO()
+        csv.writer(text, delimiter=";").writerow(row)
+        if not os.path.exists(path + ".espera"):
+            with suppress(PermissionError):
+                with open(path, "ab") as target:
+                    target.write((b"" if target.tell() else _header()) + text.getvalue().encode("utf-8"))
+                return True
+        with patiently(open, path + ".espera", "ab") as target:
+            target.write(text.getvalue().encode("utf-8"))
+        return not _add_waiting(path)
 
 
 def _decode_report(raw):
@@ -162,11 +213,18 @@ def _period_csv(home, period):
     writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
     writer.writerow(HEADER)
     try:
-        with _lock, _process_lock(path + ".lock"), open(path, "rb") as source:
+        with _lock, _process_lock(path + ".lock"):
+            waiting = _add_waiting(path)
             # Read one bounded prefix. If decoding fails, keep the valid prefix so
             # complete earlier records remain available to the daily export.
-            raw = source.read(CSV_MAX_READ_BYTES)
-            truncated = bool(len(raw) == CSV_MAX_READ_BYTES and source.read(1))
+            try:
+                with open(path, "rb") as source:
+                    raw = source.read(CSV_MAX_READ_BYTES)
+                    truncated = bool(len(raw) == CSV_MAX_READ_BYTES and source.read(1))
+            except FileNotFoundError:
+                raw, truncated = _header() if waiting else b"", False
+            if not truncated:
+                raw += waiting
             text = _decode_report(raw)
             previous_limit = csv.field_size_limit()
             csv.field_size_limit(CSV_MAX_FIELD_SIZE)

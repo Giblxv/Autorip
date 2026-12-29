@@ -37,6 +37,38 @@ function markSheetRows(wanted){
  for(const row of document.getElementById("sheetSources").children)if(wanted(row.dataset.name))row.querySelector("input[type=checkbox]").checked=true;
  document.getElementById("sheetSources").dispatchEvent(new Event("input",{bubbles:true}));
 }
+// O pedido pronto da página "Confira sua arte": "10 × logo.png: 8,0 × 6,5 cm", mais Cliente e Observação.
+function readOrder(text){
+ const items=[],number=value=>Number(value.replace(",","."));let customer="",note="";
+ for(const raw of String(text).split(/\r?\n/)){
+  const line=raw.replace(/[\u200b-\u200f\u202a-\u202e]/g,"").trim(),found=/^\*?(\d{1,3})\s*[×xX]\s+(.+):\s*(\d{1,3}(?:[.,]\d+)?)\s*[×xX]\s*(\d{1,3}(?:[.,]\d+)?)\s*cm\b/.exec(line);
+  if(found){const quantity=Number(found[1]),width=number(found[3]);if(quantity>0&&width>0)items.push({name:found[2].trim(),quantity,width});continue}
+  const extra=/^(Cliente|Observação):\s*(.+)$/i.exec(line);if(extra){if(/^c/i.test(extra[1]))customer=extra[2].trim();else note=extra[2].trim()}
+ }
+ return{items,note:[customer,note].filter(Boolean).join(" · ").slice(0,80)};
+}
+// "Logo (1).PNG" e "logo-sem-fundo.png" são a mesma arte que "logo.png" quando não há outra com o nome exato.
+const orderKey=name=>String(name).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+const looseKey=name=>orderKey(name).replace(/\.[a-z0-9]{2,4}$/,"").replace(/(?:-sem-fundo|-recortada|\s*\(\d+\)|_\d{3})+$/,"").trim();
+function useOrder(){
+ const message=document.getElementById("sheetMessage"),order=readOrder(document.getElementById("sheetOrderText").value);
+ if(!order.items.length){message.textContent="Não achei nenhuma arte nessa mensagem. Cole o pedido inteiro, como ele chegou.";return}
+ const rows=[...document.getElementById("sheetSources").children],missing=[],repeated=[],used=new Set();
+ for(const row of rows)row.querySelector("input[type=checkbox]").checked=false;
+ for(const item of order.items){
+  let options=rows.filter(row=>orderKey(row.dataset.name)===orderKey(item.name));
+  if(!options.length)options=rows.filter(row=>looseKey(row.dataset.name)===looseKey(item.name));
+  const row=options.find(row=>!used.has(row));
+  if(!row){(options.length?repeated:missing).push(item.name);continue}
+  used.add(row);row.querySelector("input[type=checkbox]").checked=true;row.querySelector(".sheet-quantity").value=item.quantity;row.querySelector(".sheet-width").value=item.width;
+ }
+ document.getElementById("sheetTrim").checked=true;                 // a medida do pedido é a do desenho, sem a sobra
+ document.getElementById("sheetSources").dispatchEvent(new Event("input",{bubbles:true}));
+ if(order.note)document.getElementById("sheetNote").value=order.note;
+ const list=names=>names.slice(0,5).join(", ")+(names.length>5?` e mais ${names.length-5}`:"");
+ message.textContent=`${used.size} de ${order.items.length} ${order.items.length===1?"arte":"artes"} do pedido na folha.`+(missing.length?` Falta na pasta de entrada: ${list(missing)}. Peça como documento, para o nome não mudar.`:"")+(repeated.length?` A mesma arte aparece de novo no pedido, em outro tamanho: ${list(repeated)}. Faça outra folha para ela.`:"")+(used.size?" Confira e calcule o encaixe.":"");
+ if(!missing.length&&!repeated.length)document.getElementById("sheetOrder").open=false;
+}
 async function openSheetPlanner(selected=[]){
  if(!token){openCfg();return}
  const dlg=document.getElementById("sheetDlg");if(!dlg.open){dlg.showModal();await restoreSheet()}
@@ -109,14 +141,15 @@ async function composeSheet(){
   if(r.stale||r.session!==token)return;
   if(!r.ok){message.textContent=r.d.error||"Não foi possível montar a folha.";return}
   notify(`${r.d.name} entrou na fila de RIP: ${r.d.pieces} ${r.d.pieces===1?"peça":"peças"} a ${r.d.dpi} dpi.`+(r.d.left.length?` Não consegui tirar da pasta: ${r.d.left.join(", ")}.`:""));
-  document.getElementById("sheetNote").value="";document.getElementById("sheetDlg").close();pollHotFiles(true);poll(true);
+  document.getElementById("sheetNote").value="";document.getElementById("sheetOrderText").value="";document.getElementById("sheetDlg").close();pollHotFiles(true);poll(true);
  }finally{sheetComputing=false;sheetButtons()}
 }
 function initSheetPlanner(){
  document.getElementById("sheetAll").addEventListener("click",()=>markSheetRows(()=>true));
  document.getElementById("sheetSend").addEventListener("click",composeSheet);
  document.getElementById("sheetFillButton").addEventListener("click",fillSheet);
- for(const id of ["sheetFill","sheetNote"])document.getElementById(id).addEventListener("input",event=>event.stopPropagation());
+ document.getElementById("sheetOrderUse").addEventListener("click",useOrder);
+ for(const id of ["sheetFill","sheetNote","sheetOrderText"])document.getElementById(id).addEventListener("input",event=>event.stopPropagation());
  document.getElementById("sheetForm").addEventListener("submit",computeSheetPlan);
  document.getElementById("sheetRefresh").addEventListener("click",loadSheetSources);
  document.getElementById("sheetForm").addEventListener("input",event=>{

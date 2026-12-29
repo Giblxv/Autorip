@@ -30,7 +30,7 @@ from .prints import PrintCatalog
 from . import cloud_drive
 from .watcher import EXTS, FolderWake, HOT_FOLDER_METRICS, _signature, _stable_files
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
-                    read_archive_marker, remove_archive_marker, write_archive_marker,
+                    patiently, read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, source_signature_matches, write_json_atomic)
 from . import art_tools, backup, folder_browser, icc_profiles, integration_check, proof_art, prt_preview
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
@@ -1048,12 +1048,12 @@ class App:
                             art_tools.save(temporary, target, art_tools.options({"background": True}))
                             target.flush()
                             os.fsync(target.fileno())
-                        os.replace(cleared, temporary)
+                        patiently(os.replace, cleared, temporary)
                     finally:
                         with contextlib.suppress(OSError):
                             os.remove(cleared)
                 if keep:
-                    os.replace(temporary, path)
+                    patiently(os.replace, temporary, path)
                     kept = self._keep_in_hot_folder(path, name)
                     with contextlib.suppress(OSError):
                         os.rmdir(folder)
@@ -1065,7 +1065,7 @@ class App:
                 write_json_atomic(request_path, request)
                 with self.upload_lock:
                     try:
-                        os.replace(temporary, path)
+                        patiently(os.replace, temporary, path)
                         return self.enqueue(path, width, move_to_done=True, _reservation=reservation, note=note)
                     except BaseException:
                         # Não libere para recuperação uma imagem cujo pedido
@@ -2198,7 +2198,7 @@ class App:
         fd, temporary = tempfile.mkstemp(prefix=".brand.", suffix=".tmp", dir=folder); os.close(fd)
         try:
             image.save(temporary, format="PNG")
-            os.replace(temporary, target)
+            patiently(os.replace, temporary, target)
         finally:
             try: os.remove(temporary)
             except OSError: pass
@@ -3151,8 +3151,12 @@ class App:
             accounts = getattr(self, "accounts", None)
             operator = accounts.current() if accounts is not None else ""
         try:
-            report.record(self.home, event, name, prt, width_cm, height_cm, seconds, note=note or "",
-                          operator=operator or "")
+            saved = report.record(self.home, event, name, prt, width_cm, height_cm, seconds, note=note or "",
+                                  operator=operator or "")
+            if not saved and not getattr(self, "_report_waiting", False):
+                self.log("Aviso: o relatório do mês está aberto em outro programa, como o Excel. As linhas novas ficam "
+                         "guardadas e entram nele quando você fechar.")
+            self._report_waiting = not saved
         except Exception as exc:
             self.log(f"Aviso: relatório não atualizado ({type(exc).__name__}).")
         if event.startswith("Impresso"):
@@ -3335,7 +3339,7 @@ class App:
             with os.fdopen(fd, "w", encoding="utf-8") as target:
                 json.dump(dict(salt=salt, hash=self._hash(pw, salt)), target)
                 target.flush(); os.fsync(target.fileno())
-            os.replace(temporary, self.auth_path)
+            patiently(os.replace, temporary, self.auth_path)
             # Uma troca de senha invalida tokens antigos (incluindo de outras abas).
             with self.lock:
                 self.tokens.clear()
@@ -3364,7 +3368,7 @@ class App:
                 json.dump(list(dict.fromkeys(folders))[-100:], target, ensure_ascii=False)
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(temporary, self.hot_history_path)
+            patiently(os.replace, temporary, self.hot_history_path)
         except BaseException:
             try: os.close(fd)
             except OSError: pass
@@ -5208,7 +5212,7 @@ def open_log(path):
     fazia o próprio registro do erro falhar."""
     try:
         if os.path.getsize(path) > MAX_LOG_BYTES:
-            os.replace(path, path + ".1")
+            patiently(os.replace, path, path + ".1")
     except OSError:
         pass                                                  # ainda não existe ou está aberto em outro programa
     return open(path, "a", buffering=1, encoding="utf-8", errors="backslashreplace")

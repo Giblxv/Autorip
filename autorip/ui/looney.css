@@ -278,3 +278,4 @@ main > section > .first-steps { animation-delay: 0s; }
 .pq small.pq-note { display: block; margin-top: 2px; font: 600 13px/1.4 inherit; font-family: inherit; color: var(--text); overflow-wrap: anywhere; }
 #pqFind { margin: 8px 0; }
 #pqFilter { flex: 1 1 240px; min-width: 0; min-height: 42px; }
+#sheetOrder label{display:block;margin:10px 0 6px}#sheetOrder textarea{display:block;width:100%;box-sizing:border-box;min-height:110px;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--text);font:inherit;font-size:16px;resize:vertical}

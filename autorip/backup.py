@@ -15,7 +15,7 @@ import zipfile
 import zlib
 
 from . import icc_profiles, report
-from .paths import write_json_atomic
+from .paths import patiently, write_json_atomic
 
 MANIFEST = "autorip-copia.json"
 SETTINGS = "autorip-configuracoes.json"
@@ -44,6 +44,7 @@ def write(target, home, settings, version):
         package.writestr(MANIFEST, json.dumps({"autorip_backup": 1, "version": version,
                                                "created": time.strftime("%Y-%m-%d %H:%M:%S")}))
         package.writestr(SETTINGS, json.dumps(settings, ensure_ascii=False, indent=2))
+        report.settle(home)
         folder = os.path.join(home, "relatorios")
         for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
             if _REPORT.fullmatch("relatorios/" + name) and not os.path.islink(os.path.join(folder, name)):
@@ -115,7 +116,7 @@ def _merge_report(home, month, data):
                 writer.writerows(rows)
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(temporary, path)
+            patiently(os.replace, temporary, path)
         except BaseException:
             if os.path.exists(temporary):
                 os.remove(temporary)
@@ -178,7 +179,7 @@ def weekly(folder, home, settings, version, today=None):
             write(output, home, settings, version)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, target)
+        patiently(os.replace, temporary, target)
     except BaseException:
         if os.path.exists(temporary):
             os.remove(temporary)

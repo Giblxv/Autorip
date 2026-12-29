@@ -9,6 +9,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 
 _INVALID = re.compile(r'[\x00-\x1f<>:"/\\|?*]')
 _RESERVED = {
@@ -18,6 +19,18 @@ _RESERVED = {
     *(f"COM{i}" for i in "¹²³"),
     *(f"LPT{i}" for i in "¹²³"),
 }
+
+
+def patiently(action, *args, **kwargs):
+    """Antivírus, indexador e nuvem seguram por um instante o arquivo recém-gravado no Windows.
+
+    Insiste por cerca de 1 segundo antes de aceitar o "acesso negado"."""
+    for pause in (.02, .05, .1, .2, .3, .4):
+        try:
+            return action(*args, **kwargs)
+        except PermissionError:
+            time.sleep(pause)
+    return action(*args, **kwargs)
 
 
 def _canonical_folder(folder):
@@ -131,7 +144,7 @@ def write_json_atomic(path, value, prefix=".autorip."):
             json.dump(value, target, ensure_ascii=False, allow_nan=False)
             target.flush()
             os.fsync(target.fileno())
-        os.replace(temporary, path)
+        patiently(os.replace, temporary, path)
         sync_directory(directory)
     except BaseException:
         try: os.close(fd)
@@ -170,7 +183,7 @@ def read_archive_marker(source):
 
 def remove_archive_marker(source):
     try:
-        os.remove(archive_marker_path(source))
+        patiently(os.remove, archive_marker_path(source))
         return True
     except OSError:
         return False
@@ -263,7 +276,7 @@ def publish_unique_file(source, preferred_path):
         name = _suffixed_name(safe, index)
         destination = os.path.join(folder, name)
         try:
-            os.link(source, destination)
+            patiently(os.link, source, destination)
             return destination
         except FileExistsError:
             continue
@@ -281,7 +294,7 @@ def publish_unique_file(source, preferred_path):
                 for fallback_index in range(index, 1_000_000):
                     final = os.path.join(folder, _suffixed_name(safe, fallback_index))
                     try:
-                        _rename_noreplace(temporary, final)
+                        patiently(_rename_noreplace, temporary, final)
                         return final
                     except FileExistsError:
                         continue
@@ -397,7 +410,7 @@ def move_unique(source, folder, name=None):
             try: os.remove(temporary)
             except OSError: pass
     try:
-        os.remove(source)
+        patiently(os.remove, source)
     except OSError:
         _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
         raise

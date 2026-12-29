@@ -22,6 +22,8 @@ import tempfile
 import threading
 import time
 
+from .paths import patiently
+
 MAX_ACCOUNTS = 50
 MAX_NAME_LENGTH = 40
 MIN_PASSWORD_LENGTH = 8
@@ -191,7 +193,7 @@ class Accounts:
                 json.dump(self._data, target, ensure_ascii=False, indent=1)
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(temporary, self.path)
+            patiently(os.replace, temporary, self.path)
         except BaseException:
             try:
                 os.remove(temporary)
