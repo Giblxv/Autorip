@@ -110,10 +110,10 @@ def _validate_plane_padding(block: np.ndarray, n_dots: int) -> None:
     if remainder:
         unused_mask = (1 << (2 * (4 - remainder))) - 1
         if np.any(block[..., used_bytes] & unused_mask):
-            raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
+            raise ValueError("padding PRT contém pontos diferentes de zero fora de n_dots.")
         used_bytes += 1
     if used_bytes < block.shape[-1] and np.any(block[..., used_bytes:]):
-        raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
+        raise ValueError("padding PRT contém pontos diferentes de zero fora de n_dots.")
 
 
 def make_header(dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels=12, bits=2):
@@ -193,7 +193,7 @@ class PrtWriter:
         while offset < len(view):
             written = self.f.write(view[offset:])
             if written is None or written <= 0 or written > len(view) - offset:
-                raise OSError("gravacao PRT interrompida antes do fim do buffer.")
+                raise OSError("gravação do PRT interrompida antes do fim do buffer.")
             offset += written
 
     def write_block(self, planes):

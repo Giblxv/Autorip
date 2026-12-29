@@ -24,7 +24,7 @@ from .first_steps import FirstSteps
 from .hot_notes import HotNotes
 from .keep_awake import KeepAwake
 from .sheet_compose import compose_sheet, save_sheet, sheet_dpi
-from .engine import Rip
+from .engine import NotEnoughSpace, Rip
 from .prt import read_header
 from .prints import PrintCatalog
 from . import cloud_drive
@@ -44,7 +44,7 @@ from .http_request import (MAX_JSON_DEPTH, MAX_REQUEST_HEADER_BYTES, MAX_REQUEST
 from .journal import (INFO_FIELDS, SOURCE_DPI_FIELDS, marked_output, never_published, new_print_id, reconcile,
                       release_unpublished, require_same_source, still_unpublished, write_output_metadata)
 from .net_safety import is_loopback_host
-from .os_errors import operator_os_error
+from .os_errors import is_disk_full, operator_os_error
 from .redaction import _redact_diagnostic_log
 from .server_metrics import ServerMetrics
 from .sessions import MAX_SESSIONS, SESSION_IDLE_SECONDS, SessionTokens  # noqa: F401
@@ -189,7 +189,8 @@ class JobCancelled(Exception):
 
 
 _DAMAGED_IMAGE_HINTS = ("truncated", "broken", "corrupt", "decoder error", "decoding error",
-                        "unrecognized data stream", "premature end")
+                        "unrecognized data stream", "premature end", "could not create decoder object",
+                        "failed to read next frame")
 # Falta de codec no Pillow ("decoder X not available", "WEBP support not installed") é
 # problema da instalação, não do arquivo: reexportar não resolveria; mantém o texto original.
 _MISSING_CODEC_HINTS = ("not available", "support not installed")
@@ -385,6 +386,38 @@ def _has_art(folder, limit=200):
             return any(entry.name.lower().endswith(EXTS) for _, entry in zip(range(limit), entries))
     except OSError:
         return False
+
+
+def _output_disks(settings):
+    found = []
+    for folder in (settings.output_folder, getattr(settings, "temp_folder", "")):
+        with contextlib.suppress(OSError, ValueError):
+            if folder:
+                found.append(shutil.disk_usage(folder))
+    return found
+
+
+def _free_bytes(settings):
+    """Espaço livre no disco mais apertado entre os que recebem o PRT; ``None`` se não der para saber."""
+    return min((disk.free for disk in _output_disks(settings)), default=None)
+
+
+def _total_bytes(settings):
+    return min((disk.total for disk in _output_disks(settings)), default=0)
+
+
+def _size_text(size):
+    return f"{size / 1024 ** 3:.1f} GB".replace(".", ",") if size >= 1024 ** 3 else f"{size // 1024 ** 2} MB"
+
+
+def _disk_full(settings, needed=0):
+    """O que dizer quando não cabe mais um PRT ("" = tem espaço)."""
+    free = _free_bytes(settings)
+    if free is None or free >= max(needed, MIN_FREE_DISK_BYTES):
+        return ""
+    asks = f", e esta arte precisa de {_size_text(needed)}" if needed else ""
+    return (f"O disco está cheio: {_size_text(free)} livres{asks}. Libere espaço, por exemplo apagando os PRTs já "
+            "impressos. A arte recomeça sozinha.")
 
 
 def folder_error(folder):
@@ -964,7 +997,7 @@ class App:
                 marker["outbox_handled"] = True
                 try: write_archive_marker(source, marker)
                 except OSError as marker_error:
-                    self.log(f"Recuperação aguardando gravacao do journal ({type(marker_error).__name__}).")
+                    self.log(f"Recuperação aguardando gravação do journal ({type(marker_error).__name__}).")
                     return True
                 if services and not settings.offline_mode:
                     self._flush_outbox_in_background(settings)
@@ -1018,12 +1051,12 @@ class App:
             raise ValueError("Content-Length inválido.")
         length = int(raw_length)
         if length <= 0:
-            raise ValueError("O arquivo enviado esta vazio.")
+            raise ValueError("O arquivo enviado está vazio.")
         # Recepção continua serializada para verificar disco entre envios; o
         # observador só compartilha o lock curto de publicação, não o de rede.
         with self._reserve_admission() as reservation, self.upload_receive_lock:
             if shutil.disk_usage(self.inbox).free < length + MIN_FREE_DISK_BYTES:
-                raise InsufficientStorageError("Espaco livre insuficiente; mantenha ao menos 128 MiB de reserva para o RIP.")
+                raise InsufficientStorageError("Espaço livre insuficiente; mantenha ao menos 128 MB de reserva para o RIP.")
             folder = os.path.join(self.inbox, secrets.token_hex(12))
             os.makedirs(folder, mode=0o700, exist_ok=False)
             if clear:
@@ -2406,12 +2439,18 @@ class App:
         self.log(f"Fila terminada: {done} pronta(s) em {minutes}" + (f", {errors} com erro" if errors else ""))
 
     def _hold_for_output(self, item):
-        """Pasta de saída fora do ar: a arte espera na fila em vez de ir para a pasta de erros."""
+        """Pasta de saída fora do ar ou disco cheio: a arte espera na fila em vez de ir para a pasta de erros."""
         with self.settings_lock:
-            folder = self.s.output_folder
-        error = folder_error(folder)
+            settings = self.s
         job = item[0]
-        waiting = f"Esperando a pasta de saída voltar. {error}"
+        error = folder_error(settings.output_folder)
+        if error:
+            waiting, note = f"Esperando a pasta de saída voltar. {error}", "espera a pasta de saída voltar."
+        else:
+            with self.lock:
+                needed = (self.job_controls.get(job["id"]) or {}).get("needs_free", 0)
+            waiting = error = _disk_full(settings, needed)
+            note = f"espera na fila. {error}"
         with self.lock:
             control = self.job_controls.get(job["id"])
             if not error or control is None or control["cancel"].is_set() or control["pause"].is_set():
@@ -2419,7 +2458,7 @@ class App:
                     job["error"] = ""
                 return False
             if not job.get("waiting_output"):
-                self.log(f"Fila: {job['name']} espera a pasta de saída voltar.")
+                self.log(f"Fila: {job['name']} {note}")
             job.update(waiting_output=True, error=waiting)
             with self.q.mutex:
                 self.q.queue.appendleft(item)
@@ -2431,21 +2470,35 @@ class App:
     def _requeue_without_output(self, item, control, settings, error):
         """A pasta de saída caiu no meio do RIP: a arte recomeça quando ela voltar, sem passar por erros."""
         job, path = item[0], item[1]
-        if (not isinstance(error, OSError) or control is None or not os.path.isfile(path) or os.path.islink(path)
-                or not folder_error(settings.output_folder)):
+        if (not isinstance(error, (OSError, NotEnoughSpace)) or control is None or not os.path.isfile(path) or os.path.islink(path)):
             return False
+        reason, needed = "A pasta de saída caiu no meio do RIP. A arte recomeça sozinha quando a pasta voltar.", 0
+        if not folder_error(settings.output_folder):
+            free = _free_bytes(settings)
+            if free is None:
+                return False
+            if isinstance(error, NotEnoughSpace):
+                needed = error.needed
+                if needed > _total_bytes(settings):              # nem com o disco vazio: esperar não resolve
+                    return False
+            elif is_disk_full(error) and free <= LOW_DISK_BYTES:
+                # O pedaço que não coube já foi apagado: só vale tentar de novo com mais espaço do que isto.
+                needed = free + MIN_FREE_DISK_BYTES
+            else:
+                return False
+            reason = _disk_full(settings, needed)
         remove_archive_marker(path)
         with self.lock:
             if control["cancel"].is_set() or control["pause"].is_set():
                 return False
-            job.update(status="fila", progress=0.0, waiting_output=True,
-                       error="A pasta de saída caiu no meio do RIP. A arte recomeça sozinha quando a pasta voltar.")
+            job.update(status="fila", progress=0.0, waiting_output=True, error=reason)
             job.pop("eta", None)
+            control["needs_free"] = needed
             control["queued"] = True
             with self.q.mutex:
                 self.q.queue.appendleft(item)
                 self.q.not_empty.notify()
-        self.log(f"Fila: a pasta de saída caiu durante {job['name']}; a arte recomeça quando ela voltar.")
+        self.log(f"Fila: {job['name']} volta para a fila. {reason}")
         self._finish_output_use()
         return True
 
@@ -3910,7 +3963,7 @@ class H(BaseHTTPRequestHandler):
             raise ValueError("Content-Length inválido.")
         length = int(raw_length)
         if length <= 0:
-            raise ValueError("O arquivo enviado esta vazio.")
+            raise ValueError("O arquivo enviado está vazio.")
         if maximum is not None and length > maximum:
             raise OverflowError(f"O arquivo excede o limite de {maximum // (1024 * 1024)} MiB.")
         remaining = length

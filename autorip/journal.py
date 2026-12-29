@@ -136,6 +136,6 @@ def reconcile(marker, output):
     elif not marker.get("output_sha256"):
         reason = "Marcador sem hash verificável; PRT não pode ser associado com segurança."
     else:
-        reason = "PRT correspondente ao hash do journal não foi encontrado; revisão manual necessaria."
+        reason = "PRT correspondente ao hash do journal não foi encontrado; revisão manual necessária."
     marker.update(phase="error", target="error", error=reason)
     return True

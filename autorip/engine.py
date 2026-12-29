@@ -435,6 +435,14 @@ def _blue_noise(h=256, w=256, sx=1.0, sy=None, seed=7):
     return noise
 
 
+class NotEnoughSpace(ValueError):
+    """O PRT não cabe no disco agora; ``needed`` é o espaço livre que ele pede."""
+
+    def __init__(self, message, needed):
+        super().__init__(message)
+        self.needed = needed
+
+
 class Rip:
     def __init__(self, s: Settings):
         self.s = s.validate()
@@ -1635,7 +1643,7 @@ class Rip:
                 free_bytes = shutil.disk_usage(folder).free
                 if estimated_bytes + MIN_FREE_DISK_BYTES > free_bytes:
                     where = f" {label}" if cross_volume else ""
-                    raise ValueError(f"Espaco insuficiente{where}: o PRT deve ocupar aproximadamente {estimated_bytes / 1024**3:.2f} GiB, além de 128 MiB de reserva livre.")
+                    raise NotEnoughSpace(f"Espaço insuficiente{where}: o PRT deve ocupar cerca de {estimated_bytes / 1024**3:.2f} GB, além de 128 MB de reserva.".replace(".", ",", 1), estimated_bytes + MIN_FREE_DISK_BYTES)
             fill_rows = int(np.ceil(s.white_fill_holes_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             choke_rows = int(np.ceil(s.white_choke_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             halo = 2 * fill_rows + choke_rows + 2

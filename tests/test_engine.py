@@ -76,7 +76,7 @@ def test_perfil_icc_invalido_falha_explicitamente(sample_png, tmp_path):
 
 def test_verifica_espaco_estimado_antes_de_criar_temporario(monkeypatch, sample_png, tmp_path):
     monkeypatch.setattr(engine.shutil, "disk_usage", lambda path: SimpleNamespace(free=1))
-    with pytest.raises(ValueError, match="Espaco insuficiente"):
+    with pytest.raises(ValueError, match="Espaço insuficiente"):
         Rip(Settings(dpi_x=300, dpi_y=300, label_enabled=False)).process(
             str(sample_png), str(tmp_path / "saida.PRT"), 2.54)
     assert not list(tmp_path.glob("*.part"))
@@ -88,7 +88,7 @@ def test_rip_preserva_128_mib_de_reserva_de_disco(monkeypatch, sample_png, tmp_p
     monkeypatch.setattr(engine.shutil, "disk_usage",
                         lambda path: SimpleNamespace(free=livre))
     destination = tmp_path / "sem-reserva.PRT"
-    with pytest.raises(ValueError, match="128 MiB"):
+    with pytest.raises(ValueError, match="128 MB"):
         Rip(Settings(dpi_x=300, dpi_y=300, label_enabled=False)).process(
             str(sample_png), str(destination), 2.54)
     assert not destination.exists()

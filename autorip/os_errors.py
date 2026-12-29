@@ -29,6 +29,11 @@ _BY_ERRNO = {
 }
 
 
+def is_disk_full(exc):
+    return (isinstance(exc, OSError)
+            and _DISK_FULL in (_BY_WINERROR.get(getattr(exc, "winerror", None)), _BY_ERRNO.get(exc.errno)))
+
+
 def operator_os_error(exc):
     """Mensagem em português para uma falha de arquivo, disco ou memória; ``None`` se não for o caso."""
     if isinstance(exc, MemoryError):
