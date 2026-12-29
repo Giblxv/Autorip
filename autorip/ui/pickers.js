@@ -46,4 +46,17 @@ function factoryCfg(){const wanted=window._cfg&&window._cfg._defaults;if(!wanted
  cfgSaid(changed?`${changed} ${changed===1?"ajuste voltou":"ajustes voltaram"} ao padrão. Confira e clique em Salvar, ou feche sem salvar para manter como estava.`:"Cor, branco e resolução já estão no padrão.")}
 // Mudou o que sai no filme: lembra de conferir antes de produzir.
 function changesPrint(before,after){const keys=COLOR_FIELDS.concat(Object.keys(before._defaults||{})).filter(key=>key!=="experimental_fast_rip"||after[key]);
- return keys.some(key=>key in after&&JSON.stringify(before[key])!==JSON.stringify(after[key]))}
+ const flat=v=>v&&typeof v==="object"?Object.keys(v).sort().map(k=>k+Number(v[k])).join():String(v);return keys.some(key=>key in after&&flat(before[key])!==flat(after[key]))}
+
+// Integrações: "Testar" usa o que está na tela, mesmo antes de salvar.
+const INTEGRATION_ENDS={webhook_url:"webhook",trello_out_list:"trello",notion_db:"notion",jira_project:"jira"};
+const INTEGRATION_NAMES={webhook:"o webhook",trello:"o Trello",notion:"o Notion",jira:"o Jira"};
+function integrationData(service){const data={service};for(const f of SCHEMA)if(f[0].startsWith(service+"_")){const input=$("f_"+f[0]);if(input)data[f[0]]=input.value}return data}
+function renderIntegration(g,service){const box=document.createElement("div"),said=document.createElement("small");box.className="full pick-row";box.dataset.follow="1";said.id="said_"+service;said.setAttribute("role","status");
+ const ask=async(button,extra)=>{button.disabled=true;said.className="";said.textContent="Falando com "+INTEGRATION_NAMES[service]+"…";const r=await api("/api/integrations/check",{method:"POST",body:JSON.stringify({...integrationData(service),...extra})});button.disabled=false;if(r.stale)return null;if(!r.ok){said.className="folder-status-warning";said.textContent="⚠ "+cfgError(r.d.error||"Não deu certo.");return null}return r.d};
+ const test=pickButton("Testar "+INTEGRATION_NAMES[service],async button=>{const d=await ask(button,{});if(d)said.textContent="✓ "+d.message});test.id="test_"+service;box.append(test);
+ if(service==="trello"){const find=pickButton("Buscar minhas listas",async button=>{const d=await ask(button,{lists:true});if(!d)return;said.textContent=d.lists.length?`${d.lists.length} listas encontradas. Escolha acima e clique em Salvar.`:"Esta conta não tem quadros abertos.";for(const key of ["trello_in_list","trello_out_list"])chooseList(key,d.lists)});find.id="findLists";box.append(find)}
+ box.append(said);g.append(box)}
+// O campo de código continua valendo; a lista só o preenche.
+function chooseList(key,lists){const input=$("f_"+key);if(!input||!lists.length)return;let select=$("pick_"+key);if(!select){select=document.createElement("select");select.id="pick_"+key;select.setAttribute("aria-label",key==="trello_in_list"?"Lista de entrada":"Lista de prontos");select.addEventListener("change",()=>fillCfg("f_"+key,select.value));input.closest("label").append(select)}
+ const none=document.createElement("option");none.value="";none.textContent="Nenhuma";select.replaceChildren(none,...lists.map(l=>{const o=document.createElement("option");o.value=l.id;o.textContent=l.name;return o}));select.value=lists.some(l=>l.id===input.value)?input.value:""}

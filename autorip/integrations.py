@@ -197,6 +197,69 @@ def enabled_services(s):
     return frozenset(_enabled(s))
 
 
+def _notion_headers(s):
+    return {"Authorization": f"Bearer {s.notion_token}", "Notion-Version": "2022-06-28"}
+
+
+def _jira_headers(s):
+    auth = base64.b64encode(f"{s.jira_email}:{s.jira_token}".encode()).decode()
+    return {"Authorization": f"Basic {auth}"}
+
+
+def notion_title(s):
+    """Nome da coluna de título: "Name" em inglês, "Nome" em português, ou o que a pessoa escolheu."""
+    database = _req(f"{s.notion_base.rstrip('/')}/databases/{urllib.parse.quote(s.notion_db, safe='')}",
+                    headers=_notion_headers(s))
+    properties = database.get("properties") if isinstance(database, dict) else None
+    for name, kind in (properties.items() if isinstance(properties, dict) else ()):
+        if isinstance(kind, dict) and kind.get("type") == "title":
+            return name
+    raise ValueError("Banco do Notion sem coluna de título.")
+
+
+def jira_project(s):
+    project = _req(f"{s.jira_url.rstrip('/')}/rest/api/3/project/{urllib.parse.quote(s.jira_project, safe='')}",
+                   headers=_jira_headers(s))
+    if not isinstance(project, dict):
+        raise ValueError("Resposta do Jira inválida.")
+    return project
+
+
+def jira_issue_type(project):
+    """O tipo que serve de tarefa: "Task", "Tarefa" ou, na falta deles, o primeiro que não é subtarefa nem épico."""
+    kinds = [kind for kind in project.get("issueTypes") or () if isinstance(kind, dict) and not kind.get("subtask")
+             and isinstance(kind.get("id"), str) and isinstance(kind.get("name"), str)]
+    plain = [kind for kind in kinds if kind.get("hierarchyLevel", 0) == 0] or kinds
+    for kind in plain:
+        if kind["name"].strip().casefold() in ("task", "tarefa"):
+            return kind
+    if not plain:
+        raise ValueError("Projeto do Jira sem tipo de tarefa.")
+    return plain[0]
+
+
+_TARGETS = {}                                 # serviço -> coluna ou tipo aceito, enquanto o programa está aberto
+
+
+def _send_adapting(key, send, usual, find):
+    """Tenta o nome em inglês; recusado (400), pergunta ao serviço o nome certo e manda uma vez mais."""
+    known = _TARGETS.get(key)
+    try:
+        return send(known or usual)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+        try:
+            right = find()
+        except Exception:
+            raise exc from None
+        if right == (known or usual):
+            raise
+        result = send(right)
+        _TARGETS[key] = right
+        return result
+
+
 def _is_offline(s, offline_check=None):
     try:
         return bool(s.offline_mode or (offline_check and offline_check()))
@@ -236,8 +299,8 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=(), on
             log(f"Integração {name}: enviado")
         except Exception as exc:
             # Nao imprimir URLs, cabecalhos ou query strings que podem conter credenciais.
-            detail = f" {exc.code}" if isinstance(exc, urllib.error.HTTPError) else ""
-            log(f"Integração {name}: falhou ({type(exc).__name__}{detail})")
+            from .integration_check import reason        # aqui dentro: aquele módulo usa este
+            log(f"Integração {name}: falhou. {reason(name, exc)}")
             if on_failure is not None:
                 on_failure(name, exc)
 
@@ -258,21 +321,25 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=(), on
                                             name=title, desc=desc), headers=_trello_headers(s), method="POST"))
 
     if "Notion" in required:
-        body = {"parent": {"database_id": s.notion_db},
-                "properties": {"Name": {"title": [{"text": {"content": title}}]}},
+        def notion_page(column):
+            return _req(f"{s.notion_base.rstrip('/')}/pages", {
+                "parent": {"database_id": s.notion_db},
+                "properties": {column: {"title": [{"text": {"content": title}}]}},
                 "children": [{"object": "block", "type": "paragraph",
-                              "paragraph": {"rich_text": [{"type": "text", "text": {"content": desc}}]}}]}
-        send("Notion", lambda: _req(f"{s.notion_base.rstrip('/')}/pages", body, {
-            "Authorization": f"Bearer {s.notion_token}", "Notion-Version": "2022-06-28"}))
+                              "paragraph": {"rich_text": [{"type": "text", "text": {"content": desc}}]}}]},
+                _notion_headers(s))
+        send("Notion", lambda: _send_adapting(_service_key(s, "Notion"), notion_page, "Name", lambda: notion_title(s)))
 
     if "Jira" in required:
-        auth = base64.b64encode(f"{s.jira_email}:{s.jira_token}".encode()).decode()
-        body = {"fields": {"project": {"key": s.jira_project}, "summary": title,
-                           "issuetype": {"name": "Task"},
+        def jira_issue(kind):
+            return _req(f"{s.jira_url.rstrip('/')}/rest/api/3/issue", {
+                "fields": {"project": {"key": s.jira_project}, "summary": title,
+                           "issuetype": kind,
                            "description": {"type": "doc", "version": 1,
-                               "content": [{"type": "paragraph", "content":[{"type":"text","text":desc}]}]}}}
-        send("Jira", lambda: _req(f"{s.jira_url.rstrip('/')}/rest/api/3/issue", body,
-                                   {"Authorization": f"Basic {auth}"}))
+                               "content": [{"type": "paragraph", "content":[{"type":"text","text":desc}]}]}}},
+                _jira_headers(s))
+        send("Jira", lambda: _send_adapting(_service_key(s, "Jira"), jira_issue, {"name": "Task"},
+                                            lambda: {"id": jira_issue_type(jira_project(s))["id"]}))
     return results
 
 
@@ -374,7 +441,7 @@ def _trello_attachments(cards, log, metric=None):
             yield card, attachment
 
 
-def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
+def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None, on_saved=None):
     """Baixa anexos permitidos e, opcionalmente, persiste recibos entre reinicios.
 
     O registro e gravado somente apos publicar o arquivo. Uma falha de energia
@@ -448,11 +515,24 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
             else:
                 seen.add(identifier)
             count += 1
-            log(f"Trello: baixado {os.path.basename(destination)} (cartao {safe_filename(card.get('name', ''))})")
+            card_name = card.get("name") if isinstance(card.get("name"), str) else ""
+            if on_saved is not None and card_name:
+                on_saved(destination, card_name)
+            log(f"Trello: baixado {os.path.basename(destination)} (cartão {safe_filename(card_name)})")
         finally:
             try: os.remove(temporary)
             except OSError: pass
     return count
+
+
+def trello_ready(s):
+    """Conta recusada ou Trello fora do ar: espera antes de perguntar de novo, em vez de insistir a cada 10 s."""
+    return _SERVICE_BACKOFF.ready(("Trello entrada", hash((s.trello_base, s.trello_key, s.trello_token, s.trello_in_list))))
+
+
+def trello_result(s, failed):
+    key = ("Trello entrada", hash((s.trello_base, s.trello_key, s.trello_token, s.trello_in_list)))
+    _SERVICE_BACKOFF.failed(key) if failed else _SERVICE_BACKOFF.succeeded(key)
 
 
 # ---------------- modo offline: fila de avisos ----------------

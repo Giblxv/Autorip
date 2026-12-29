@@ -8,7 +8,8 @@ from collections import deque
 import os, sys, json, time, math, hashlib, secrets, tempfile, threading, queue, traceback, webbrowser, io, shutil, stat
 import re
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+import urllib.error
+from urllib.parse import urlparse, parse_qs, urlsplit
 from dataclasses import asdict
 from contextlib import contextmanager
 from . import __version__
@@ -20,6 +21,7 @@ from .config_recovery import keep_copy, load_settings
 from .event_log import EventLog
 from .film_roll import FilmRoll
 from .first_steps import FirstSteps
+from .hot_notes import HotNotes
 from .keep_awake import KeepAwake
 from .sheet_compose import compose_sheet, save_sheet, sheet_dpi
 from .engine import Rip
@@ -30,7 +32,7 @@ from .watcher import EXTS, FolderWake, HOT_FOLDER_METRICS, _signature, _stable_f
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, source_signature_matches, write_json_atomic)
-from . import folder_browser, icc_profiles, proof_art, prt_preview
+from . import folder_browser, icc_profiles, integration_check, proof_art, prt_preview
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
 from .accounts import Accounts, AccountsReadOnly, clean_name as clean_account_name
@@ -547,6 +549,7 @@ class App:
         self._compose_lock = threading.Lock()
         self.film_roll = FilmRoll(self.home)
         self.first_steps = FirstSteps(self.home)
+        self.hot_notes = HotNotes(self.home)
         self.hot_subfolders = []
         self.queue_done = None
         self._batch = []
@@ -1470,9 +1473,10 @@ class App:
         if not os.path.isfile(source) or os.path.islink(source):
             raise FileNotFoundError("Arquivo não encontrado na hot folder.")
         with self._reserve_admission() as reservation:
+            note = self.hot_notes.take(source)
             claimed = move_unique(source, processing, os.path.basename(source))
-            self._keep_request(claimed, width)
-            return self.enqueue(claimed, width, move_to_done=True, _reservation=reservation)
+            self._keep_request(claimed, width, note)
+            return self.enqueue(claimed, width, move_to_done=True, _reservation=reservation, note=note)
 
     def _keep_request(self, path, width, note=""):
         """Guarda ao lado da arte a largura e a observação do pedido.
@@ -2152,8 +2156,9 @@ class App:
                     self._retry_sources[job_id] = entry
                     job["retryable"] = True
                 raise
-            self._keep_request(claimed, width_cm)
-            new_job = self.enqueue(claimed, width_cm, move_to_done=True, _reservation=reservation, _recovery=True)
+            note = _clean_note(job.get("note", ""))
+            self._keep_request(claimed, width_cm, note)
+            new_job = self.enqueue(claimed, width_cm, move_to_done=True, _reservation=reservation, _recovery=True, note=note)
         self.log(f"Tentar de novo: {job['name']} voltou para a fila")
         return new_job
 
@@ -2512,6 +2517,28 @@ class App:
             "shutdown_latency_ms": latency_ms,
         }
 
+    def _pull_trello(self, settings, seen, offline_check):
+        def note_card(path, card):
+            # O nome do cartão costuma ser o cliente ou o pedido: acompanha a arte até o relatório.
+            try:
+                self.hot_notes.put(path, _clean_note(card[:MAX_NOTE_LENGTH]))
+            except (OSError, ValueError) as exc:
+                self.log(f"Aviso: o nome do cartão não foi guardado ({type(exc).__name__}).")
+        try:
+            integrations.pull_trello(settings, seen, self.log, offline_check=offline_check, seen_home=self.home,
+                                     on_saved=note_card)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            integrations.trello_result(settings, failed=True)
+            message = f"Entrada pelo Trello: {integration_check.reason('Trello', exc)}"
+            if message != getattr(self, "_trello_said", ""):          # uma vez por problema, não a cada volta
+                self._trello_said = message
+                self.log(message)
+            return
+        integrations.trello_result(settings, failed=False)
+        if getattr(self, "_trello_said", ""):
+            self._trello_said = ""
+            self.log("Entrada pelo Trello: voltou a funcionar.")
+
     def _trello_loop(self):
         seen = set()
         stop_event = self._integration_stop_event
@@ -2523,9 +2550,9 @@ class App:
                     if not settings.offline_mode:
                         offline_check = lambda: self.s.offline_mode
                         integrations.outbox_flush(settings, self.home, self.log, offline_check=offline_check)
-                        integrations.pull_trello(settings, seen, self.log,
-                                                offline_check=offline_check, seen_home=self.home)
-                except Exception as e: self.log(f"Integracao/entrada: falhou ({type(e).__name__})")
+                        if integrations.trello_ready(settings):
+                            self._pull_trello(settings, seen, offline_check)
+                except Exception as e: self.log(f"Integrações: falhou ({type(e).__name__})")
                 with self.settings_lock:
                     poll_seconds = self.s.poll_seconds
                 stop_event.wait(max(10, poll_seconds * 5))
@@ -3186,6 +3213,7 @@ class App:
                 elif type(value) is not expected:
                     raise ValueError(f"Tipo inválido para a configuração {key}.")
                 setattr(candidate, key, value)
+            integration_check.tidy(candidate)
             candidate.canonicalize_folders(self.home)
             candidate.validate()
             # Só ao salvar pelo painel: um autorip.json antigo assim continua abrindo.
@@ -3941,6 +3969,37 @@ class H(BaseHTTPRequestHandler):
         path, name = icc_profiles.store(APP.home, parse_qs(u.query).get("name", [""])[0], data)
         return self._send(200, {"ok": True, "path": path, "name": name})
 
+    def _integration_settings(self, data):
+        """As Configurações salvas com o que está digitado na tela, sem gravar nada."""
+        with APP.settings_lock:
+            candidate = Settings(**asdict(APP.s))
+        for key in INTEGRATION_FIELDS:
+            value = data.get(key, "")
+            if not isinstance(value, str) or len(value) > 4096:
+                raise ValueError("Dados da integração inválidos.")
+            if key in data and not (key in SECRET_FIELDS and not value):       # segredo em branco: vale o já salvo
+                setattr(candidate, key, value)
+        integration_check.tidy(candidate).validate()
+        # O token salvo só vai ao endereço em que foi salvo; para outro, a pessoa digita de novo.
+        if not data.get("jira_token") and urlsplit(candidate.jira_url).netloc != urlsplit(APP.s.jira_url).netloc:
+            candidate.jira_token = ""
+        return candidate
+
+    def _post_integrations_check(self, u):
+        data = self._json(max_bytes=64 * 1024)
+        service = data.get("service")
+        settings = self._integration_settings(data)
+        try:
+            if data.get("lists") is True:
+                if settings.offline_mode:
+                    raise ValueError("O Modo offline está ligado. Desligue em Rede e salve para usar integrações.")
+                found = integration_check.trello_lists(settings)
+                return self._send(200, {"ok": True, "lists": [{"id": code, "name": name} for code, name in found]})
+            return self._send(200, {"ok": True, "message": integration_check.check(settings, service)})
+        except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as exc:
+            name = integration_check.SERVICES.get(service, "O serviço")
+            return self._send(502, {"error": integration_check.reason(name, exc)})
+
     def _get_folders(self, u):
         if not self._is_loopback_client():
             return self._send(403, {"error": "Escolher pasta só funciona no computador do AutoRIP."})
@@ -4452,6 +4511,7 @@ class H(BaseHTTPRequestHandler):
         "/api/agent": _post_agent,
         "/api/logo": _post_brand_image,
         "/api/icc": _post_icc,
+        "/api/integrations/check": _post_integrations_check,
         "/api/folders": _post_folders,
         "/api/watermark": _post_brand_image,
         "/api/settings": _post_settings,
@@ -4759,6 +4819,8 @@ FACTORY_KEYS = ("dpi_x", "dpi_y", "auto_rotate", "experimental_fast_rip", "margi
                 "small_drop_ratio", "ink_curve", "ink_limit", "generic_black", "white_enabled", "white_density",
                 "white_drop_size", "white_choke_mm", "white_fill_holes_mm", "white_alpha_threshold")
 FACTORY_SETTINGS = Settings()
+INTEGRATION_FIELDS = ("webhook_url", "trello_key", "trello_token", "trello_in_list", "trello_out_list", "notion_token",
+                      "notion_db", "jira_url", "jira_email", "jira_token", "jira_project")
 OPENABLE_FOLDERS = ("hot_folder", "output_folder", "printed_folder", "done_folder", "error_folder", "temp_folder")
 
 
