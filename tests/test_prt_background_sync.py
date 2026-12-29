@@ -49,6 +49,7 @@ def test_erro_no_sync_parcial_impede_fechar_como_valido(tmp_path, monkeypatch):
     writer = PrtWriter(str(tmp_path / "c.PRT"), 720, 2400, 2, 8)
     writer.write_block([np.zeros((1, 8), np.uint8)] * 12)
     assert failed.wait(2)
+    writer._sync_thread.join(2)         # o erro só fica disponível quando a thread termina
     with pytest.raises(OSError, match="simulado"):
         writer.write_block([np.zeros((1, 8), np.uint8)] * 12)
     writer.discard()

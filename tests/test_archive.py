@@ -13,7 +13,7 @@ def test_arquivo_pendente_retentado_sem_reexecutar_o_rip(app, sample_png, monkey
     def fail_twice(source, folder, name=None):
         if folder in (app.s.done_folder, recovery) and failures["count"] < 2:
             failures["count"] += 1
-            raise OSError("falha temporaria de arquivamento")
+            raise OSError("falha temporária de arquivamento")
         return original(source, folder, name)
 
     monkeypatch.setattr(server_module, "move_unique", fail_twice)
@@ -36,10 +36,10 @@ def test_fonte_pendente_desaparecida_libera_estado_do_job(app, sample_png, monke
     source = str(sample_png)
 
     def fail_archive(*_args, **_kwargs):
-        raise OSError("destino temporariamente indisponivel")
+        raise OSError("destino temporariamente indisponível")
 
     monkeypatch.setattr(server_module, "move_unique", fail_archive)
-    assert app._archive_input(source, app.s.done_folder, job, "pasta de concluidos") is None
+    assert app._archive_input(source, app.s.done_folder, job, "pasta de concluídos") is None
     assert job["archive_pending"] is True
 
     with app.lock:

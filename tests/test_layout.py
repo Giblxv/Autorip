@@ -87,7 +87,7 @@ def test_inspecao_nao_decodifica_pixels_e_preserva_formato(tmp_path, monkeypatch
     Image.new("RGBA", (120, 60), (20, 40, 60, 128)).save(path, format=fmt, dpi=(300, 300))
 
     def forbid_decode(*args, **kwargs):
-        pytest.fail("A inspecao de metadados nao deve decodificar pixels")
+        pytest.fail("A inspecao de metadados não deve decodificar pixels")
 
     monkeypatch.setattr(ImageFile.ImageFile, "load", forbid_decode)
     info = inspect_image(str(path))

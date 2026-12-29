@@ -28,6 +28,8 @@ def _settings_fingerprint(s):
     settings = {name: getattr(s, name) for name in fields}
     if getattr(s, "label_color", "K") != "K":
         settings["label_color"] = s.label_color   # padrão fora: diários antigos continuam válidos
+    if getattr(s, "generic_black", False):
+        settings["generic_black"] = True
     if s.icc_path:
         try:
             settings["icc_sha256"] = file_sha256(s.icc_path)
@@ -86,7 +88,7 @@ def _process_manual_file(source, rip, s, width_cm=None, force=False):
                 marker["output"] = os.path.basename(output)
             info = marker.get("info") or {}
             if not marker.get("metadata_written") and (info or already_done):
-                write_output_metadata(output, info)
+                write_output_metadata(output, info, recovering=True)
                 marker["metadata_written"] = changed = True
             if changed:
                 write_json_atomic(journal, marker)
@@ -148,7 +150,7 @@ def _process_manual_file(source, rip, s, width_cm=None, force=False):
 def main():
     ap = argparse.ArgumentParser(prog="autorip")
     ap.add_argument("--config", default="autorip.json")
-    ap.add_argument("--watch", action="store_true", help="modo automatico (hot folder)")
+    ap.add_argument("--watch", action="store_true", help="modo automático (hot folder)")
     ap.add_argument("--once", action="store_true", help="processa a hot folder uma vez")
     ap.add_argument("--icc")
     ap.add_argument("--width-cm", type=float)

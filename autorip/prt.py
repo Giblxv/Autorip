@@ -10,6 +10,8 @@ import threading
 import hashlib
 import numpy as np
 
+from .paths import patiently
+
 HEADER_SIZE = 48
 MAGIC = 0x5555
 MAX_CHANNELS = 12
@@ -43,15 +45,15 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
     """
     a = np.asarray(a)
     if a.ndim != 2 or a.shape[0] <= 0 or a.shape[1] <= 0:
-        raise ValueError("cada plano precisa ser uma matriz 2-D nao vazia.")
+        raise ValueError("cada plano precisa ser uma matriz 2-D não vazia.")
     if type(plane_bytes) is not int or plane_bytes <= 0 or a.shape[1] > plane_bytes * 4:
-        raise ValueError("plane_bytes nao comporta a largura do plano.")
+        raise ValueError("plane_bytes não comporta a largura do plano.")
     output = (_validate_pack_output(out, a.shape[0], plane_bytes)
               if out is not None else None)
     if a.dtype == np.uint8:
         maximum = a.max()
         if maximum > 3:
-            raise ValueError("niveis do plano precisam ser inteiros entre 0 e 3.")
+            raise ValueError("níveis do plano precisam ser inteiros entre 0 e 3.")
         rows, dots = a.shape
         if maximum == 0:
             # A validacao ja provou que o plano esta vazio, sem outra varredura.
@@ -77,7 +79,7 @@ def pack2(a: np.ndarray, plane_bytes: int, out=None) -> np.ndarray:
             return output
         return data[:, 3::4].copy()
     if not np.issubdtype(a.dtype, np.integer) or np.any(a < 0) or np.any(a > 3):
-        raise ValueError("niveis do plano precisam ser inteiros entre 0 e 3.")
+        raise ValueError("níveis do plano precisam ser inteiros entre 0 e 3.")
     rows, dots = a.shape
     full = plane_bytes * 4
     if dots < full:
@@ -97,7 +99,7 @@ def unpack2(b: np.ndarray, n_dots: int) -> np.ndarray:
     if np.any(b < 0) or np.any(b > 255):
         raise ValueError("cada byte compactado precisa estar entre 0 e 255.")
     if type(n_dots) is not int or n_dots <= 0 or n_dots > b.shape[1] * 4:
-        raise ValueError("n_dots nao cabe nos bytes fornecidos.")
+        raise ValueError("n_dots não cabe nos bytes fornecidos.")
     d = np.stack([(b >> 6) & 3, (b >> 4) & 3, (b >> 2) & 3, b & 3], axis=-1)
     return d.reshape(b.shape[0], -1)[:, :n_dots]
 
@@ -108,18 +110,18 @@ def _validate_plane_padding(block: np.ndarray, n_dots: int) -> None:
     if remainder:
         unused_mask = (1 << (2 * (4 - remainder))) - 1
         if np.any(block[..., used_bytes] & unused_mask):
-            raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
+            raise ValueError("padding PRT contém pontos diferentes de zero fora de n_dots.")
         used_bytes += 1
     if used_bytes < block.shape[-1] and np.any(block[..., used_bytes:]):
-        raise ValueError("padding PRT contem pontos nao-zero fora de n_dots.")
+        raise ValueError("padding PRT contém pontos diferentes de zero fora de n_dots.")
 
 
 def make_header(dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels=12, bits=2):
     values = (dpi_x, dpi_y, plane_bytes, n_rows, n_dots, n_channels, bits)
     if any(type(value) is not int or value <= 0 or value >= 2**32 for value in values):
-        raise ValueError("campos do cabecalho PRT precisam ser inteiros positivos de 32 bits.")
+        raise ValueError("campos do cabeçalho PRT precisam ser inteiros positivos de 32 bits.")
     if n_channels > MAX_CHANNELS or bits != 2 or plane_bytes * 4 < n_dots:
-        raise ValueError("dimensoes, canais ou profundidade de pontos invalidos para PRT.")
+        raise ValueError("dimensões, canais ou profundidade de pontos inválidos para PRT.")
     return struct.pack("<12I", MAGIC, dpi_x, dpi_y, plane_bytes, n_rows, n_dots, 0,
                        n_channels, bits, 0, 1, 0)
 
@@ -129,20 +131,20 @@ def _read_header_file(f):
     raw = f.read(HEADER_SIZE)
     file_size = os.fstat(f.fileno()).st_size
     if len(raw) != HEADER_SIZE:
-        raise ValueError("cabecalho PRT truncado.")
+        raise ValueError("cabeçalho PRT truncado.")
     h = struct.unpack("<12I", raw)
     result = dict(magic=h[0], dpi_x=h[1], dpi_y=h[2], plane_bytes=h[3], n_rows=h[4],
                   n_dots=h[5], n_channels=h[7], bits=h[8])
     if result["magic"] != MAGIC:
-        raise ValueError("assinatura PRT invalida.")
+        raise ValueError("assinatura PRT inválida.")
     if (h[6], h[9], h[10], h[11]) != (0, 0, 1, 0):
-        raise ValueError("campos de controle do cabecalho PRT invalidos.")
+        raise ValueError("campos de controle do cabeçalho PRT inválidos.")
     if any(result[k] <= 0 for k in ("dpi_x", "dpi_y", "plane_bytes", "n_rows", "n_dots", "n_channels")):
-        raise ValueError("dimensoes PRT precisam ser positivas.")
+        raise ValueError("dimensões PRT precisam ser positivas.")
     if result["n_channels"] > MAX_CHANNELS or result["bits"] != 2:
-        raise ValueError("quantidade de canais ou profundidade PRT nao suportada.")
+        raise ValueError("quantidade de canais ou profundidade PRT não suportada.")
     if result["n_dots"] > result["plane_bytes"] * 4:
-        raise ValueError("plane_bytes nao comporta n_dots no cabecalho PRT.")
+        raise ValueError("plane_bytes não comporta n_dots no cabeçalho PRT.")
     expected_size = HEADER_SIZE + result["n_rows"] * result["n_channels"] * result["plane_bytes"]
     if file_size < expected_size:
         raise ValueError("corpo PRT truncado.")
@@ -175,7 +177,7 @@ class PrtWriter:
         self._sync_error = None
         self._digest = hashlib.sha256() if hash_output else None
         self.output_sha256 = None
-        self.f = open(path, "wb")
+        self.f = patiently(open, path, "wb")
         try:
             self._write_all(header)
             if self._digest is not None:
@@ -191,12 +193,12 @@ class PrtWriter:
         while offset < len(view):
             written = self.f.write(view[offset:])
             if written is None or written <= 0 or written > len(view) - offset:
-                raise OSError("gravacao PRT interrompida antes do fim do buffer.")
+                raise OSError("gravação do PRT interrompida antes do fim do buffer.")
             offset += written
 
     def write_block(self, planes):
         if self.f.closed:
-            raise ValueError("o arquivo PRT ja foi fechado.")
+            raise ValueError("o arquivo PRT já foi fechado.")
         # Um fsync parcial que terminou com erro torna inseguro continuar
         # renderizando: pare no próximo bloco, em vez de descobrir só no close.
         self._check_completed_sync()

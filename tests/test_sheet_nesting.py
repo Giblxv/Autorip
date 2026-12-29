@@ -153,10 +153,10 @@ def test_planejamento_por_http_preserva_fonte_fila_e_medidas_fisicas(panel, app)
 
 @pytest.mark.parametrize('data', [None, [], {}, {'items': []},
     {'items': [{'name': '../art.png'}]}, {'items': [{'name': 'art.png', 'quantity': True}]},
-    {'items': [{'name': 'art.png', 'quantity': 1.5}]}, {'items': [{'name': 'art.png', 'quantity': 101}]},
+    {'items': [{'name': 'art.png', 'quantity': 1.5}]}, {'items': [{'name': 'art.png', 'quantity': 301}]},
     {'items': [{'name': 'art.png', 'width_cm': 'nan'}]},
     {'sheet_width_cm': 'nan', 'items': [{'name': 'art.png'}]},
-    {'items': [{'name': 'art.png'}] * 101}])
+    {'items': [{'name': 'art.png'}] * 301}])
 def test_planejamento_valida_antes_de_abrir_arquivos(app, monkeypatch, data):
     def forbid(*args):
         pytest.fail('Não deve ler arquivo com parâmetros inválidos')

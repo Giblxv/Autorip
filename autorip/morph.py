@@ -40,9 +40,9 @@ def _parameters(mask, mm, dpi_x, dpi_y):
     try:
         mask = np.asarray(mask, dtype=bool)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("A mascara precisa ser uma matriz 2-D nao vazia.") from exc
+        raise ValueError("A máscara precisa ser uma matriz 2-D não vazia.") from exc
     if mask.ndim != 2 or not mask.size:
-        raise ValueError("A mascara precisa ser uma matriz 2-D nao vazia.")
+        raise ValueError("A máscara precisa ser uma matriz 2-D não vazia.")
     return mask, mm / 25.4, (1.0 / dpi_y, 1.0 / dpi_x)
 
 

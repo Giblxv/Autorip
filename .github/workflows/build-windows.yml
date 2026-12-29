@@ -44,6 +44,16 @@ jobs:
       - name: Run full test suite
         run: python -m pytest -q
 
+      - name: Instalar o navegador do teste do painel
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/panel-browser" playwright@1.66.1
+          "$RUNNER_TEMP/panel-browser/node_modules/.bin/playwright" install --with-deps chromium
+
+      - name: Abrir o painel no navegador, entrar e trocar a senha
+        env:
+          AUTORIP_PLAYWRIGHT_MODULE: ${{ runner.temp }}/panel-browser/node_modules/playwright
+        run: node tools/smoke_account_ui.cjs
+
   build-windows:
     name: Build Windows and Inno Setup
     needs: tests

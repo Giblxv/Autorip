@@ -4,7 +4,13 @@ Cada caminho guarda o journal do seu jeito e avisa quem o usa; o que o journal
 significa (qual PRT é dele, se o trabalho terminou, o que fica registrado) é
 decidido só aqui, para uma correção valer nos três.
 """
-from .paths import find_marked_output, write_json_atomic
+import json
+import os
+import re
+import secrets
+import stat
+
+from .paths import find_marked_output, read_archive_marker, write_archive_marker, write_json_atomic
 from .prt import read_header
 
 INFO_FIELDS = ("width_cm", "height_cm", "dpi_x", "dpi_y", "n_rows", "n_dots", "has_alpha")
@@ -16,10 +22,31 @@ def journal_info(info):
     return {key: info[key] for key in INFO_FIELDS}
 
 
-def write_output_metadata(output, info, **extra):
-    """Grava o sidecar ``.meta.json`` do PRT; ``extra`` vazio não é gravado."""
+def new_print_id():
+    """Identifica um pedido de impressão; o agente usa para não confundir reimpressão com repetição."""
+    return secrets.token_hex(16)
+
+
+def _saved_print_id(output):
+    try:
+        path = output + ".meta.json"
+        if os.path.islink(path) or os.path.getsize(path) > 4096:
+            return None
+        with open(path, encoding="utf-8") as source:
+            value = json.load(source).get("print_id")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
+
+
+def write_output_metadata(output, info, recovering=False, **extra):
+    """Grava o sidecar ``.meta.json`` do PRT; ``extra`` vazio não é gravado.
+
+    ``recovering`` refaz o sidecar de um RIP interrompido: o pedido é o mesmo, então
+    o ``print_id`` já gravado continua valendo."""
     metadata = {key: info[key] for key in INFO_FIELDS + SOURCE_DPI_FIELDS if key in info}
     metadata.update({key: value for key, value in extra.items() if value})
+    metadata["print_id"] = (_saved_print_id(output) if recovering else None) or new_print_id()
     write_json_atomic(output + ".meta.json", metadata, prefix=".meta.")
 
 
@@ -46,6 +73,50 @@ def never_published(marker):
     return marker["phase"] == "processing" and not marker.get("output_sha256")
 
 
+_TEMPORARY_PRT = re.compile(r"\..+\.prt\.[a-z0-9_]{8}\.part", re.IGNORECASE)
+
+
+def still_unpublished(marker, printed_folder=None):
+    """A queda veio com o PRT pronto, mas antes de ele ir para a pasta de saída?
+
+    A prova é o temporário anotado no journal: publicar é a última coisa antes de apagá-lo.
+    Se há cópia dele com nome final (na saída ou nos impressos), já foi publicado."""
+    temporary = marker.get("temporary")
+    if marker["phase"] != "processing" or not isinstance(temporary, str) or not os.path.isabs(temporary):
+        return False
+    if not _TEMPORARY_PRT.fullmatch(os.path.basename(temporary)):      # só um PRT temporário nosso serve de prova
+        return False
+    try:
+        info = os.lstat(temporary)
+    except (OSError, ValueError):
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or find_marked_output(marker):
+        return False
+    return not (printed_folder and find_marked_output(dict(marker, output_dir=os.path.realpath(printed_folder))))
+
+
+def release_unpublished(folders, printed_folder=None):
+    """Antes da limpeza ao abrir: deixa refazer as artes cujo PRT ficou pronto e não foi publicado."""
+    released = []
+    for folder in folders:
+        try:
+            names = [name for name in os.listdir(folder) if name.endswith(".autorip.json")]
+        except OSError:
+            continue
+        for name in names:
+            source = os.path.join(folder, name[:-len(".autorip.json")])
+            marker = read_archive_marker(source)
+            if marker and still_unpublished(marker, printed_folder):
+                marker.pop("output_sha256", None)
+                marker.pop("temporary", None)
+                try:
+                    write_archive_marker(source, marker)
+                except OSError:
+                    continue
+                released.append(os.path.basename(source))
+    return released
+
+
 def reconcile(marker, output):
     """Decide como terminou um RIP interrompido e atualiza ``marker``.
 
@@ -61,10 +132,10 @@ def reconcile(marker, output):
     if phase == "error":
         return False
     if phase == "processing":
-        reason = "Publicacao ambigua: hash preparado, mas a saida correspondente nao foi encontrada."
+        reason = "Publicação ambígua: hash preparado, mas a saída correspondente não foi encontrada."
     elif not marker.get("output_sha256"):
-        reason = "Marcador sem hash verificavel; PRT nao pode ser associado com seguranca."
+        reason = "Marcador sem hash verificável; PRT não pode ser associado com segurança."
     else:
-        reason = "PRT correspondente ao hash do journal nao foi encontrado; revisao manual necessaria."
+        reason = "PRT correspondente ao hash do journal não foi encontrado; revisão manual necessária."
     marker.update(phase="error", target="error", error=reason)
     return True

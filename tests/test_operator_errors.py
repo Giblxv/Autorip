@@ -31,7 +31,7 @@ def test_erros_de_imagem_viram_instrucao_para_o_operador(exc, expected):
 @pytest.mark.parametrize("exc", [
     OSError(28, "No space left on device"),      # falha do sistema: não é culpa da arte
     PermissionError(13, "Permission denied"),
-    ValueError("largura invalida"),
+    ValueError("largura inválida"),
     RuntimeError("truncated"),
     OSError("decoder libtiff not available"),                 # Pillow sem o codec: problema da instalação
     Image.UnidentifiedImageError("cannot identify image file 'a.webp' because WEBP support not installed"),

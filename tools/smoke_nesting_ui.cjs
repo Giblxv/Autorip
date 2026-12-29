@@ -57,9 +57,9 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{p
    assert.equal(await page.evaluate(()=>sheetPlan),null);assert.equal(await page.locator('#sheetSources tr').count(),0);assert.equal(await page.evaluate(()=>token),'queue-browser-token-new');
   });
   await test('piece capacity error preserves login',async page=>{
-   await select(page,2);for(const input of await page.locator('.sheet-quantity').all())await input.fill('60');
+   await select(page,2);for(const input of await page.locator('.sheet-quantity').all())await input.fill('160');
    await page.locator('#sheetCompute').click();await page.waitForFunction(()=>!sheetComputing);
-   assert((await page.locator('#sheetMessage').innerText()).includes('100 peças'));assert.equal(await page.evaluate(()=>token),'queue-browser-token');
+   assert((await page.locator('#sheetMessage').innerText()).includes('300 peças'));assert.equal(await page.evaluate(()=>token),'queue-browser-token');
   });
   await test('removed source reports error',async page=>{
    await select(page);await page.route('**/api/layout/plan',r=>r.fulfill({status:404,json:{error:'A arte saiu da hot folder; atualize.'}}));

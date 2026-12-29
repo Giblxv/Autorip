@@ -71,7 +71,7 @@ def test_thumb_nao_escreve_em_diretorio_symlink(app, sample_png, tmp_path):
     try:
         os.symlink(target, root, target_is_directory=True)
     except (OSError, NotImplementedError):
-        pytest.skip("Symlink indisponivel neste ambiente")
+        pytest.skip("Symlink indisponível neste ambiente")
 
     assert app._thumb("nao-gravar", str(sample_png)) == ""
     assert not list(target.iterdir())

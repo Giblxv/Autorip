@@ -89,6 +89,27 @@ class MobileAccess:
         self._close(previous, previous_thread)
         return self.url()
 
+    def follow(self, saved):
+        """Reabre o acesso quando o roteador deu outro endereço ao PC; devolve o endereço novo ou ``None``.
+
+        Só troca para um endereço da mesma rede (os três primeiros números iguais) e se
+        houver um só: em outra rede quem decide abrir o painel é a pessoa."""
+        addresses = [item["address"] for item in self.interfaces()]
+        if self.host in addresses:
+            return None
+        if saved in addresses:
+            self.enable(saved)
+            return saved
+        try:
+            network = ipaddress.ip_network(f"{private_ipv4(saved)}/24", strict=False)
+        except ValueError:
+            return None
+        nearby = [address for address in addresses if ipaddress.ip_address(address) in network]
+        if len(nearby) != 1:
+            return None
+        self.enable(nearby[0])
+        return nearby[0]
+
     def url(self):
         with self.lock:
             return f"http://{self.host}:{self.primary.server_address[1]}/" if self.host else None

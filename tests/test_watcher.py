@@ -282,7 +282,7 @@ def test_watcher_nao_repete_rip_com_journal_corrompido(tmp_path, sample_png):
     assert run_once(settings, Rip(settings), log=logs.append) == 0
     assert source.is_file() and marker.is_file()
     assert not list(output.glob("*.PRT"))
-    assert any("Journal invalido" in item for item in logs)
+    assert any("Journal inválido" in item for item in logs)
 
     marker.unlink()
     assert run_once(settings, Rip(settings), log=logs.append) == 1

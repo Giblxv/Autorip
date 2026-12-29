@@ -196,7 +196,7 @@ def test_fallback_sem_hardlink_publica_somente_apos_copia_completa(tmp_path, mon
     seen = []
 
     def forbid_hardlink(*args):
-        raise OSError(errno.EPERM, "hardlink indisponivel")
+        raise OSError(errno.EPERM, "hardlink indisponível")
 
     def observed_rename(part, final):
         assert str(part).endswith(".part")
@@ -221,14 +221,14 @@ def test_fallback_sem_rename_atomico_falha_sem_publicar(tmp_path, monkeypatch):
     destination = tmp_path / "destino.PRT"
 
     def forbid_hardlink(*args):
-        raise OSError(errno.EPERM, "hardlink indisponivel")
+        raise OSError(errno.EPERM, "hardlink indisponível")
 
     def forbid_rename(*args):
-        raise NotImplementedError("rename sem sobrescrita nao disponivel")
+        raise NotImplementedError("rename sem sobrescrita não disponível")
 
     monkeypatch.setattr(paths.os, "link", forbid_hardlink)
     monkeypatch.setattr(paths, "_rename_noreplace", forbid_rename)
-    with pytest.raises(OSError, match="Publicacao atomica"):
+    with pytest.raises(OSError, match="Publicação atômica"):
         paths.publish_unique_file(source, destination)
     assert source.read_bytes() == b"conteudo do prt"
     assert not destination.exists()

@@ -1,4 +1,4 @@
-"""Equivalencia da escrita 2-bit, sem depender do leitor de producao."""
+"""Equivalencia da escrita 2-bit, sem depender do leitor de produção."""
 import numpy as np
 import pytest
 

@@ -86,7 +86,7 @@ def test_close_detecta_arquivo_incompleto(tmp_path):
 def test_leitor_rejeita_cabecalho_e_corpo_truncados(tmp_path):
     path = tmp_path / "truncado.PRT"
     path.write_bytes(b"abc")
-    with pytest.raises(ValueError, match="cabecalho"):
+    with pytest.raises(ValueError, match="cabeçalho"):
         read_header(path)
     path.write_bytes(make_header(300, 300, 2, 3, 8, 12) + b"\x00")
     with pytest.raises(ValueError, match="corpo"):
@@ -333,7 +333,7 @@ def test_rip_descarta_temporario_quando_cabecalho_encontra_disco_cheio(
 
     def disk_full_on_header(writer, data):
         if writer.f.tell() == 0:
-            raise OSError(errno.ENOSPC, "disco cheio no cabecalho")
+            raise OSError(errno.ENOSPC, "disco cheio no cabeçalho")
         return write_all(writer, data)
 
     monkeypatch.setattr(PrtWriter, "_write_all", disk_full_on_header)

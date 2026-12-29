@@ -9,6 +9,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 
 _INVALID = re.compile(r'[\x00-\x1f<>:"/\\|?*]')
 _RESERVED = {
@@ -18,6 +19,18 @@ _RESERVED = {
     *(f"COM{i}" for i in "¹²³"),
     *(f"LPT{i}" for i in "¹²³"),
 }
+
+
+def patiently(action, *args, **kwargs):
+    """Antivírus, indexador e nuvem seguram por um instante o arquivo recém-gravado no Windows.
+
+    Insiste por cerca de 1 segundo antes de aceitar o "acesso negado"."""
+    for pause in (.02, .05, .1, .2, .3, .4):
+        try:
+            return action(*args, **kwargs)
+        except PermissionError:
+            time.sleep(pause)
+    return action(*args, **kwargs)
 
 
 def _canonical_folder(folder):
@@ -131,12 +144,12 @@ def write_json_atomic(path, value, prefix=".autorip."):
             json.dump(value, target, ensure_ascii=False, allow_nan=False)
             target.flush()
             os.fsync(target.fileno())
-        os.replace(temporary, path)
+        patiently(os.replace, temporary, path)
         sync_directory(directory)
     except BaseException:
         try: os.close(fd)
         except OSError: pass
-        try: os.remove(temporary)
+        try: patiently(os.remove, temporary)
         except OSError: pass
         raise
 
@@ -144,7 +157,7 @@ def write_json_atomic(path, value, prefix=".autorip."):
 def write_archive_marker(source, marker):
     """Persiste estado de um RIP junto da entrada antes de arquivá-la."""
     if not isinstance(marker, dict):
-        raise ValueError("Marcador de arquivo invalido.")
+        raise ValueError("Marcador de arquivo inválido.")
     marker = dict(marker)
     marker["version"] = 1
     write_json_atomic(archive_marker_path(source), marker)
@@ -170,7 +183,7 @@ def read_archive_marker(source):
 
 def remove_archive_marker(source):
     try:
-        os.remove(archive_marker_path(source))
+        patiently(os.remove, archive_marker_path(source))
         return True
     except OSError:
         return False
@@ -263,7 +276,7 @@ def publish_unique_file(source, preferred_path):
         name = _suffixed_name(safe, index)
         destination = os.path.join(folder, name)
         try:
-            os.link(source, destination)
+            patiently(os.link, source, destination)
             return destination
         except FileExistsError:
             continue
@@ -281,23 +294,23 @@ def publish_unique_file(source, preferred_path):
                 for fallback_index in range(index, 1_000_000):
                     final = os.path.join(folder, _suffixed_name(safe, fallback_index))
                     try:
-                        _rename_noreplace(temporary, final)
+                        patiently(_rename_noreplace, temporary, final)
                         return final
                     except FileExistsError:
                         continue
                     except NotImplementedError as exc:
                         raise OSError(
                             errno.ENOTSUP,
-                            "Publicacao atomica sem sobrescrita indisponivel neste filesystem.",
+                            "Publicação atômica sem sobrescrita indisponível neste filesystem.",
                             final,
                         ) from exc
-                raise FileExistsError("Nao foi possivel encontrar nome livre para publicar.")
+                raise FileExistsError("Não foi possível encontrar nome livre para publicar.")
             finally:
                 try:
-                    os.remove(temporary)
+                    patiently(os.remove, temporary)
                 except OSError:
                     pass
-    raise FileExistsError("Nao foi possivel reservar um nome unico depois de 1.000.000 tentativas.")
+    raise FileExistsError("Não foi possível reservar um nome único depois de 1.000.000 tentativas.")
 
 
 def _remove_if_identity(path, identity):
@@ -340,7 +353,7 @@ def _rename_unique(source, preferred):
     for index in range(1_000_000):
         destination = os.path.join(folder, _suffixed_name(safe, index))
         try:
-            _rename_noreplace(source, destination)
+            patiently(_rename_noreplace, source, destination)
             return destination
         except FileExistsError:
             continue
@@ -348,12 +361,12 @@ def _rename_unique(source, preferred):
             destination = publish_unique_file(source, preferred)
             info = os.lstat(destination)
             try:
-                os.remove(source)
+                patiently(os.remove, source)
             except OSError:
                 _remove_if_identity(destination, (info.st_dev, info.st_ino))
                 raise
             return destination
-    raise FileExistsError("Nao foi possivel encontrar nome livre para mover o arquivo.")
+    raise FileExistsError("Não foi possível encontrar nome livre para mover o arquivo.")
 
 
 def move_unique(source, folder, name=None):
@@ -365,7 +378,7 @@ def move_unique(source, folder, name=None):
     folder = _canonical_folder(folder)
     os.makedirs(folder, exist_ok=True)
     if os.path.islink(source) or not os.path.isfile(source):
-        raise ValueError("A origem do movimento precisa ser um arquivo regular, nao um symlink.")
+        raise ValueError("A origem do movimento precisa ser um arquivo regular, não um symlink.")
     preferred = os.path.join(folder, safe_filename(name or os.path.basename(source)))
     try:
         return _rename_unique(source, preferred)
@@ -394,10 +407,10 @@ def move_unique(source, folder, name=None):
                 _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
                 raise RuntimeError("A origem foi alterada durante o arquivamento.")
         finally:
-            try: os.remove(temporary)
+            try: patiently(os.remove, temporary)
             except OSError: pass
     try:
-        os.remove(source)
+        patiently(os.remove, source)
     except OSError:
         _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
         raise
@@ -430,7 +443,7 @@ class ProcessLock:
         except (OSError, BlockingIOError) as exc:
             self._file.close()
             self._file = None
-            raise RuntimeError(f"recurso ja esta sendo usado por outro processo: {self.path}") from exc
+            raise RuntimeError(f"recurso já está sendo usado por outro processo: {self.path}") from exc
         return self
 
     def release(self):

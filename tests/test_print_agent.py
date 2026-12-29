@@ -134,7 +134,7 @@ def test_config_rejeita_constantes_json_nao_finitas(tmp_path, constant):
         "error_folder": str(folders[2]),
         "custom_option": None,
     }).replace("null", constant), encoding="utf-8")
-    with pytest.raises(ValueError, match="Constante JSON nao finita"):
+    with pytest.raises(ValueError, match="Constante JSON não finita"):
         Config.load(path)
 
 

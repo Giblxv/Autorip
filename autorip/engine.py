@@ -1,4 +1,4 @@
-"""Motor do RIP: PNG -> (ICC) CMYK -> meio-tom estocastico 2 bits + branco automatico -> .PRT"""
+"""Motor do RIP: PNG -> (ICC) CMYK -> meio-tom estocástico 2 bits + branco automático -> .PRT"""
 import math
 import os
 import io
@@ -14,7 +14,7 @@ from .imaging import Image
 from scipy import ndimage as ndi
 from .config import Settings, WHITE_DROP_LEVELS, LABEL_COLORS
 from .prt import PrtWriter, plane_bytes_for, HEADER_SIZE
-from .paths import move_unique, publish_unique_file
+from .paths import move_unique, patiently, publish_unique_file
 from . import morph
 from . import resources
 
@@ -40,6 +40,7 @@ SOURCE_ICC_MIN_PIXELS = 4_000_000
 SOURCE_ICC_ROWS = 256
 DEFAULT_SOURCE_DPI = 300.0
 SOURCE_DPI_ASSUMED = "autorip_source_dpi_assumed"
+SHEET_KEY = "AutoRIP-Folha"          # folha já planejada para a largura do filme: não girar
 def _host_cpu_count():
     reported = max(1, os.cpu_count() or 1)
     try:
@@ -327,6 +328,22 @@ class _CmykSource:
 
 
 CMYK_SOURCE_ROWS = 256
+# Conversão sem perfil: até o meio-tom só C+M+Y; daí ao preto a tinta preta assume, e o preto puro é só K.
+_BLACK_START = 96
+_BLACK_SHARE = np.array([0 if level <= _BLACK_START else
+                         round(255 * ((level - _BLACK_START) / (255 - _BLACK_START)) ** 1.4)
+                         for level in range(256)], dtype=np.uint8)
+
+
+def _split_black(cmyk):
+    """Troca a parte neutra e escura de C+M+Y por tinta preta; ``cmyk`` é uint8 (..., 4) sem preto."""
+    out = np.array(cmyk, dtype=np.uint8)
+    black = _BLACK_SHARE[out[..., :3].min(axis=-1)]
+    out[..., :3] -= black[..., None]
+    out[..., 3] = black
+    return out
+
+
 
 
 def _same_volume(first, second):
@@ -418,6 +435,14 @@ def _blue_noise(h=256, w=256, sx=1.0, sy=None, seed=7):
     return noise
 
 
+class NotEnoughSpace(ValueError):
+    """O PRT não cabe no disco agora; ``needed`` é o espaço livre que ele pede."""
+
+    def __init__(self, message, needed):
+        super().__init__(message)
+        self.needed = needed
+
+
 class Rip:
     def __init__(self, s: Settings):
         self.s = s.validate()
@@ -435,14 +460,17 @@ class Rip:
                 if not os.path.isfile(s.icc_path):
                     raise FileNotFoundError(s.icc_path)
                 srgb = ImageCms.createProfile("sRGB")
-                prof = ImageCms.getOpenProfile(s.icc_path)
+                # Pelos bytes, não pelo caminho: aberto pelo caminho, o Windows não deixa trocar nem apagar
+                # o arquivo, nem tirar o pen drive, enquanto o AutoRIP estiver aberto.
+                with open(s.icc_path, "rb") as source:
+                    prof = ImageCms.getOpenProfile(io.BytesIO(source.read()))
                 flags = ImageCms.Flags.BLACKPOINTCOMPENSATION if s.black_point_comp else 0
                 # LittleCMS: transforme compartilhada por threads exige desativar cache de pixel.
                 flags |= ImageCms.Flags.NOCACHE
                 self.transform = ImageCms.buildTransform(
                     srgb, prof, "RGB", "CMYK", renderingIntent=ImageCms.Intent(s.intent), flags=flags)
             except Exception as exc:
-                self.icc_error = f"Perfil ICC indisponivel ou invalido: {exc}"
+                self.icc_error = f"Perfil ICC indisponível ou inválido: {exc}"
 
     @staticmethod
     def _build_source_transform(embedded, mode, intent, flags, output_mode="RGBA"):
@@ -545,7 +573,7 @@ class Rip:
                 raise
             return rgba
         except Exception as exc:
-            raise ValueError(f"Perfil ICC de entrada indisponivel ou invalido: {exc}") from exc
+            raise ValueError(f"Perfil ICC de entrada indisponível ou inválido: {exc}") from exc
 
     # Referências estáveis preservam hooks de carregadores/conversores personalizados.
     _builtin_source_rgba = _source_rgba
@@ -558,7 +586,7 @@ class Rip:
         try:
             transform = self._source_transform(embedded, "RGB", "RGB") if embedded else None
         except Exception as exc:
-            raise ValueError(f"Perfil ICC de entrada indisponivel ou invalido: {exc}") from exc
+            raise ValueError(f"Perfil ICC de entrada indisponível ou inválido: {exc}") from exc
         reuse = in_place and not source.readonly
         rgb = source if reuse else source.copy()
         try:
@@ -567,7 +595,7 @@ class Rip:
                     if not self._parallel_source_transform(rgb, embedded, transform):
                         ImageCms.applyTransform(rgb, transform, inPlace=True)
                 except Exception as exc:
-                    raise ValueError(f"Perfil ICC de entrada indisponivel ou invalido: {exc}") from exc
+                    raise ValueError(f"Perfil ICC de entrada indisponível ou inválido: {exc}") from exc
             # O wrapper não mantém ImageFile/descritor vivo e compartilha só o core
             # privado. O carregador fecha a origem antes de entregar o raster.
             return rgb._new(rgb.im) if reuse else rgb
@@ -690,6 +718,8 @@ class Rip:
                     if dpi_assumed:
                         # Sinaliza ao painel que o tamanho usou o DPI padrão.
                         im.info[SOURCE_DPI_ASSUMED] = True
+                    if source.info.get(SHEET_KEY):
+                        im.info[SHEET_KEY] = True
                 finally:
                     if source is not opened and source is not im:
                         source.close()
@@ -701,6 +731,10 @@ class Rip:
         return im, has_alpha, source_dpi_x, source_dpi_y
 
     _builtin_load_source = _load_source
+
+    @property
+    def _generic_black(self):
+        return self.transform is None and getattr(self.s, "generic_black", False)
 
     def _builtin_color_path(self):
         """Só o caminho nativo pode trocar a ordem ICC/reamostragem (testes e extensões não)."""
@@ -731,6 +765,8 @@ class Rip:
                          else piece.convert("CMYK"))
                 with color:
                     values = np.asarray(color)
+                    if self._generic_black:
+                        values = _split_black(values)
             if alpha_arr is None:
                 out[start:end] = values
             else:
@@ -920,6 +956,8 @@ class Rip:
             c = ImageCms.applyTransform(rgb, self.transform)
         else:
             c = rgb.convert("CMYK")
+            if self._generic_black:
+                c = Image.fromarray(_split_black(np.asarray(c)), "CMYK")
         if c.width * c.height >= 512 * 1024:
             # Converta os bytes e divida em uma unica saida float32 privada.
             a = np.divide(np.asarray(c), np.float32(255), dtype=np.float32)
@@ -1076,6 +1114,8 @@ class Rip:
 
     def _opaque_color_rows(self, rgb, ranks, alpha=None):
         raw = _image_array(rgb, "CMYK", self.transform)
+        if self._generic_black:
+            raw = _split_black(raw)
         limits = tuple(self.s.ink_limit.get(key, 100) / 100.0 for key in "CMYK")
         curve = self.s.ink_curve if ink_curves.curve(self.s.ink_curve) is not None else None
         ratio = self.s.small_drop_ratio
@@ -1521,6 +1561,9 @@ class Rip:
         operator = getattr(self, "label_operator", "")
         if operator:
             text = f"{text} - {operator}"      # conta logada no AutoRIP
+        customer = getattr(self, "label_customer", "")
+        if customer:
+            text = f"{customer} - {text}"      # na frente: é o que se procura na bancada, com o filme já cortado
         try: font = ImageFont.load_default(size=28)
         except TypeError: font = ImageFont.load_default()
         probe = ImageDraw.Draw(Image.new("L", (1, 1)))
@@ -1562,9 +1605,11 @@ class Rip:
             load_options["native_opaque"] = True
         im, has_alpha, source_dpi_x, source_dpi_y = loader(png_path, **load_options)
         source_dpi_assumed = bool(getattr(im, "info", {}).get(SOURCE_DPI_ASSUMED))
+        opaque = not has_alpha or getattr(im, "mode", "") == "RGB"   # sem nada transparente: o fundo também imprime
         try:
             rotated = False
-            if s.auto_rotate and isinstance(im, Image.Image) and im.width > 0 and im.height > 0:
+            if (s.auto_rotate and isinstance(im, Image.Image) and im.width > 0 and im.height > 0
+                    and not im.info.get(SHEET_KEY)):
                 natural_cm = width_cm if width_cm is not None else im.width / source_dpi_x * 2.54
                 ratio = (im.height / source_dpi_y) / (im.width / source_dpi_x)
                 if needs_rotation(natural_cm, natural_cm * ratio, s.max_print_width_cm):
@@ -1582,22 +1627,23 @@ class Rip:
             physical_ratio = (im.height / source_dpi_y) / (im.width / source_dpi_x)
             art_rows = int(round(physical_ratio * w_cm / 2.54 * s.dpi_y))
             if n_dots <= 0 or art_rows <= 0:
-                raise ValueError("A largura ou a resolucao escolhida gera uma arte sem pixels de saida; aumente as medidas.")
+                raise ValueError("A largura ou a resolução escolhida gera uma arte sem pixels de saída; aumente as medidas.")
+            print_dpi = round(im.width * 2.54 / w_cm, 1)     # resolução da arte no tamanho impresso
             top = int(round(s.margin_top_in * s.dpi_y)); bot = int(round(s.margin_bottom_in * s.dpi_y))
             n_rows = top + art_rows + bot
             if n_rows <= 0 or n_rows >= 2**32 or n_dots >= 2**32:
-                raise ValueError("As dimensoes de saida excedem o limite representavel pelo formato PRT.")
+                raise ValueError("As dimensões de saída excedem o limite representável pelo formato PRT.")
             labels = self._make_labels(os.path.basename(png_path), w_cm, art_rows / s.dpi_y * 2.54, n_dots, top, art_rows, bot) if s.label_enabled else []
             estimated_bytes = HEADER_SIZE + n_rows * 12 * plane_bytes_for(n_dots)
             temp_dir = os.path.realpath(s.temp_folder) if getattr(s, "temp_folder", "") else out_dir
             os.makedirs(temp_dir, exist_ok=True)
             cross_volume = temp_dir != out_dir and not _same_volume(temp_dir, out_dir)
             # Em outro disco, o PRT ocupa espaço na pasta temporária e depois na saída.
-            for folder, label in ((temp_dir, "na pasta temporaria"), (out_dir, "na pasta de saida"))[:2 if cross_volume else 1]:
+            for folder, label in ((temp_dir, "na pasta temporária"), (out_dir, "na pasta de saída"))[:2 if cross_volume else 1]:
                 free_bytes = shutil.disk_usage(folder).free
                 if estimated_bytes + MIN_FREE_DISK_BYTES > free_bytes:
                     where = f" {label}" if cross_volume else ""
-                    raise ValueError(f"Espaco insuficiente{where}: o PRT deve ocupar aproximadamente {estimated_bytes / 1024**3:.2f} GiB, alem de 128 MiB de reserva livre.")
+                    raise NotEnoughSpace(f"Espaço insuficiente{where}: o PRT deve ocupar cerca de {estimated_bytes / 1024**3:.2f} GB, além de 128 MB de reserva.".replace(".", ",", 1), estimated_bytes + MIN_FREE_DISK_BYTES)
             fill_rows = int(np.ceil(s.white_fill_holes_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             choke_rows = int(np.ceil(s.white_choke_mm / 25.4 * s.dpi_y)) if s.white_enabled else 0
             halo = 2 * fill_rows + choke_rows + 2
@@ -1686,7 +1732,8 @@ class Rip:
                               dpi_y=s.dpi_y, has_alpha=has_alpha,
                               source_dpi_x=round(float(source_dpi_x), 2),
                               source_dpi_y=round(float(source_dpi_y), 2),
-                              source_dpi_assumed=source_dpi_assumed, rotated=rotated)
+                              source_dpi_assumed=source_dpi_assumed, rotated=rotated,
+                              print_dpi=print_dpi, opaque=opaque)
                 if before_publish:
                     preview = dict(result)
                     if wants_digest:
@@ -1698,14 +1745,14 @@ class Rip:
                 else:
                     out_path = publish_unique_file(tmp_path, out_path)
                 try:
-                    os.remove(tmp_path)
+                    patiently(os.remove, tmp_path)
                 except OSError:
                     pass
             except BaseException:
                 if wr is not None:
                     wr.discard()
                 try:
-                    os.remove(tmp_path)
+                    patiently(os.remove, tmp_path)
                 except OSError:
                     pass
                 raise

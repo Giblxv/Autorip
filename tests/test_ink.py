@@ -51,7 +51,7 @@ def test_estimativa_em_ml_e_filme():
     ({"levels": [[1, 0, 0]]}, ["K", "C"]),
 ])
 def test_estimativa_rejeita_histograma_inconsistente(counts, names):
-    with pytest.raises(ValueError, match="contagem de gotas invalida"):
+    with pytest.raises(ValueError, match="contagem de gotas inválida"):
         ink.estimate(counts, names)
 
 

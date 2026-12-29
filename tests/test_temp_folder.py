@@ -74,7 +74,7 @@ def test_outro_disco_confere_espaco_nas_duas_pastas(tmp_path, art, monkeypatch):
         return result
 
     monkeypatch.setattr(engine.shutil, "disk_usage", usage)
-    with pytest.raises(ValueError, match="pasta temporaria"):
+    with pytest.raises(ValueError, match="pasta temporária"):
         _rip(tmp_path, art, temp)
     assert not list((tmp_path / "saida").glob("*"))
 
@@ -100,7 +100,7 @@ def test_validacao_aceita_saida_ou_outro_lugar_e_recusa_pastas_monitoradas(tmp_p
     _folders(tmp_path, temp_folder=str(tmp_path / "saida")).validate()
     _folders(tmp_path, temp_folder=str(tmp_path / "rapido" / "tmp")).validate()
     for inside in ("entrada", "entrada/tmp", "feito", "erro", "impressos"):
-        with pytest.raises(ValueError, match="temporaria"):
+        with pytest.raises(ValueError, match="temporária"):
             _folders(tmp_path, temp_folder=str(tmp_path / inside)).validate()
 
 
@@ -127,4 +127,4 @@ def test_painel_salva_e_devolve_a_pasta_temporaria(panel, app, tmp_path):
     assert json.loads(body)["temp_folder"] == os.path.realpath(target)
     status, body, _ = request(panel, "/api/settings", "POST",
                               json.dumps({"temp_folder": app.s.hot_folder}).encode(), headers=auth)
-    assert status == 400 and "temporaria" in json.loads(body)["error"]
+    assert status == 400 and "temporária" in json.loads(body)["error"]

@@ -107,13 +107,13 @@ def _validated_levels(counts, names):
     """Valida a forma do histograma antes de produzir uma estimativa."""
     levels = counts.get("levels") if isinstance(counts, dict) else None
     if not isinstance(levels, list) or not levels:
-        raise ValueError("contagem de gotas invalida: canais ausentes.")
+        raise ValueError("contagem de gotas inválida: canais ausentes.")
     if not isinstance(names, (list, tuple)) or len(names) != len(levels):
-        raise ValueError("contagem de gotas invalida: nomes e canais divergentes.")
+        raise ValueError("contagem de gotas inválida: nomes e canais divergentes.")
     for channel in levels:
         if (not isinstance(channel, list) or len(channel) != 3
                 or any(type(value) is not int or value < 0 for value in channel)):
-            raise ValueError("contagem de gotas invalida: cada canal precisa de tres niveis inteiros.")
+            raise ValueError("contagem de gotas inválida: cada canal precisa de três níveis inteiros.")
     return levels
 
 

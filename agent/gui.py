@@ -5,6 +5,7 @@ import ctypes
 import json
 import os
 import queue
+import subprocess
 from pathlib import Path
 import sys
 import time
@@ -29,7 +30,7 @@ def resources():
 
 class AgentWindow:
     def __init__(self,root,service,auto_start=False):
-        self.root,self.service=root,service;self.revision=None;self.last_jobs=None;self.last_logs=None;self.closing=False
+        self.root,self.service=root,service;self.revision=None;self.last_jobs=None;self.known_reviews=None;self.last_logs=None;self.closing=False
         self.ui_actions=queue.SimpleQueue()
         families={name.casefold():name for name in font.families(root)}
         self.face=next((families[name.casefold()] for name in ("Segoe UI","DejaVu Sans","Liberation Sans","Arial","Nimbus Sans L","Helvetica") if name.casefold() in families),font.nametofont("TkDefaultFont").actual("family"))
@@ -132,10 +133,17 @@ class AgentWindow:
         self.tree.grid(row=0,column=0,sticky="nsew");scroll.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew")
         self.tree.tag_configure("review",foreground=P["pink"]);self.tree.tag_configure("done",foreground=P["cyan"])
         self.tree.bind("<<TreeviewSelect>>",self._job_detail)
-        self.job_detail=self.label(jobs,"Os últimos 200 registros aparecem aqui. Impressões sem confirmação exigem revisão.",9,"muted",wraplength=650,justify="left")
+        self.job_detail=self.label(jobs,"Os últimos 200 registros aparecem aqui. Clique num trabalho que espera para abrir no PrintExp, ou num em revisão para dizer se ele saiu.",9,"muted",wraplength=650,justify="left")
         self.job_detail.pack(anchor="w",fill="x",pady=(10,0))
+        self.review_actions=tk.Frame(jobs,bg=P["surface"])
+        self.review_done=self.button(self.review_actions,"Já foi impresso",lambda:self.resolve(True));self.review_done.pack(side="left",padx=(0,8))
+        self.review_again=self.button(self.review_actions,"Imprimir de novo",lambda:self.resolve(False),"yellow")
+        self.open_job=self.button(self.review_actions,"Abrir no PrintExp",self.open_selected,"cyan")
         jobs.bind("<Configure>",lambda event:self.job_detail.configure(wraplength=max(200,event.width-40)))
         logbox=self.card(right,"Registro de eventos","yellow");logbox.grid(row=1,column=0,sticky="nsew")
+        shortcuts=tk.Frame(logbox,bg=P["surface"]);shortcuts.pack(side="bottom",anchor="w",pady=(10,0))
+        for text,key in (("Abrir registro completo","log_file"),("Abrir pasta de entrada","output_folder"),("Abrir impressos","printed_folder")):
+            self.button(shortcuts,text,lambda key=key:self.open_path(key),"raised").pack(side="left",padx=(0,8))
         self.log_text=tk.Text(logbox,height=5,wrap="word",bg=P["paper"],fg=P["muted"],insertbackground=P["text"],bd=0,
                               font=(self.mono,9),padx=10,pady=8,state="disabled",takefocus=True)
         self.log_text.pack(fill="both",expand=True)
@@ -149,6 +157,14 @@ class AgentWindow:
         except (OSError,RuntimeError,ValueError,TypeError) as exc:
             messagebox.showerror("Agente PrintExp",str(exc),parent=self.root)
 
+    def open_path(self,key):
+        """Abre no Explorer (ou no Bloco de Notas, no caso do registro) o que já está configurado."""
+        path=Path(str(self.current.get("config",{}).get(key) or ""))
+        if not path.exists():
+            messagebox.showinfo("Agente PrintExp",f"Ainda não existe: {path}" if str(path)!="." else "Configure a pasta primeiro.",parent=self.root);return
+        try:os.startfile(path) if os.name=="nt" else subprocess.Popen(["xdg-open",str(path)])
+        except OSError as exc:messagebox.showerror("Agente PrintExp",core.review_message(exc),parent=self.root)
+
     def start(self):self._action(self.service.start)
     def test(self):self._action(self.service.test)
     def stop(self):self.service.stop()
@@ -158,6 +174,34 @@ class AgentWindow:
         if selected:
             row=next((row for row in self.current.get("jobs",[]) if str(row["id"])==selected[0]),None)
             if row:self.job_detail.configure(text=row.get("error") or f"{row['filename']} · {STATES.get(row['state'],row['state'])}")
+            state=row and row["state"]
+            for button,shown in ((self.review_again,state=="revisao_manual"),(self.open_job,state==core.WAITING)):
+                if shown:button.pack(side="left",padx=(0,8))
+                else:button.pack_forget()
+            if state in ("revisao_manual",core.WAITING):self.review_actions.pack(anchor="w",pady=(10,0))
+            else:self.review_actions.pack_forget()
+        else:self.review_actions.pack_forget()
+
+    def open_selected(self):
+        selected=self.tree.selection()
+        if selected:self._action(lambda:self.service.open_in_printexp(int(selected[0])))
+
+    def resolve(self,printed):
+        selected=self.tree.selection();row=next((row for row in self.current.get("jobs",[]) if selected and str(row["id"])==selected[0]),None)
+        if not row:return
+        question=(f"{row['filename']} saiu inteiro na impressora?\n\nO arquivo vai para a pasta de impressos e não será impresso de novo." if printed
+                  else f"Imprimir {row['filename']} de novo?\n\nSe a impressão anterior saiu, o filme sai em dobro. Confira a impressora e a lista do PrintExp antes.")
+        if not messagebox.askyesno("Já foi impresso" if printed else "Imprimir de novo",question,parent=self.root):return
+        for button in (self.review_done,self.review_again):button.configure(state="disabled")
+        def work():
+            try:text,failed=self.service.resolve(row["id"],printed),False
+            except Exception as exc:text,failed=core.review_message(exc),True
+            def finish():
+                for button in (self.review_done,self.review_again):button.configure(state="normal")
+                if failed:messagebox.showerror("Agente PrintExp",text,parent=self.root)
+                else:self.job_detail.configure(text=text)
+            self.ui_actions.put(finish)
+        threading.Thread(target=work,name="printexp-review",daemon=True).start()
 
     def _tick(self):
         if self.closing and self.service.closed:self.root.destroy();return
@@ -199,7 +243,10 @@ class AgentWindow:
                 if selected and selected[0] in ids:self.tree.selection_set(selected)
                 if position:self.tree.yview_moveto(position[0])
                 waiting=sum(row["state"]=="aguardando_autorizacao" for row in state["jobs"]);review=sum(row["state"]=="revisao_manual" for row in state["jobs"])
-                self.job_summary.configure(text=f"{len(state['jobs'])} registros · {waiting} aguardando · {review} em revisão")
+                reviews={row["id"] for row in state["jobs"] if row["state"]=="revisao_manual"}
+                if self.known_reviews is not None and reviews-self.known_reviews:self.root.bell()
+                self.known_reviews=reviews
+                self.job_summary.configure(text=f"{len(state['jobs'])} {'registro' if len(state['jobs'])==1 else 'registros'} · {waiting} aguardando · {review} em revisão")
                 self._job_detail()
             if state["logs"]!=self.last_logs:
                 self.last_logs=state["logs"];bottom=self.log_text.yview()[1]>=.98;scroll=self.log_text.yview()[0]
@@ -218,7 +265,7 @@ class AgentWindow:
         self.label(box,"Configurações do agente",16,bold=True).grid(row=0,column=0,columnspan=3,sticky="w",pady=(0,16))
         config=current["config"];variables={}
         fields=(("printexp_exe","Executável PrintExp",True),("output_folder","Entrada de PRTs",True),("printed_folder","Pasta dos impressos",True),
-                ("error_folder","Pasta de erros",True),("printexp_title_regex","Título da janela (regex)",False),("printexp_port","Porta anunciada",False),
+                ("error_folder","Pasta de erros",True),("printexp_title_regex","Nome da janela do PrintExp (expressão)",False),("printexp_port","Porta anunciada",False),
                 ("poll_seconds","Intervalo de vigia (s)",False),("stable_seconds","Estabilidade do arquivo (s)",False),("confirm_timeout","Espera de confirmação (s)",False))
         for row,(key,title,browse) in enumerate(fields,1):
             self.label(box,title,10,"muted").grid(row=row,column=0,sticky="w",padx=(0,12),pady=6)
@@ -267,7 +314,7 @@ class AgentWindow:
         dialog.protocol("WM_DELETE_WINDOW",dismiss);dialog.bind("<Escape>",lambda event:dismiss())
 
     def help(self):
-        messagebox.showinfo("Como usar o agente PrintExp","1. Configure o executável do PrintExp e as pastas.\n2. Teste a conexão; esse teste não imprime.\n3. Inicie o monitoramento no modo seguro.\n4. Depois de calibrar os controles, ative a impressão automática nas configurações.\n\nParar impede os próximos trabalhos e aguarda o atual. Trabalhos em revisão não são reenviados automaticamente.\n\nO agente e o PrintExp devem executar com privilégios compatíveis no Windows. A porta anunciada serve para descoberta; o agente não é um receptor TCP de PRTs.",parent=self.root)
+        messagebox.showinfo("Como usar o agente PrintExp","1. Configure o executável do PrintExp e as pastas.\n2. Teste a conexão; esse teste não imprime.\n3. Inicie o monitoramento no modo seguro. Clique num trabalho da lista e escolha Abrir no PrintExp: o arquivo abre lá e você manda imprimir. Depois, marque Já foi impresso.\n4. Depois de calibrar os controles, ative a impressão automática nas configurações.\n\nParar impede os próximos trabalhos e aguarda o atual. Trabalhos em revisão não são reenviados automaticamente: clique no trabalho e escolha Já foi impresso ou Imprimir de novo.\n\nO agente e o PrintExp devem executar com privilégios compatíveis no Windows. A porta anunciada serve para descoberta; o agente não é um receptor TCP de PRTs.",parent=self.root)
 
     def close(self):
         if self.closing:return

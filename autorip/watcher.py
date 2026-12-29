@@ -1,4 +1,5 @@
-"""Observacao de hot-folder com journal duravel, locks e recuperacao de arquivamento."""
+"""Observacao de hot-folder com journal duravel, locks e recuperação de arquivamento."""
+import contextlib
 import os
 import stat
 import threading
@@ -10,7 +11,7 @@ from .paths import (ProcessLock, archive_marker_path, move_unique, next_availabl
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, file_signature, source_signature_matches)
 from .journal import (journal_info, marked_output, never_published, reconcile, require_same_source,
-                      write_output_metadata)
+                      still_unpublished, write_output_metadata)
 
 EXTS = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
 
@@ -238,8 +239,8 @@ def _recover_marked(source, s, log, archive_pending, seen):
         if os.path.lexists(archive_marker_path(source)):
             # Journal ilegivel: nao e possivel provar que nenhum PRT foi publicado.
             # Manter arte e marcador originais para reconciliacao manual.
-            log("[AVISO] Journal invalido em " + os.path.basename(source)
-                + "; arte preservada para revisao manual, sem repetir RIP.")
+            log("[AVISO] Journal inválido em " + os.path.basename(source)
+                + "; arte preservada para revisão manual, sem repetir RIP.")
             return True
         return False
     if not source_signature_matches(source, marker):
@@ -250,29 +251,33 @@ def _recover_marked(source, s, log, archive_pending, seen):
             archive_pending[source] = (s.error_folder, "pasta de erros", 0, time.monotonic() + 1)
             log(f"[AVISO] Entrada pendente de arquivamento: {message}")
         return True
-    if never_published(marker):
+    unpublished = still_unpublished(marker, s.printed_folder)
+    if never_published(marker) or unpublished:
+        if unpublished:
+            with contextlib.suppress(OSError):
+                os.remove(marker["temporary"])
         remove_archive_marker(source)
         if seen is not None:
             seen.pop(source, None)
         return False
     output = marked_output(marker)
     if marker["phase"] == "success" and not output:
-        log(f"[AVISO] PRT do journal nao confere ou nao foi encontrado; {os.path.basename(source)} vai para erros para revisao.")
+        log(f"[AVISO] PRT do journal não confere ou não foi encontrado; {os.path.basename(source)} vai para erros para revisão.")
     if reconcile(marker, output):
         try: write_archive_marker(source, marker)
         except OSError: pass
     phase = marker["phase"]
     if phase == "success" and output and isinstance(marker.get("info"), dict) and not marker.get("metadata_written"):
         try:
-            write_output_metadata(output, marker["info"])
+            write_output_metadata(output, marker["info"], recovering=True)
             marker["metadata_written"] = True
             write_archive_marker(source, marker)
         except Exception as error:
-            log(f"[AVISO] Recuperacao aguardando sidecar ({type(error).__name__}).")
+            log(f"[AVISO] Recuperação aguardando sidecar ({type(error).__name__}).")
             return True
-    target, label = ((s.done_folder, "pasta de concluidos") if phase == "success"
+    target, label = ((s.done_folder, "pasta de concluídos") if phase == "success"
                      else (s.error_folder, "pasta de erros"))
-    log(f"[RECUPERACAO] Arquivando sem repetir o RIP: {os.path.basename(source)}")
+    log(f"[RECUPERAÇÃO] Arquivando sem repetir o RIP: {os.path.basename(source)}")
     ok, message = _archive_input(source, target, os.path.join(s.hot_folder, ".autorip_archive_recovery"), label, log)
     if not ok:
         archive_pending[source] = (target, label, 0, time.monotonic() + 1)
@@ -281,7 +286,7 @@ def _recover_marked(source, s, log, archive_pending, seen):
 
 
 def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
-    """Processa arquivos estaveis e retoma journals sem repetir um RIP ja publicado."""
+    """Processa arquivos estaveis e retoma journals sem repetir um RIP já publicado."""
     s.canonicalize_folders()
     s.validate()
     for directory in (s.hot_folder, s.output_folder, s.printed_folder, s.done_folder, s.error_folder):
@@ -358,6 +363,7 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
             def before_publish(temporary_path, preview, marker=marker, src=src):
                 require_same_source(signature, _signature(src))
                 marker["output_sha256"] = preview.get("output_sha256") or file_sha256(temporary_path)
+                marker["temporary"] = os.path.abspath(temporary_path)
                 marker["info"] = journal_info(preview)
                 write_archive_marker(src, marker)
             before_publish.requires_output_sha256 = True
@@ -368,7 +374,7 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
                 write_output_metadata(out, info)
                 metadata_written = True
             except Exception as metadata_error:
-                log(f"[AVISO] Metadados auxiliares nao gravados ({type(metadata_error).__name__}).")
+                log(f"[AVISO] Metadados auxiliares não gravados ({type(metadata_error).__name__}).")
             marker.update(phase="success", target="done", output=os.path.basename(out),
                           info=journal_info(info),
                           metadata_written=metadata_written)
@@ -392,9 +398,9 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
         log(f"[OK ] {out}  {info['width_cm']:.2f}x{info['height_cm']:.2f} cm")
         n += 1
         if metadata_written and journal_persisted:
-            ok, message = _archive_input(src, s.done_folder, recovery_folder, "pasta de concluidos", log)
+            ok, message = _archive_input(src, s.done_folder, recovery_folder, "pasta de concluídos", log)
             if not ok:
-                archive_pending[src] = (s.done_folder, "pasta de concluidos", 0, time.monotonic() + 1)
+                archive_pending[src] = (s.done_folder, "pasta de concluídos", 0, time.monotonic() + 1)
                 log(f"[AVISO] Entrada pendente de arquivamento: {message}")
         else:
             log(f"[AVISO] Entrada mantida em processamento para recovery: {os.path.basename(src)}")

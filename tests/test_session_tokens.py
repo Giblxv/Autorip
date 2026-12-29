@@ -43,7 +43,7 @@ def test_relogio_precisa_ser_chamavel():
 @pytest.mark.parametrize("token", ["", None, 123, b"token"])
 def test_token_vazio_ou_com_tipo_invalido_e_rejeitado(token):
     tokens = SessionTokens()
-    with pytest.raises(ValueError, match="token de sessao"):
+    with pytest.raises(ValueError, match="token de sessão"):
         tokens.add(token)
     assert not tokens
 

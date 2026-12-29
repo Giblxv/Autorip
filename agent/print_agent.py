@@ -6,6 +6,7 @@ import errno
 import hashlib
 import json
 import logging
+import logging.handlers
 import os
 import re
 import shutil
@@ -15,7 +16,8 @@ import sys
 import tempfile
 import time
 import threading
-from contextlib import nullcontext
+from collections import Counter
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,8 @@ from typing import Any
 if not __package__ and not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from autorip import paths as _path_helpers
+from autorip.keep_awake import KeepAwake
+from autorip.os_errors import operator_os_error
 from autorip.printexp_network import advertise_receiver, local_ipv4s
 
 try:
@@ -41,14 +45,25 @@ DEFAULT_POLL_SECONDS = 2.0
 DEFAULT_STABLE_SECONDS = 3.0
 DEFAULT_CONFIRM_TIMEOUT = 120.0
 MAX_TERMINAL_HISTORY = 2000
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUPS = 3
+MOVE_ATTEMPTS = 5
+MOVE_RETRY_SECONDS = 1.0
+# "Printed 35%" e "Impresso 2/5" são andamento, não conclusão.
+_PROGRESS = re.compile(r"(?<![\d.,])(?:\d{1,2}(?:[.,]\d+)?\s*%|(\d+)\s*(?:/|de|of)\s*(\d+))", re.IGNORECASE)
+_PRT_NAME = re.compile(r"[^\\/:*?\"<>|\r\n]+\.prt\b", re.IGNORECASE)
+_ERROR_TEXT = re.compile(r"error|erro|failed|falha", re.IGNORECASE)
+_NO_ERROR = re.compile(r"\b(?:0|no|sem|nenhum)\s+(?:errors?|erros?|falhas?)\b|\b(?:errors?|erros?|falhas?)\s*[:=]\s*0\b",
+                       re.IGNORECASE)
 STATE_MAINTENANCE_WRITES = 64
+INTERRUPTED_STATES = ("carregando", "carregado", "impressao_solicitada")
 TOKEN_QUERY = 0x0008
 TOKEN_INTEGRITY_LEVEL = 25
 
 
 def _reject_non_finite(value):
     """Rejeita extensões NaN/Infinity que não fazem parte do JSON padrão."""
-    raise ValueError(f"Constante JSON nao finita: {value}")
+    raise ValueError(f"Constante JSON não finita: {value}")
 
 
 class UIPICompatibilityError(RuntimeError):
@@ -226,6 +241,7 @@ class State:
     def __init__(self, path: Path, on_change=None):
         self.on_change=on_change
         self._writes_since_maintenance = 0
+        self._data_version = None
         self.connection = sqlite3.connect(path)
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute(
@@ -244,6 +260,9 @@ class State:
             )
             """
         )
+        columns = {row[1] for row in self.connection.execute("PRAGMA table_info(jobs)")}
+        if "print_id" not in columns:          # bancos das versões anteriores
+            self.connection.execute("ALTER TABLE jobs ADD COLUMN print_id TEXT")
         self.connection.execute("CREATE INDEX IF NOT EXISTS jobs_updated_idx ON jobs(updated_at DESC,id DESC)")
         self.connection.commit()
         self._prune_history()
@@ -285,16 +304,25 @@ class State:
         ).fetchone()
         return row[0] if row else None
 
-    def set(self, path: Path, sha256: str, state: str, error: str | None = None) -> None:
+    def print_id_for(self, filename: str, sha256: str) -> str | None:
+        """Pedido de impressão que gerou o último estado deste arquivo."""
+        row = self.connection.execute(
+            "SELECT print_id FROM jobs WHERE filename=? AND sha256=?", (filename, sha256)
+        ).fetchone()
+        return row[0] if row else None
+
+    def set(self, path: Path, sha256: str, state: str, error: str | None = None,
+            print_id: str | None = None) -> None:
         self.connection.execute(
             """
-            INSERT INTO jobs(filename,path,sha256,state,error)
-            VALUES(?,?,?,?,?)
+            INSERT INTO jobs(filename,path,sha256,state,error,print_id)
+            VALUES(?,?,?,?,?,?)
             ON CONFLICT(filename,sha256) DO UPDATE SET
               path=excluded.path, state=excluded.state, error=excluded.error,
+              print_id=COALESCE(excluded.print_id, jobs.print_id),
               attempts=jobs.attempts+1, updated_at=CURRENT_TIMESTAMP
             """,
-            (path.name, str(path), sha256, state, error),
+            (path.name, str(path), sha256, state, error, print_id),
         )
         self.connection.commit()
         self._writes_since_maintenance += 1
@@ -303,16 +331,127 @@ class State:
         if self.on_change:
             self.publish()
 
+    def recover_interrupted(self) -> list[str]:
+        """Trabalhos que a queda anterior deixou no meio: vão para revisão, com o que se sabe.
+
+        Só pode rodar com a trava de instância única na mão: qualquer estado de
+        passagem encontrado aqui é de uma execução que já morreu."""
+        rows = self.connection.execute(
+            "SELECT id, filename, state FROM jobs WHERE state IN (?, ?, ?)", INTERRUPTED_STATES).fetchall()
+        for job_id, _name, state in rows:
+            message = ("O agente parou antes de pedir esta impressão. Confira o PrintExp e, se ela não estiver lá, "
+                       "use Imprimir de novo." if state == "carregando" else
+                       "O agente parou no meio desta impressão e não sabe se ela terminou. Confira a impressora antes "
+                       "de escolher Já foi impresso ou Imprimir de novo.")
+            self.connection.execute(
+                "UPDATE jobs SET state='revisao_manual', error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (message, job_id))
+        self.connection.commit()
+        if rows and self.on_change:
+            self.publish()
+        return [row[1] for row in rows]
+
+    def changed_outside(self) -> bool:
+        """Outra conexão (a decisão do operador na janela) gravou desde a última consulta?"""
+        version = self.connection.execute("PRAGMA data_version").fetchone()[0]
+        changed = version != self._data_version
+        self._data_version = version
+        return changed
+
     def close(self) -> None:
         self.connection.close()
 
 
+WAITING = "aguardando_autorizacao"
+
+
+def open_waiting(config: Config, job_id: int, driver, log: logging.Logger) -> str:
+    """Abre no PrintExp um PRT que espera autorização, sem mandar imprimir.
+
+    O operador confere na tela e imprime por lá; o registro continua esperando
+    até ele dizer que saiu."""
+    with closing(sqlite3.connect(config.state_db, timeout=5)) as connection:
+        row = connection.execute("SELECT filename, path, sha256, state FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row is None or row[3] != WAITING:
+        raise ValueError("Este trabalho não está mais esperando. Confira a lista atualizada.")
+    path = Path(row[1])
+    try:
+        if sha256(path) != row[2]:
+            raise ValueError("O arquivo mudou; espere o agente registrar a versão nova.")
+    except FileNotFoundError:
+        raise ValueError("O arquivo não está mais na pasta de saída.") from None
+    driver.connect()
+    driver.open_job(path)
+    log.info("Aberto no PrintExp a pedido do operador, sem imprimir: %s", row[0])
+    return f"{row[0]} está aberto no PrintExp."
+
+
+def resolve_review(config: Config, job_id: int, printed: bool, log: logging.Logger) -> str:
+    """Decisão do operador sobre um trabalho em revisão manual.
+
+    ``printed``: o papel saiu, então o PRT vai para os impressos sem imprimir de
+    novo. Senão, o registro sai do banco e o monitoramento trata o arquivo como
+    um pedido novo. Só vale para quem ainda está em revisão, ou, no caso de
+    ``printed``, também para quem espera autorização e foi impresso à mão."""
+    with closing(sqlite3.connect(config.state_db, timeout=5)) as connection:
+        row = connection.execute("SELECT filename, path, sha256, state FROM jobs WHERE id=?", (job_id,)).fetchone()
+        allowed = ("revisao_manual", WAITING) if printed else ("revisao_manual",)
+        if row is None or row[3] not in allowed:
+            raise ValueError("Este trabalho não está mais em revisão. Confira a lista atualizada.")
+        path = Path(row[1])
+        try:
+            same = sha256(path) == row[2]
+        except FileNotFoundError:
+            same = None
+        if printed:
+            if same:
+                destination = move_printed(path, config.printed_folder)
+                move_sidecar(path, destination, log)
+            with connection:
+                connection.execute("UPDATE jobs SET state='concluido', error=NULL, updated_at=CURRENT_TIMESTAMP "
+                                   "WHERE id=? AND state=?", (job_id, row[3]))
+            log.info("Marcado como impresso pelo operador: %s", row[0])
+            return f"{row[0]} foi marcado como impresso."
+        if same is None:
+            raise ValueError("O arquivo não está mais na pasta de saída. Use Reimprimir no Histórico de impressos "
+                             "do AutoRIP, ou faça o RIP de novo.")
+        if not same:
+            raise ValueError("O arquivo mudou desde a tentativa anterior; ele será tratado como um trabalho novo.")
+        with connection:
+            connection.execute("DELETE FROM jobs WHERE id=? AND state='revisao_manual'", (job_id,))
+        log.info("Nova impressão autorizada pelo operador: %s", row[0])
+        return f"{row[0]} volta para a impressão na próxima verificação."
+
+
+def folder_problem(folder: Path) -> str:
+    """Motivo pelo qual a pasta não pode ser lida agora ("" = tudo certo)."""
+    try:
+        with os.scandir(folder):
+            return ""
+    except OSError as exc:
+        reason = operator_os_error(exc) or str(exc)
+        return f"A pasta de entrada do agente não abre ({folder}). {reason}"
+
+
+def review_message(exc: BaseException) -> str:
+    """Texto da revisão para o operador; o rastreamento completo fica no log."""
+    if isinstance(exc, OSError) and not isinstance(exc, TimeoutError):
+        return operator_os_error(exc) or f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, (TimeoutError, RuntimeError, ValueError)) and str(exc).strip():
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
+
+
 class PrintExpDriver:
+    _partial = False        # a última leitura da tela só conseguiu o título da janela
+
     def __init__(self, config: Config, log: logging.Logger):
         self.config = config
         self.log = log
         self.app: Any = None
         self.window: Any = None
+        self._job_name = ""             # PRT aberto por último
+        self._before: list[str] | None = None   # textos da tela antes de pedir a impressão
 
     def connect(self) -> None:
         if Application is None or Desktop is None:
@@ -364,6 +503,7 @@ class PrintExpDriver:
         if self.window is None:
             self.connect()
         self.log.info("Abrindo %s no PrintExp", path.name)
+        self._job_name = path.name
         self.window.set_focus()
         send_keys(self.config.open_hotkey)
         dialog = self._file_dialog()
@@ -378,19 +518,48 @@ class PrintExpDriver:
             raise RuntimeError("PrintExp não está conectado.")
         self.log.info("Solicitando impressão no PrintExp")
         self.window.set_focus()
+        self._before = self._screen_before_printing()
         send_keys(self.config.print_hotkey)
 
-    def wait_confirmation(self) -> bool:
-        deadline = time.monotonic() + self.config.confirm_timeout
-        patterns = [re.compile(item, re.IGNORECASE) for item in self.config.confirmation_regexes]
-        while time.monotonic() < deadline:
+    def _screen_before_printing(self) -> list[str]:
+        for _ in range(5):
             texts = self._visible_texts()
-            joined = "\n".join(texts)
-            if any(re.search(r"error|erro|failed|falha", text, re.IGNORECASE) for text in texts):
-                raise RuntimeError("O PrintExp exibiu uma mensagem de erro.")
+            if not self._partial:
+                return texts
+            time.sleep(1)
+        raise RuntimeError("Não foi possível ler a tela do PrintExp; a impressão não foi enviada.")
+
+    def _confirms(self, text: str) -> bool:
+        """O texto anuncia a conclusão deste trabalho (não o andamento nem outro arquivo)?"""
+        progress = _PROGRESS.search(text)
+        if progress and (progress.group(1) is None or int(progress.group(1)) < int(progress.group(2))):
+            return False
+        names = _PRT_NAME.findall(text)
+        job = getattr(self, "_job_name", "")
+        if names and job and not any(job.lower() in name.lower() for name in names):
+            return False
+        return any(re.search(item, text, re.IGNORECASE) for item in self.config.confirmation_regexes)
+
+    def wait_confirmation(self) -> bool:
+        """Espera um aviso novo de conclusão na tela do PrintExp.
+
+        Só conta o que apareceu depois do pedido de impressão. Um rótulo fixo
+        ("Printed", "Error log") já estava na tela antes e não prova nada; se ele
+        sumir e voltar durante a impressão, aí sim é um aviso novo.
+        """
+        deadline = time.monotonic() + self.config.confirm_timeout
+        fixed = Counter(getattr(self, "_before", None) or ())
+        while time.monotonic() < deadline:
+            current = Counter(self._visible_texts())
+            fresh = list((current - fixed).elements())
+            if not self._partial:       # leitura incompleta não prova que um rótulo sumiu
+                fixed &= current
             # Um diálogo de erro prevalece sobre mensagens de conclusão antigas
             # que ainda possam estar visíveis na mesma janela do PrintExp.
-            if any(pattern.search(joined) for pattern in patterns):
+            error = next((text for text in fresh if _ERROR_TEXT.search(_NO_ERROR.sub("", text))), None)
+            if error is not None:
+                raise RuntimeError(f"O PrintExp exibiu uma mensagem de erro: {error.strip()[:200]}")
+            if any(self._confirms(text) for text in fresh):
                 return True
             time.sleep(2)
         raise TimeoutError("Não foi possível confirmar a conclusão no PrintExp.")
@@ -413,11 +582,13 @@ class PrintExpDriver:
         raise TimeoutError(f"O PrintExp não confirmou o carregamento de {path.name}.")
 
     def _visible_texts(self) -> list[str]:
+        self._partial = False
         if self.window is None:
             return []
         try:
             return [item.window_text() for item in self.window.descendants() if item.is_visible()]
         except Exception:
+            self._partial = True
             return [self.window.window_text()]
 
 
@@ -536,6 +707,18 @@ def move_unique(source: Path, destination_dir: Path) -> Path:
     raise FileExistsError("Não foi possível encontrar nome único para mover o arquivo.")
 
 
+def move_printed(source: Path, destination_dir: Path) -> Path:
+    """Move o PRT impresso; o PrintExp pode segurar o arquivo por alguns segundos."""
+    for attempt in range(MOVE_ATTEMPTS):
+        try:
+            return move_unique(source, destination_dir)
+        except PermissionError:
+            if attempt + 1 == MOVE_ATTEMPTS:
+                raise
+            time.sleep(MOVE_RETRY_SECONDS)
+    raise AssertionError("inalcançável")
+
+
 def move_sidecar(source: Path, destination: Path, log: logging.Logger) -> bool:
     """Leva o .meta.json junto do PRT sem substituir metadados concorrentes."""
     sidecar = source.with_name(source.name + ".meta.json")
@@ -574,15 +757,36 @@ def move_sidecar(source: Path, destination: Path, log: logging.Logger) -> bool:
         return False
 
 
+def print_request_id(path: Path) -> str | None:
+    """Identificador do pedido de impressão, gravado pelo AutoRIP no .meta.json do PRT.
+
+    A mesma arte refeita ou reimpressa gera um arquivo idêntico (mesmo nome, mesmo
+    conteúdo); só este identificador diz que é um pedido novo, e não o arquivo antigo."""
+    sidecar = path.with_name(path.name + ".meta.json")
+    try:
+        if sidecar.is_symlink() or sidecar.stat().st_size > 64 * 1024:
+            return None
+        value = json.loads(sidecar.read_text(encoding="utf-8")).get("print_id")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{8,64}", value) else None
+
+
+def file_handler(path: Path) -> logging.Handler:
+    """Registro em disco com tamanho limitado (o agente fica ligado por meses)."""
+    return logging.handlers.RotatingFileHandler(
+        path, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8")
+
+
 def setup_logging(path: Path) -> logging.Logger:
     logger = logging.getLogger("PrintExpAgent")
     logger.setLevel(logging.INFO)
     for handler in list(logger.handlers):
         logger.removeHandler(handler);handler.close()
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
-    file_handler = logging.FileHandler(path, encoding="utf-8")
-    file_handler.setFormatter(formatter)
-    logger.addHandler(file_handler)
+    handler = file_handler(path)
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
     if sys.stderr is not None:
         logger.addHandler(logging.StreamHandler())
     return logger
@@ -608,6 +812,14 @@ def process(path: Path, config: Config, state: State, driver: PrintExpDriver, lo
         log.warning("Arquivo indisponível para leitura; nova tentativa na próxima varredura: %s",path.name)
         return False
     previous = state.state_for(path.name, digest)
+    print_id = print_request_id(path)
+    if previous is not None and print_id:
+        earlier = state.print_id_for(path.name, digest)
+        # "" = impresso sem identificador por esta versão: o .meta.json pode só ter
+        # chegado atrasado, então não vale como pedido novo.
+        if earlier != "" and earlier != print_id:
+            log.info("Novo pedido de impressão do mesmo arquivo: %s", path.name)
+            previous = None
     if previous == "concluido":
         log.info("Ignorando trabalho já concluído: %s", path.name)
         return True
@@ -620,13 +832,15 @@ def process(path: Path, config: Config, state: State, driver: PrintExpDriver, lo
     if previous=="aguardando_autorizacao" and (config.dry_run or not config.auto_print):
         return True
 
-    state.set(path, digest, "detectado")
+    state.set(path, digest, "detectado", print_id=print_id or "")
     if config.dry_run or not config.auto_print:
         state.set(path, digest, "aguardando_autorizacao")
         log.info("Modo seguro: %s aguardando auto_print=true (dry_run=%s)", path.name, config.dry_run)
         return True
 
+    printed, awake = False, KeepAwake()
     try:
+        awake.hold()                  # o Windows não pode suspender com a impressão em andamento
         state.set(path, digest, "carregando")
         driver.open_job(path)
         state.set(path, digest, "carregado")
@@ -638,13 +852,19 @@ def process(path: Path, config: Config, state: State, driver: PrintExpDriver, lo
         if not driver.wait_confirmation():
             raise TimeoutError("O PrintExp não confirmou a conclusão da impressão.")
         state.set(path, digest, "concluido")
-        destination = move_unique(path, config.printed_folder)
+        printed = True
+        destination = move_printed(path, config.printed_folder)
         log.info("Impressão confirmada: %s", destination.name)
         move_sidecar(path, destination, log)
     except Exception as exc:
-        message = f"{type(exc).__name__}: {exc}"
+        message = review_message(exc)
+        if printed:
+            message = ("Já foi impresso, mas o arquivo não pôde ir para a pasta de impressos. "
+                       f"Mova-o você mesmo; não imprima de novo. ({message})")
         state.set(path, digest, "revisao_manual", message)
         log.exception("Trabalho colocado em revisão manual: %s", path.name)
+    finally:
+        awake.release()
     return True
 
 
@@ -666,20 +886,48 @@ def run(config: Config, log: logging.Logger, once: bool = False, stop_event=None
         state = State(config.state_db,on_change=on_jobs)
         driver = PrintExpDriver(config, log)
         tracker=SafeFileTracker(config.stable_seconds) if not once and (config.dry_run or not config.auto_print) else None
+        settled={}                      # impressão automática: arquivos já resolvidos, sem reler
         log.info("PrintExpAgent %s iniciado", VERSION)
         log.info("Monitorando %s", config.output_folder)
+        for name in state.recover_interrupted():
+            log.warning("O agente foi interrompido durante %s; confira na revisão manual.", name)
+        problem = ""
         if on_started and not stop_event.is_set():on_started()
         with (advertise_receiver(config.printexp_port, log) if config.network_discovery and not once else nullcontext()):
             while not stop_event.is_set():
                 scan_started=tracker.clock() if tracker is not None else None
-                files=scan_prts(config.output_folder)
+                # Rede ou pen drive fora do ar: avisa uma vez e volta sozinho quando a pasta voltar.
+                now=folder_problem(config.output_folder) if not once else ""
+                files=[]
+                if not now:
+                    try:files=scan_prts(config.output_folder)
+                    except OSError as exc:
+                        if once:raise
+                        now=f"A pasta de entrada do agente falhou durante a leitura ({config.output_folder}). {operator_os_error(exc) or exc}"
+                if now!=problem:
+                    if now:log.warning("%s O monitoramento continua tentando.",now,extra={"agent_problem":now})
+                    else:log.info("A pasta de entrada do agente voltou; monitoramento normal.",extra={"agent_problem":""})
+                    problem=now
+                if now:
+                    stop_event.wait(config.poll_seconds)
+                    continue
+                if state.changed_outside():
+                    settled.clear()
+                    if on_jobs:state.publish()
                 for path,signature in tracker.ready(files,observed_at=scan_started) if tracker is not None else files:
                     if stop_event.is_set():
                         break
+                    request=print_request_id(path) if tracker is None else None
+                    if tracker is None and settled.get(path)==(signature,request):
+                        continue
                     handled=process(path,config,state,driver,log,stop_event=stop_event,
                                     settled_signature=signature if tracker is not None else None)
-                    if tracker is not None and handled:
-                        tracker.handled(path,signature)
+                    if handled:
+                        if tracker is not None:tracker.handled(path,signature)
+                        else:settled[path]=(signature,request)
+                if tracker is None:
+                    present={path for path,_ in files}
+                    settled={path:value for path,value in settled.items() if path in present}
                 if once:
                     return
                 stop_event.wait(config.poll_seconds)

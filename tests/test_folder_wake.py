@@ -259,7 +259,7 @@ def test_falha_ao_iniciar_observer_faz_join_antes_do_retry(tmp_path, monkeypatch
             assert recursive is False
 
         def start(self):
-            raise RuntimeError("falha de inicializacao")
+            raise RuntimeError("falha de inicialização")
 
         def stop(self):
             self.stopped = True

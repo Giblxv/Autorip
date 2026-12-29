@@ -70,7 +70,7 @@ def test_interrupcao_durante_rip_preserva_largura(paused_app, sample_png):
 
 def test_falha_na_persistencia_nao_confirma_upload(paused_app, sample_png, monkeypatch):
     def fail(*args, **kwargs):
-        raise OSError("disco indisponivel")
+        raise OSError("disco indisponível")
     monkeypatch.setattr(server, "write_json_atomic", fail)
     with pytest.raises(OSError):
         upload(paused_app, sample_png, 20)

@@ -79,7 +79,7 @@ def test_fechamento_preserva_objeto_nas_quatro_bordas():
 
 def test_mascara_cheia_nao_precisa_de_edt_no_fechamento(monkeypatch):
     def unexpected(*args, **kwargs):
-        raise AssertionError('Fechamento de mascara cheia nao precisa de EDT')
+        raise AssertionError('Fechamento de máscara cheia não precisa de EDT')
     monkeypatch.setattr(morph.ndi, 'distance_transform_edt', unexpected)
     full = np.ones((120, 90), bool)
     assert np.array_equal(morph.close_holes(full, .6, DX, DY), full)

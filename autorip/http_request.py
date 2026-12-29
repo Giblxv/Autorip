@@ -24,26 +24,26 @@ def _validate_request_framing(headers):
         if value is not None:
             content_lengths = [value]
     if len(content_lengths) > 1:
-        raise ValueError("Content-Length duplicado nao e aceito.")
+        raise ValueError("Content-Length duplicado não e aceito.")
     transfer_encodings = list(get_all("Transfer-Encoding") or []) if get_all else []
     if not transfer_encodings and headers.get("Transfer-Encoding") is not None:
         transfer_encodings = [headers.get("Transfer-Encoding")]
     if transfer_encodings:
-        raise ValueError("Transfer-Encoding nao e suportado em requisicoes.")
+        raise ValueError("Transfer-Encoding não e suportado em requisições.")
 
 
 def _validate_request_headers(headers):
     """Impõe orçamento explícito ao bloco de campos já parseado pelo stdlib."""
     items = list(headers.raw_items()) if hasattr(headers, "raw_items") else list(headers.items())
     if len(items) > MAX_REQUEST_HEADER_FIELDS:
-        raise ValueError(f"A requisicao tem mais de {MAX_REQUEST_HEADER_FIELDS} cabecalhos.")
+        raise ValueError(f"A requisição tem mais de {MAX_REQUEST_HEADER_FIELDS} cabeçalhos.")
     total = 0
     for name, value in items:
         # O parser já validou a sintaxe de linha; contar UTF-8 aproxima o
         # tamanho recebido e impede que valores Unicode escapem do orçamento.
         total += len(name.encode("utf-8")) + 2 + len(value.encode("utf-8")) + 2
         if total > MAX_REQUEST_HEADER_BYTES:
-            raise ValueError(f"Os cabecalhos excedem {MAX_REQUEST_HEADER_BYTES} bytes.")
+            raise ValueError(f"Os cabeçalhos excedem {MAX_REQUEST_HEADER_BYTES} bytes.")
 
 
 def _json_object_without_duplicate_keys(pairs):
@@ -74,7 +74,7 @@ def _validate_json_depth(data):
         elif byte in (0x7B, 0x5B):  # { ou [
             depth += 1
             if depth > MAX_JSON_DEPTH:
-                raise ValueError(f"JSON excede a profundidade maxima de {MAX_JSON_DEPTH}.")
+                raise ValueError(f"JSON excede a profundidade máxima de {MAX_JSON_DEPTH}.")
         elif byte in (0x7D, 0x5D) and depth:
             depth -= 1
 
@@ -94,7 +94,7 @@ class _DeadlineHeaderReader:
         while limit < 0 or len(data) < limit:
             remaining = self._deadline - time.monotonic()
             if remaining <= 0:
-                raise socket.timeout("Prazo total para leitura dos cabecalhos HTTP excedido.")
+                raise socket.timeout("Prazo total para leitura dos cabeçalhos HTTP excedido.")
             previous_timeout = self._connection.gettimeout()
             self._connection.settimeout(
                 remaining if previous_timeout is None else min(previous_timeout, remaining))

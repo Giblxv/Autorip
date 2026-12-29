@@ -12,6 +12,8 @@ import os
 from dataclasses import asdict, dataclass
 from collections.abc import Iterable
 
+from PIL import ImageOps
+
 from .imaging import Image
 
 MAX_SHEET_WIDTH_CM = 58.0
@@ -114,6 +116,16 @@ def _dpi(value, fallback=300.0):
         return value if math.isfinite(value) and value > 0 else fallback
     except (TypeError, ValueError):
         return fallback
+
+
+def content_box(path: str, min_alpha: int = 8):
+    """Parte da arte que tem desenho, em pixels, já na orientação da câmera; ``None`` se está toda vazia."""
+    with Image.open(path) as opened:
+        opened.load()
+        orientation = opened.getexif().get(274, 1)
+        source = ImageOps.exif_transpose(opened) if orientation in (2, 3, 4, 5, 6, 7, 8) else opened
+        with source.convert("RGBA").getchannel("A") as alpha:
+            return alpha.point(lambda value: 255 if value > min_alpha else 0).getbbox()
 
 
 def inspect_image(path: str) -> ImageInfo:

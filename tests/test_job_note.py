@@ -144,8 +144,13 @@ def test_sair_limpa_o_campo_de_senha():
     """Codex #152 (P1): a senha não pode ficar no campo depois do login/saída."""
     from pathlib import Path
     html = (Path(server.__file__).parent / "ui" / "index.html").read_text(encoding="utf-8")
-    body = html.split("function lockPanel(){", 1)[1].split("\n", 1)[0]
-    assert 'for(const id of ["pw","pw2","pwOld","pwCur","pwNew","newAcctPw"])' in body and 'field.value=""' in body
+    clear = html.split("function clearPasswords(){", 1)[1].split("\n", 1)[0]
+    assert 'for(const id of ["pw","pw2","pwOld","pwCur","pwNew","newAcctPw"])' in clear and 'field.value=""' in clear
+    # Trancar limpa só se havia sessão: o painel já trancado recebe "locked" a cada segundo
+    # e não pode apagar a senha que a pessoa está digitando (relato de 17/12).
+    lock = html.split("function lockPanel(){", 1)[1].split("\n", 1)[0]
+    assert "if(token)clearPasswords()" in lock
+    assert "lockPanel();clearPasswords();token=r.d.token" in html     # depois de entrar, limpa sempre
 
 
 def test_observacao_acompanha_o_prt_ate_os_impressos(idle_app, sample_png):
@@ -173,5 +178,5 @@ def test_meta_json_invalido_nao_quebra(tmp_path):
     prt = tmp_path / "a.PRT"
     (tmp_path / "a.PRT.meta.json").write_text('{"note": 5}')
     assert server.App._read_output_note(str(prt)) == ""
-    (tmp_path / "a.PRT.meta.json").write_text("nao é json")
+    (tmp_path / "a.PRT.meta.json").write_text("não é json")
     assert server.App._read_output_note(str(prt)) == ""

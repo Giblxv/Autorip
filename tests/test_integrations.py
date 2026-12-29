@@ -167,7 +167,7 @@ def test_outbox_rejeita_fila_acima_do_limite_sem_reescrever(tmp_path):
              for index in range(integrations.MAX_OUTBOX_ITEMS + 1)]
     path.write_text(json.dumps(items), encoding="utf-8")
     before = path.read_bytes()
-    with pytest.raises(ValueError, match="outbox invalido"):
+    with pytest.raises(ValueError, match="outbox inválido"):
         integrations.outbox_load(str(tmp_path))
     assert path.read_bytes() == before
 
@@ -266,10 +266,10 @@ def test_trello_recibo_corrompido_suspende_download_sem_apagar_registro(tmp_path
                         trello_token="T", trello_in_list="L")
 
     def forbidden(*_args, **_kwargs):
-        raise AssertionError("Registro invalido nao pode consultar ou importar Trello")
+        raise AssertionError("Registro inválido não pode consultar ou importar Trello")
 
     monkeypatch.setattr(integrations, "_req", forbidden)
-    with pytest.raises(ValueError, match="Registro de anexos Trello invalido"):
+    with pytest.raises(ValueError, match="Registro de anexos Trello inválido"):
         integrations.pull_trello(settings, set(), seen_home=str(home))
     assert ledger.read_text(encoding="utf-8") == '{"corrompido": true}'
 
@@ -375,8 +375,8 @@ def test_trello_payload_malformado_nao_interrompe_anexo_valido(
     assert integrations.pull_trello(settings, set(), logs.append) == 1
     assert (hot / "valida.png").is_file()
     assert not list(hot.glob(".trello.*.part"))
-    assert any("formato invalido" in line for line in logs)
-    assert any("campos invalidos" in line for line in logs)
+    assert any("formato inválido" in line for line in logs)
+    assert any("campos inválidos" in line for line in logs)
 
 
 def test_trello_metrica_conta_uma_resposta_malformada_por_lote(
@@ -445,7 +445,7 @@ def test_trello_metrica_separa_falha_de_download(tmp_path, monkeypatch):
     monkeypatch.setattr(integrations, "_req", lambda *_args, **_kwargs: cards)
     monkeypatch.setattr(integrations, "_download_attachment",
                         lambda *_args, **_kwargs: (_ for _ in ()).throw(
-                            ValueError("arquivo invalido")))
+                            ValueError("arquivo inválido")))
 
     assert integrations.pull_trello(settings, set(), lambda _message: None) == 0
     assert metric.snapshot() == {"invalid_payloads": 0, "api_failures": 0,
@@ -548,7 +548,7 @@ def test_trello_integrado_recupera_falha_e_nao_redispara_anexo_valido(
     def download(url, path, headers, **kwargs):
         calls.append(url)
         if url.endswith("falha.png"):
-            raise ValueError("imagem invalida")
+            raise ValueError("imagem inválida")
         shutil.copyfile(sample_png, path)
 
     monkeypatch.setattr(integrations, "_download_attachment", download)
@@ -567,7 +567,7 @@ def test_outbox_preserva_canal_pendente_apos_desativacao_parcial(tmp_path, monke
     integrations.outbox_add(str(tmp_path), {"id": "pending", "name": "arte.png"}, {})
     calls = []
 
-    def notify(s, job, info, log, offline_check=None, already_sent=()):
+    def notify(s, job, info, log, offline_check=None, already_sent=(), **_):
         missing = set(integrations.enabled_services(s)) - set(already_sent)
         calls.append(missing)
         return {name: name == "webhook" for name in missing}

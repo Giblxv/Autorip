@@ -56,7 +56,7 @@ def nest_sheets(items, sheet_w_cm, sheet_h_cm, gap_cm=0.5, allow_rotate=True, ma
     for name, width, height, quantity in items:
         w, h = _positive(width, "Largura"), _positive(height, "Altura")
         if type(quantity) is not int or quantity < 0 or len(meta) + quantity > 10000:
-            raise ValueError("Quantidades precisam ser inteiras, com no maximo 10000 pecas.")
+            raise ValueError("Quantidades precisam ser inteiras, com no máximo 10000 peças.")
         for _ in range(quantity):
             meta[len(meta)] = (str(name), float(w), float(h),
                                _quantize(w + gap, unit, ROUND_CEILING, "Largura"),

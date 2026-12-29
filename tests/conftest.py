@@ -100,7 +100,11 @@ def app(app_home):
     from autorip.server import App
     instance = App()
     instance.auto = False
-    return instance
+    yield instance
+    # As threads do painel seguem vivas até o fim da bateria: sem internet, não alcançam o teste seguinte.
+    with instance.settings_lock:
+        instance.auto = False
+        instance.s.offline_mode = True
 
 
 def wait_for_job(job, timeout=30):
@@ -109,4 +113,4 @@ def wait_for_job(job, timeout=30):
         if job.get("status") in ("pronto", "erro"):
             return job
         time.sleep(0.05)
-    raise AssertionError(f"job nao terminou em {timeout}s: {job}")
+    raise AssertionError(f"job não terminou em {timeout}s: {job}")

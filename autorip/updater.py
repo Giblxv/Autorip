@@ -220,6 +220,24 @@ def _inside_updates(home, path):
     return os.path.dirname(os.path.realpath(path)) == folder
 
 
+def _remove_old_installers(home, keep=None):
+    """Apaga instaladores de versões anteriores (dezenas de MB cada) deixados em <home>/updates."""
+    folder = os.path.join(home, "updates")
+    if os.path.islink(folder):
+        return
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(folder, name)
+        if (re.fullmatch(r"AutoRIP_Setup-v?\d+(?:\.\d+)*\.exe", name) and _inside_updates(home, path)
+                and not os.path.islink(path) and os.path.isfile(path)
+                and (keep is None or os.path.normcase(path) != os.path.normcase(keep))):
+            try: os.remove(path)
+            except OSError: pass
+
+
 def pending_update(home, current_version):
     """Atualização já baixada e conferida, mais nova que a versão atual, ou None.
 
@@ -231,8 +249,7 @@ def pending_update(home, current_version):
     if not (isinstance(path, str) and isinstance(digest, str) and _safe_release_tag(tag)) or not _inside_updates(home, path):
         return None
     if _version(tag) <= _version(current_version):
-        try: os.remove(path)
-        except OSError: pass
+        _remove_old_installers(home)
         for key in ("pending", "version", "sha256"):
             state.pop(key, None)
         try: _write_state(home, state)
@@ -303,6 +320,7 @@ def stage_latest(home, current_version, *, offline=False, force=False, log=lambd
         except OSError: pass
         checked.update({"pending": final_path, "version": release["tag"], "sha256": actual})
         _write_state(home, checked)
+        _remove_old_installers(home, keep=final_path)
         log(f"Atualização AutoRIP {release['tag']} baixada e conferida; o painel pede para instalar.")
         return dict(checked, notes_url=RELEASE_PAGE.format(tag=release["tag"]))
     except Exception as exc:

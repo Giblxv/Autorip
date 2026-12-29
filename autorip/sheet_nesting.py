@@ -24,6 +24,8 @@ from .layout import (DEFAULT_GAP_CM, DEFAULT_MARGIN_CM, MAX_SHEET_WIDTH_CM, Layo
 EPS = 1e-6
 ORDERS = ("orig", "area", "height", "width", "side")
 HEURISTICS = ("bl", "bssf", "baf")
+FULL_SEARCH_PIECES = 100
+MAX_TURNED_SIZES = 3      # 2³ posições de partida: mais tamanhos só deixariam a conta lenta
 
 
 def _parameters(sheet_width_cm, margin_cm, gap_cm):
@@ -168,7 +170,7 @@ def _pack_once(items, sheet_w, margin, gap, order, heuristic, allow_rot, height_
 
 def check_layout(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEET_WIDTH_CM,
                  margin_cm: float = DEFAULT_MARGIN_CM, gap_cm: float = DEFAULT_GAP_CM) -> bool:
-    """True se todas as pecas estao dentro da largura util e sem sobreposicao (respeitando o gap)."""
+    """True se todas as peças estão dentro da largura util e sem sobreposicao (respeitando o gap)."""
     try:
         sheet_width_cm, margin_cm, gap_cm = _parameters(sheet_width_cm, margin_cm, gap_cm)
         items = validate_items((_normalized(item) for item in items), sheet_width_cm, margin_cm)
@@ -215,26 +217,56 @@ def nest(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEET_WIDTH_CM
         raise ValueError("Não foi possível criar uma folha válida.")
     if not base_items:
         return best
-    seen_orders = set()
-    unique_orders = []
-    for order in ORDERS:
-        indices = (tuple(sorted(range(len(base_items)),
-                   key=lambda i: (_order_key(order, base_items[i]), i))) if order != "orig"
-                   else tuple(range(len(base_items))))
-        if indices not in seen_orders:
-            seen_orders.add(indices)
-            unique_orders.append((order, indices))
-    for rot in ((False, True) if allow_rotation else (False,)):
-        for order, indices in unique_orders:
-            for heuristic in HEURISTICS:
-                cand = _pack_once(base_items, float(sheet_width_cm), float(margin_cm), gap_cm,
-                                  order, heuristic, rot, height_limit=best_h, order_indices=indices)
-                if cand is None:
-                    continue
-                h = sheet_height(cand, margin_cm, gap_cm)
-                if h < best_h - EPS and check_layout(cand, sheet_width_cm, margin_cm, gap_cm):
-                    best, best_h = cand, h
+    # O custo de cada tentativa cresce com o quadrado das peças. Acima de FULL_SEARCH_PIECES
+    # o número de tentativas cai na mesma proporção: sempre o mesmo resultado para a mesma
+    # folha (um limite por relógio daria um desenho na prévia e outro na folha montada).
+    attempts = (math.inf if len(base_items) <= FULL_SEARCH_PIECES
+                else max(12, int(200 * (FULL_SEARCH_PIECES / len(base_items)) ** 2)))
+    for start in _starting_positions(base_items, sheet_width_cm - 2 * margin_cm, allow_rotation):
+        orders = {}
+        for order in ORDERS:
+            indices = tuple(sorted(range(len(start)), key=lambda i: (_order_key(order, start[i]), i)))
+            orders.setdefault(indices, order)
+        # Girar peça a peça só parte da posição original; as outras já nascem giradas.
+        for rot in ((False, True) if allow_rotation and start is base_items else (False,)):
+            for indices, order in orders.items():
+                for heuristic in HEURISTICS:
+                    if attempts <= 0:
+                        return best
+                    attempts -= 1
+                    cand = _pack_once(start, float(sheet_width_cm), float(margin_cm), gap_cm,
+                                      order, heuristic, rot, height_limit=best_h, order_indices=indices)
+                    if cand is None:
+                        continue
+                    h = sheet_height(cand, margin_cm, gap_cm)
+                    if h < best_h - EPS and check_layout(cand, sheet_width_cm, margin_cm, gap_cm):
+                        best, best_h = cand, h
     return best
+
+
+def _starting_positions(items, inner_width, allow_rotation):
+    """A posição original e, com rotação, cada tamanho de arte girado inteiro.
+
+    Escolher peça a peça perde o encaixe óbvio: cinco cópias iguais que cabem
+    duas a duas quando todas giram, mas nenhuma sozinha parece melhor girada."""
+    yield items
+    if not allow_rotation:
+        return
+    sizes = {}
+    for index, item in enumerate(items):
+        w, h = _dimensions(item)
+        if abs(w - h) > EPS and h <= inner_width + EPS:
+            sizes.setdefault((round(w, 6), round(h, 6)), []).append(index)
+    groups = sorted(sizes.values(), key=len, reverse=True)[:MAX_TURNED_SIZES]
+    for mask in range(1, 2 ** len(groups)):
+        turned = {index for bit, group in enumerate(groups) if mask >> bit & 1 for index in group}
+        start = []
+        for index, item in enumerate(items):
+            new = LayoutItem(**asdict(item))
+            if index in turned:
+                new.rotation = (item.rotation + 90) % 360
+            start.append(new)
+        yield start
 
 
 def utilization(items: Iterable[LayoutItem], sheet_width_cm: float = MAX_SHEET_WIDTH_CM,

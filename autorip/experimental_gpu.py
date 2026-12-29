@@ -53,9 +53,9 @@ def _parameters(mask, radius=None, sampling=(1.0, 1.0)):
     try:
         array = np.asarray(mask, dtype=bool)
     except (TypeError, ValueError, OverflowError):
-        raise ValueError("A mascara precisa ser uma matriz 2-D nao vazia.") from None
+        raise ValueError("A máscara precisa ser uma matriz 2-D não vazia.") from None
     if array.ndim != 2 or not array.size:
-        raise ValueError("A mascara precisa ser uma matriz 2-D nao vazia.")
+        raise ValueError("A máscara precisa ser uma matriz 2-D não vazia.")
     try:
         sampling = tuple(float(value) for value in sampling)
     except (TypeError, ValueError, OverflowError):

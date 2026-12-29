@@ -15,12 +15,14 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-conn
   await page.goto(ready.url);await page.waitForFunction(()=>typeof renderAiAccounts==='function');
   await page.waitForFunction(()=>!sessionResolving);await page.evaluate(()=>{if($('dlg').open)$('dlg').close()});
   await page.evaluate(async()=>{stopPolling();token='queue-browser-token';await poll(true)});
-  page.on('response',response=>{if(/^\/api\/(state|prints|hot-files)$/.test(new URL(response.url()).pathname))statuses.push(response.status())});
+  // Conta o que a própria página recebeu: o 304 é o que poupa a rede do celular, e nem todo navegador o mostra de fora.
+  await page.evaluate(()=>{window.pollStatuses=[];const real=window.fetch;window.fetch=async(...sent)=>{const response=await real(...sent);if(/^\/api\/(state|prints|hot-files)$/.test(new URL(response.url).pathname))pollStatuses.push(response.status);return response}});
   const bytes=await page.evaluate(async()=>{await Promise.all([poll(true),pollPrints(true),pollHotFiles(true)]);let transferred=0;
    for(const resource of ['/api/state','/api/prints','/api/hot-files']){const old=await fetch(resource,{headers:{'X-Token':token}});transferred+=(await old.arrayBuffer()).byteLength}
    for(let i=0;i<10;i++)await Promise.all([poll(),pollPrints(),pollHotFiles()]);return transferred;
   });
-  assert(statuses.filter(status=>status===304).length>=30);
+  statuses.push(...await page.evaluate(()=>pollStatuses));
+  assert(statuses.filter(status=>status===304).length>=30,JSON.stringify(statuses));
   // Recuperar a mesma fotografia após uma falha de rede também restaura o texto de estado.
   await page.route('**/api/state',route=>route.abort('failed'));await page.evaluate(()=>poll());
   assert.equal(await page.locator('#autoTxt').innerText(),'Estado indisponível');

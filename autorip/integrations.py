@@ -1,6 +1,7 @@
-"""Integracoes opcionais, downloads limitados e outbox duravel para operacao DTF."""
+"""Integrações opcionais, downloads limitados e outbox duravel para operação DTF."""
 import base64
 import json
+import math
 import os
 import secrets
 import tempfile
@@ -10,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from .imaging import Image
-from .paths import publish_unique_file, safe_filename, sync_directory
+from .paths import patiently, publish_unique_file, safe_filename, sync_directory
 from .net_safety import NoRedirect, is_loopback_host
 
 IMG = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
@@ -28,12 +29,63 @@ _TRELLO_SEEN_LIMIT = 10000  # evita crescimento infinito do registro de anexos
 OUTBOX_COUNT_CACHE_SECONDS = 5.0
 
 
+class Backoff:
+    """Espaça as novas tentativas de um destino que segue falhando.
+
+    A primeira falha pode ser um tropeço e é repetida logo; a partir da segunda a
+    espera dobra até ``limit``. Fica só na memória: reabrir o programa tenta tudo de novo."""
+
+    def __init__(self, limit, first=30.0, clock=None):
+        self.limit, self.first = limit, first
+        self._clock = clock or (lambda: time.monotonic())
+        self._lock = threading.Lock()
+        self._entries = {}
+
+    def ready(self, key):
+        with self._lock:
+            entry = self._entries.get(key)
+            return entry is None or self._clock() >= entry[1]
+
+    def failed(self, key):
+        """Registra a falha e devolve quantos segundos esperar."""
+        with self._lock:
+            now = self._clock()
+            for old in [item for item, (_, until) in self._entries.items() if now - until > 2 * self.limit]:
+                del self._entries[old]
+            count = min(self._entries.get(key, (0, 0))[0] + 1, 32)
+            delay = 0.0 if count == 1 else min(self.limit, self.first * 2 ** (count - 2))
+            self._entries[key] = (count, now + delay)
+            return delay
+
+    def succeeded(self, key):
+        with self._lock:
+            self._entries.pop(key, None)
+
+
+_SERVICE_BACKOFF = Backoff(300.0)            # serviço fora do ar ou senha recusada
+_ITEM_BACKOFF = Backoff(3600.0)              # aviso ou anexo que o serviço recusa
+
+
+def _refused_item(exc):
+    """O serviço está no ar, mas recusou este aviso: os outros ainda podem passar."""
+    return isinstance(exc, urllib.error.HTTPError) and exc.code in (400, 409, 413, 415, 422)
+
+
+def _service_key(s, name):
+    """Trocar endereço, conta ou destino nos Ajustes vale como serviço novo, sem espera."""
+    fields = {"webhook": ("webhook_url",), "Trello": ("trello_base", "trello_key", "trello_token", "trello_out_list"),
+              "Trello entrada": ("trello_base", "trello_key", "trello_token", "trello_in_list"),
+              "Notion": ("notion_base", "notion_token", "notion_db"),
+              "Jira": ("jira_url", "jira_email", "jira_token", "jira_project")}[name]
+    return name, hash(tuple(getattr(s, field, "") for field in fields))
+
+
 def _content_length(value, limit):
     """Valida Content-Length como decimal ASCII sem converter inteiros gigantes."""
     if value is None or value == "":
         return None
     if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
-        raise ValueError("Content-Length da integracao invalido.")
+        raise ValueError("Content-Length da integração inválido.")
     digits = value.lstrip("0") or "0"
     limit_digits = str(limit)
     if len(digits) > len(limit_digits):
@@ -77,20 +129,20 @@ def _trello_seen_path(home):
 
 
 def _load_trello_seen(home):
-    """Preserva registros invalidos para inspeção, sem repetir downloads em silencio."""
+    """Preserva registros inválidos para inspeção, sem repetir downloads em silêncio."""
     try:
         with open(_trello_seen_path(home), "rb") as source:
             raw = source.read(MAX_TRELLO_SEEN_BYTES + 1)
     except FileNotFoundError:
         return []
     if len(raw) > MAX_TRELLO_SEEN_BYTES:
-        raise ValueError("Registro de anexos Trello excede o limite de 8 MiB; downloads suspensos para evitar duplicacao.")
+        raise ValueError("Registro de anexos Trello excede o limite de 8 MiB; downloads suspensos para evitar duplicação.")
     stored = json.loads(raw.decode("utf-8"))
     if (not isinstance(stored, list) or len(stored) > _TRELLO_SEEN_LIMIT
             or any(type(identifier) is not str or not 1 <= len(identifier) <= 128
                    for identifier in stored)
             or len(set(stored)) != len(stored)):
-        raise ValueError("Registro de anexos Trello invalido; downloads suspensos para evitar duplicacao.")
+        raise ValueError("Registro de anexos Trello inválido; downloads suspensos para evitar duplicação.")
     return stored
 
 
@@ -108,10 +160,10 @@ def _req(url, data=None, headers=None, method=None, timeout=20):
     with opener.open(request, timeout=timeout) as response:
         length = response.headers.get("Content-Length")
         if (length := _content_length(length, MAX_API_RESPONSE_BYTES)) is not None and length > MAX_API_RESPONSE_BYTES:
-            raise ValueError("Resposta da integracao excede o limite de 16 MiB.")
+            raise ValueError("Resposta da integração excede o limite de 16 MiB.")
         raw = response.read(MAX_API_RESPONSE_BYTES + 1)
     if len(raw) > MAX_API_RESPONSE_BYTES:
-        raise ValueError("Resposta da integracao excede o limite de 16 MiB.")
+        raise ValueError("Resposta da integração excede o limite de 16 MiB.")
     normalized = raw.lstrip()
     return json.loads(raw) if normalized[:1] in (b"{", b"[") else raw
 
@@ -146,6 +198,69 @@ def enabled_services(s):
     return frozenset(_enabled(s))
 
 
+def _notion_headers(s):
+    return {"Authorization": f"Bearer {s.notion_token}", "Notion-Version": "2022-06-28"}
+
+
+def _jira_headers(s):
+    auth = base64.b64encode(f"{s.jira_email}:{s.jira_token}".encode()).decode()
+    return {"Authorization": f"Basic {auth}"}
+
+
+def notion_title(s):
+    """Nome da coluna de título: "Name" em inglês, "Nome" em português, ou o que a pessoa escolheu."""
+    database = _req(f"{s.notion_base.rstrip('/')}/databases/{urllib.parse.quote(s.notion_db, safe='')}",
+                    headers=_notion_headers(s))
+    properties = database.get("properties") if isinstance(database, dict) else None
+    for name, kind in (properties.items() if isinstance(properties, dict) else ()):
+        if isinstance(kind, dict) and kind.get("type") == "title":
+            return name
+    raise ValueError("Banco do Notion sem coluna de título.")
+
+
+def jira_project(s):
+    project = _req(f"{s.jira_url.rstrip('/')}/rest/api/3/project/{urllib.parse.quote(s.jira_project, safe='')}",
+                   headers=_jira_headers(s))
+    if not isinstance(project, dict):
+        raise ValueError("Resposta do Jira inválida.")
+    return project
+
+
+def jira_issue_type(project):
+    """O tipo que serve de tarefa: "Task", "Tarefa" ou, na falta deles, o primeiro que não é subtarefa nem épico."""
+    kinds = [kind for kind in project.get("issueTypes") or () if isinstance(kind, dict) and not kind.get("subtask")
+             and isinstance(kind.get("id"), str) and isinstance(kind.get("name"), str)]
+    plain = [kind for kind in kinds if kind.get("hierarchyLevel", 0) == 0] or kinds
+    for kind in plain:
+        if kind["name"].strip().casefold() in ("task", "tarefa"):
+            return kind
+    if not plain:
+        raise ValueError("Projeto do Jira sem tipo de tarefa.")
+    return plain[0]
+
+
+_TARGETS = {}                                 # serviço -> coluna ou tipo aceito, enquanto o programa está aberto
+
+
+def _send_adapting(key, send, usual, find):
+    """Tenta o nome em inglês; recusado (400), pergunta ao serviço o nome certo e manda uma vez mais."""
+    known = _TARGETS.get(key)
+    try:
+        return send(known or usual)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+        try:
+            right = find()
+        except Exception:
+            raise exc from None
+        if right == (known or usual):
+            raise
+        result = send(right)
+        _TARGETS[key] = right
+        return result
+
+
 def _is_offline(s, offline_check=None):
     try:
         return bool(s.offline_mode or (offline_check and offline_check()))
@@ -153,7 +268,7 @@ def _is_offline(s, offline_check=None):
         return True
 
 
-def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
+def notify_done(s, job, info, log=print, offline_check=None, already_sent=(), on_failure=None):
     """Tenta cada canal configurado de forma independente e informa o que foi confirmado."""
     required = _enabled(s)
     results = {name: False for name in required}
@@ -162,7 +277,7 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
         return results
 
     filename = safe_filename(job.get("name", "arte"))
-    out_name = os.path.basename(job.get("out", ""))
+    out_name = os.path.basename(job.get("out") or "")
     title = f"RIP pronto: {filename}"
     desc = f"{info.get('width_cm', 0):.2f} x {info.get('height_cm', 0):.2f} cm\nArquivo: {out_name}"
     repeated = job.get("repeated_of")
@@ -182,10 +297,13 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
         try:
             fn()
             results[name] = True
-            log(f"Integracao {name}: enviado")
+            log(f"Integração {name}: enviado")
         except Exception as exc:
             # Nao imprimir URLs, cabecalhos ou query strings que podem conter credenciais.
-            log(f"Integracao {name}: falhou ({type(exc).__name__})")
+            from .integration_check import reason        # aqui dentro: aquele módulo usa este
+            log(f"Integração {name}: falhou. {reason(name, exc)}")
+            if on_failure is not None:
+                on_failure(name, exc)
 
     if "webhook" in required:
         payload = dict(event="rip_done", name=filename, out=out_name,
@@ -204,21 +322,25 @@ def notify_done(s, job, info, log=print, offline_check=None, already_sent=()):
                                             name=title, desc=desc), headers=_trello_headers(s), method="POST"))
 
     if "Notion" in required:
-        body = {"parent": {"database_id": s.notion_db},
-                "properties": {"Name": {"title": [{"text": {"content": title}}]}},
+        def notion_page(column):
+            return _req(f"{s.notion_base.rstrip('/')}/pages", {
+                "parent": {"database_id": s.notion_db},
+                "properties": {column: {"title": [{"text": {"content": title}}]}},
                 "children": [{"object": "block", "type": "paragraph",
-                              "paragraph": {"rich_text": [{"type": "text", "text": {"content": desc}}]}}]}
-        send("Notion", lambda: _req(f"{s.notion_base.rstrip('/')}/pages", body, {
-            "Authorization": f"Bearer {s.notion_token}", "Notion-Version": "2022-06-28"}))
+                              "paragraph": {"rich_text": [{"type": "text", "text": {"content": desc}}]}}]},
+                _notion_headers(s))
+        send("Notion", lambda: _send_adapting(_service_key(s, "Notion"), notion_page, "Name", lambda: notion_title(s)))
 
     if "Jira" in required:
-        auth = base64.b64encode(f"{s.jira_email}:{s.jira_token}".encode()).decode()
-        body = {"fields": {"project": {"key": s.jira_project}, "summary": title,
-                           "issuetype": {"name": "Task"},
+        def jira_issue(kind):
+            return _req(f"{s.jira_url.rstrip('/')}/rest/api/3/issue", {
+                "fields": {"project": {"key": s.jira_project}, "summary": title,
+                           "issuetype": kind,
                            "description": {"type": "doc", "version": 1,
-                               "content": [{"type": "paragraph", "content":[{"type":"text","text":desc}]}]}}}
-        send("Jira", lambda: _req(f"{s.jira_url.rstrip('/')}/rest/api/3/issue", body,
-                                   {"Authorization": f"Basic {auth}"}))
+                               "content": [{"type": "paragraph", "content":[{"type":"text","text":desc}]}]}}},
+                _jira_headers(s))
+        send("Jira", lambda: _send_adapting(_service_key(s, "Jira"), jira_issue, {"name": "Task"},
+                                            lambda: {"id": jira_issue_type(jira_project(s))["id"]}))
     return results
 
 
@@ -259,7 +381,7 @@ def _download_attachment(url, path, headers, timeout=120, allow_loopback=False):
     opener = urllib.request.build_opener(SafeRedirect())
     with opener.open(request, timeout=timeout) as response:
         if not _allowed_attachment_url(response.geturl(), allow_loopback=allow_loopback):
-            raise ValueError("Redirecionamento do anexo para host nao permitido.")
+            raise ValueError("Redirecionamento do anexo para host não permitido.")
         content_length = response.headers.get("Content-Length")
         if ((content_length := _content_length(content_length, MAX_ATTACHMENT_BYTES)) is not None
                 and content_length > MAX_ATTACHMENT_BYTES):
@@ -295,19 +417,19 @@ def _trello_attachments(cards, log, metric=None):
         log(message)
 
     if not isinstance(cards, list):
-        mark_invalid("Trello: resposta de cartões ignorada (formato invalido).")
+        mark_invalid("Trello: resposta de cartões ignorada (formato inválido).")
         return
     for card in cards:
         if not isinstance(card, dict):
-            mark_invalid("Trello: cartão ignorado (formato invalido).")
+            mark_invalid("Trello: cartão ignorado (formato inválido).")
             continue
         attachments = card.get("attachments", [])
         if not isinstance(attachments, list):
-            mark_invalid("Trello: anexos do cartão ignorados (formato invalido).")
+            mark_invalid("Trello: anexos do cartão ignorados (formato inválido).")
             continue
         for attachment in attachments:
             if not isinstance(attachment, dict):
-                mark_invalid("Trello: anexo ignorado (formato invalido).")
+                mark_invalid("Trello: anexo ignorado (formato inválido).")
                 continue
             identifier = attachment.get("id")
             name = attachment.get("name")
@@ -315,12 +437,12 @@ def _trello_attachments(cards, log, metric=None):
             if (type(identifier) is not str or not 1 <= len(identifier) <= 128
                     or type(name) is not str or not name
                     or type(url) is not str or not url):
-                mark_invalid("Trello: anexo ignorado (campos invalidos).")
+                mark_invalid("Trello: anexo ignorado (campos inválidos).")
                 continue
             yield card, attachment
 
 
-def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
+def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None, on_saved=None):
     """Baixa anexos permitidos e, opcionalmente, persiste recibos entre reinicios.
 
     O registro e gravado somente apos publicar o arquivo. Uma falha de energia
@@ -354,8 +476,11 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
         url = attachment["url"]
         if identifier in seen or not name.lower().endswith(IMG):
             continue
+        retry_key = (seen_home, identifier)
+        if not _ITEM_BACKOFF.ready(retry_key):
+            continue
         if not _allowed_attachment_url(url, allow_loopback=allow_loopback):
-            log("Trello: anexo ignorado (URL nao permitida)")
+            log("Trello: anexo ignorado (URL não permitida)")
             continue
         host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
         headers = {}
@@ -370,8 +495,11 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
                 TRELLO_METRICS.attachment_download_failure()
                 # Um anexo invalido nao bloqueia os proximos; falhas no disco
                 # ao publicar/registrar recibos permanecem fatais.
-                log(f"Trello: anexo ignorado por falha no download ({type(exc).__name__}).")
+                delay = _ITEM_BACKOFF.failed(retry_key)
+                log(f"Trello: anexo ignorado por falha no download ({type(exc).__name__}): {name}"
+                    + (f"; nova tentativa em {math.ceil(delay / 60)} min." if delay else "."))
                 continue
+            _ITEM_BACKOFF.succeeded(retry_key)
             if _is_offline(s, offline_check):
                 continue
             destination = publish_unique_file(temporary, os.path.join(s.hot_folder, name))
@@ -388,11 +516,24 @@ def pull_trello(s, seen: set, log=print, offline_check=None, seen_home=None):
             else:
                 seen.add(identifier)
             count += 1
-            log(f"Trello: baixado {os.path.basename(destination)} (cartao {safe_filename(card.get('name', ''))})")
+            card_name = card.get("name") if isinstance(card.get("name"), str) else ""
+            if on_saved is not None and card_name:
+                on_saved(destination, card_name)
+            log(f"Trello: baixado {os.path.basename(destination)} (cartão {safe_filename(card_name)})")
         finally:
             try: os.remove(temporary)
             except OSError: pass
     return count
+
+
+def trello_ready(s):
+    """Conta recusada ou Trello fora do ar: espera antes de perguntar de novo, em vez de insistir a cada 10 s."""
+    return _SERVICE_BACKOFF.ready(_service_key(s, "Trello entrada"))
+
+
+def trello_result(s, failed):
+    key = _service_key(s, "Trello entrada")
+    _SERVICE_BACKOFF.failed(key) if failed else _SERVICE_BACKOFF.succeeded(key)
 
 
 # ---------------- modo offline: fila de avisos ----------------
@@ -411,7 +552,7 @@ def _atomic_json(path, value):
             json.dump(value, target, ensure_ascii=False)
             target.flush()
             os.fsync(target.fileno())
-        os.replace(temporary, path)
+        patiently(os.replace, temporary, path)
         sync_directory(directory)
     except BaseException:
         try: os.close(fd)
@@ -432,14 +573,14 @@ def outbox_load(home):
         return []
     if (not isinstance(items, list) or len(items) > MAX_OUTBOX_ITEMS
             or any(not isinstance(item, dict) for item in items)):
-        raise ValueError("Arquivo de outbox invalido; os avisos locais foram preservados.")
+        raise ValueError("Arquivo de outbox inválido; os avisos locais foram preservados.")
     for item in items:
         sent = item.get("sent", [])
         if not isinstance(sent, list) or any(not isinstance(name, str) for name in sent):
-            raise ValueError("Campo de status invalido na outbox; os avisos locais foram preservados.")
+            raise ValueError("Campo de status inválido na outbox; os avisos locais foram preservados.")
         required = item.get("required", [])
         if not isinstance(required, list) or any(not isinstance(name, str) for name in required):
-            raise ValueError("Destinos invalidos na outbox; os avisos locais foram preservados.")
+            raise ValueError("Destinos inválidos na outbox; os avisos locais foram preservados.")
     return items
 
 
@@ -482,6 +623,13 @@ class OutboxCounter:
 def outbox_add(home, job, info, *, services=None):
     with _OUTBOX_LOCK:
         items = outbox_load(home)
+        if len(items) >= MAX_OUTBOX_ITEMS and services is not None:
+            # Avisos que só esperam um serviço já retirado dos Ajustes não podem
+            # travar os novos para sempre: saem os mais antigos deles.
+            stuck = [item for item in items if item.get("required")
+                     and not (set(item["required"]) - set(item.get("sent", []))) & set(services)]
+            drop = {id(item) for item in stuck[:len(items) - MAX_OUTBOX_ITEMS + 1]}
+            items = [item for item in items if id(item) not in drop]
         if len(items) >= MAX_OUTBOX_ITEMS:
             raise ValueError("A outbox atingiu o limite de 1024 avisos; drene os destinos antes de adicionar novos.")
         job_id = job.get("id")
@@ -544,6 +692,8 @@ def outbox_flush(s, home, log=print, offline_check=None):
             return 0
         updates = {}
         completed_ids = set()
+        # Serviço fora do ar: não insiste com cada aviso guardado (um tempo limite por aviso).
+        paused = {name for name in active if not _SERVICE_BACKOFF.ready(_service_key(s, name))}
         for item in items:
             if _is_offline(s, offline_check):
                 break
@@ -555,8 +705,23 @@ def outbox_flush(s, home, log=print, offline_check=None):
             if required.issubset(sent):
                 completed_ids.add(item["id"])
                 continue
-            results = notify_done(s, job, info, log, offline_check=offline_check, already_sent=sent)
-            sent.update(name for name, ok in results.items() if ok)
+            waiting = {name for name in active - sent - paused if not _ITEM_BACKOFF.ready((home, item["id"], name))}
+            if active <= sent | paused | waiting:
+                continue
+
+            def failure(name, exc, item=item):
+                if _refused_item(exc):
+                    _ITEM_BACKOFF.failed((home, item["id"], name))
+                else:
+                    paused.add(name)
+                    _SERVICE_BACKOFF.failed(_service_key(s, name))
+
+            results = notify_done(s, job, info, log, offline_check=offline_check,
+                                  already_sent=sent | paused | waiting, on_failure=failure)
+            for name, ok in results.items():
+                if ok:
+                    sent.add(name)
+                    _SERVICE_BACKOFF.succeeded(_service_key(s, name))
             if required.issubset(sent):
                 completed_ids.add(item["id"])
             else:
