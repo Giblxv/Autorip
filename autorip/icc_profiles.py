@@ -3,6 +3,7 @@ import io
 import os
 import re
 import tempfile
+import threading
 
 from PIL import ImageCms
 
@@ -55,6 +56,9 @@ def _windows_folder():
     return os.path.join(root, "System32", "spool", "drivers", "color") if root else ""
 
 
+_storing = threading.Lock()
+
+
 def store(home, filename, data):
     """Guarda o perfil na pasta do AutoRIP, para ele não sumir com o pen drive ou com a pasta Downloads."""
     name = describe(data)
@@ -64,31 +68,32 @@ def store(home, filename, data):
     stem = stem.strip(" .")[:120] or "perfil"
     target_dir = folder(home)
     os.makedirs(target_dir, exist_ok=True)
-    number = 1
-    while True:
-        target = os.path.join(target_dir, f"{stem}{'' if number == 1 else f' ({number})'}{suffix}")
-        if not os.path.lexists(target):
-            break
+    with _storing:                                 # dois envios juntos: o segundo só olha a pasta quando o primeiro acabou
+        number = 1
+        while True:
+            target = os.path.join(target_dir, f"{stem}{'' if number == 1 else f' ({number})'}{suffix}")
+            if not os.path.lexists(target):
+                break
+            try:
+                if patiently(_read, target) == data:
+                    return target, name                # o mesmo perfil de novo não vira cópia
+            except (OSError, ValueError):
+                pass
+            number += 1
+        descriptor, temporary = tempfile.mkstemp(prefix=".icc.", suffix=".tmp", dir=target_dir)
         try:
-            if _read(target) == data:
-                return target, name                # o mesmo perfil de novo não vira cópia
-        except (OSError, ValueError):
-            pass
-        number += 1
-    descriptor, temporary = tempfile.mkstemp(prefix=".icc.", suffix=".tmp", dir=target_dir)
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(data)
-            output.flush()
-            os.fsync(output.fileno())
-        patiently(os.replace, temporary, target)
-    except BaseException:
-        try:
-            os.remove(temporary)
-        except OSError:
-            pass
-        raise
-    return target, name
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+            patiently(os.replace, temporary, target)
+        except BaseException:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+            raise
+        return target, name
 
 
 def available(home, current="", folders=None):

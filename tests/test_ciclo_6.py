@@ -2,6 +2,7 @@
 import json
 import os
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -113,3 +114,29 @@ def test_the_same_profile_sent_twice_at_once_is_one_file(tmp_path):
     for thread in threads:
         thread.join()
     assert set(results) == {str(tmp_path / "icc" / "a.icc")} and os.listdir(tmp_path / "icc") == ["a.icc"]
+
+
+def test_a_profile_still_being_written_is_not_mistaken_for_another(tmp_path, monkeypatch):
+    """No Windows, ler o arquivo que o outro envio está gravando dá "acesso negado": isso criava "a (2).icc"."""
+    busy, replace, read = threading.Event(), os.replace, icc_profiles._read
+
+    def slow_replace(source, target):
+        replace(source, target)
+        busy.set()
+        time.sleep(1.5)
+        busy.clear()
+
+    def windows_read(path):
+        if busy.is_set():
+            raise PermissionError(13, "acesso negado")
+        return read(path)
+
+    monkeypatch.setattr(icc_profiles.os, "replace", slow_replace)
+    monkeypatch.setattr(icc_profiles, "_read", windows_read)
+    data = CMYK.read_bytes()
+    first = threading.Thread(target=icc_profiles.store, args=(str(tmp_path), "a.icc", data))
+    first.start()
+    assert busy.wait(10)
+    assert icc_profiles.store(str(tmp_path), "a.icc", data)[0] == str(tmp_path / "icc" / "a.icc")
+    first.join()
+    assert os.listdir(tmp_path / "icc") == ["a.icc"]
