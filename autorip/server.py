@@ -13,11 +13,13 @@ from dataclasses import asdict
 from contextlib import contextmanager
 from . import __version__
 from .watermarks import WatermarkCache
-from .layout import LayoutItem, inspect_image, layout_to_svg, sheet_height
+from .layout import LayoutItem, content_box, inspect_image, layout_to_svg, sheet_height
 from .nesting import nest_layout, utilization
 from .config import Settings
 from .config_recovery import keep_copy, load_settings
 from .event_log import EventLog
+from .film_roll import FilmRoll
+from .first_steps import FirstSteps
 from .keep_awake import KeepAwake
 from .sheet_compose import compose_sheet, save_sheet, sheet_dpi
 from .engine import Rip
@@ -28,6 +30,7 @@ from .watcher import EXTS, FolderWake, HOT_FOLDER_METRICS, _signature, _stable_f
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, source_signature_matches, write_json_atomic)
+from . import proof_art
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
 from .accounts import Accounts, AccountsReadOnly, clean_name as clean_account_name
@@ -77,6 +80,8 @@ MAX_DUPLICATE_HASH_BYTES = 1024 * 1024 * 1024
 LOW_DISK_BYTES = 3 * 1024 ** 3
 MAX_PRINTED_BATCH = 500
 LAST_SHEET_FILE = "folha.json"
+ROLL_LOW_M = 3.0
+EMPTY_FILM_WARN_CM = 2.0
 BATCH_IDLE_SECONDS = 8.0
 REQUEST_SUFFIX = ".request.json"
 MAX_SHEET_PIECES = 300
@@ -290,7 +295,31 @@ def job_size_summary(info):
     return summary
 
 
-def art_warnings(info, white=True):
+def _prt_length_cm(path):
+    """Comprimento de rolo que o PRT gasta, com as margens; ``None`` se não dá para ler."""
+    try:
+        header = read_header(path)
+        return header["n_rows"] / header["dpi_y"] * 2.54
+    except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError):
+        return None
+
+
+def empty_film_cm(preview, info):
+    """Centímetros de rolo gastos com borda vazia da arte, medidos na miniatura (0 = quase nada ou não dá para medir)."""
+    if preview is None or preview.mode != "RGBA" or not info.get("height_cm"):
+        return 0.0
+    with preview.getchannel("A") as alpha:
+        box = alpha.point(lambda value: 255 if value > 8 else 0).getbbox()
+    if box is None:
+        return 0.0
+    # O comprimento do rolo é a altura da arte, ou a largura quando ela foi girada.
+    side = 0 if info.get("rotated") else 1
+    empty = 1 - (box[side + 2] - box[side]) / preview.size[side]
+    wasted = info["height_cm"] * empty
+    return wasted if empty >= .1 and wasted >= EMPTY_FILM_WARN_CM else 0.0
+
+
+def art_warnings(info, white=True, empty_cm=0.0):
     """O que o operador precisa ver antes de gastar filme: fundo impresso e arte sem resolução."""
     warnings = []
     if info.get("opaque") and white:
@@ -298,6 +327,9 @@ def art_warnings(info, white=True):
     dpi = info.get("print_dpi")
     if isinstance(dpi, (int, float)) and 0 < dpi < LOW_PRINT_DPI:
         warnings.append(f"resolução baixa no tamanho impresso ({dpi:.0f} dpi): pode sair serrilhada")
+    if empty_cm > 0:
+        warnings.append(f"a arte tem {f'{empty_cm:.1f}'.replace('.', ',')} cm de borda vazia no comprimento do filme: "
+                        "recorte antes, ou monte pelo Planejar folha, que desconta as bordas")
     return warnings
 
 
@@ -513,6 +545,8 @@ class App:
         self._watermark_cache = WatermarkCache()
         self._layout_lock = threading.Lock()
         self._compose_lock = threading.Lock()
+        self.film_roll = FilmRoll(self.home)
+        self.first_steps = FirstSteps(self.home)
         self.hot_subfolders = []
         self.queue_done = None
         self._batch = []
@@ -1189,6 +1223,10 @@ class App:
         archive = data.get("archive", False) if isinstance(data, dict) else False
         if type(archive) is not bool:
             raise ValueError("A opção de tirar as artes da pasta precisa ser sim ou não.")
+        customer = data.get("note", "") if isinstance(data, dict) else ""
+        if not isinstance(customer, str) or len(customer) > 80:
+            raise ValueError("Cliente ou pedido pode ter no máximo 80 caracteres.")
+        customer = _clean_note(customer)
         if not self._compose_lock.acquire(blocking=False):
             raise ValueError("Já existe uma folha sendo montada. Espere ela entrar na fila.")
         try:
@@ -1206,10 +1244,14 @@ class App:
                     raise InsufficientStorageError("Falta espaço no disco da pasta de entrada para montar a folha.")
 
                 def open_art(item):
-                    source, signature = sources[item.name]
+                    source, signature, box = sources[item.name]
                     if _signature(source) != signature:
                         raise ValueError(f"A arte {item.name} mudou durante a montagem; calcule o encaixe de novo.")
-                    return reader._load_source(source)[0]
+                    image = reader._load_source(source)[0]
+                    if box is None or box == (0, 0, *image.size):
+                        return image
+                    with image:
+                        return image.crop(box)
 
                 sheet = compose_sheet(items, width, height, dpi, open_art)
                 fd, staging = tempfile.mkstemp(prefix=".folha.", suffix=".part", dir=processing)
@@ -1225,11 +1267,12 @@ class App:
                     with contextlib.suppress(OSError):
                         os.remove(staging)
                 note = f"Folha com {len(items)} peça(s) de {len(sources)} arte(s)"
+                note = _clean_note(f"{customer} · {note}" if customer else note)
                 self._keep_request(final, width, note)
                 job = self.enqueue(final, width, move_to_done=True, _reservation=reservation, note=note)
             left = []
             if archive:
-                for name, (source, signature) in sources.items():
+                for name, (source, signature, _) in sources.items():
                     try:
                         if _signature(source) != signature:
                             raise OSError("a arte mudou")
@@ -1243,6 +1286,77 @@ class App:
         finally:
             self._compose_lock.release()
 
+    def fill_layout(self, data):
+        """Quantas vezes o conjunto escolhido cabe num comprimento de rolo (o "metro" que a loja vende)."""
+        length = data.get("fill_cm") if isinstance(data, dict) else None
+        if isinstance(length, bool) or not isinstance(length, (int, float)) or not 1 <= length <= 3000:
+            raise ValueError("Informe até quantos centímetros de rolo encher (de 1 a 3000).")
+        plan, packed, _ = self._plan_layout(data)
+        if plan["sheet_height_cm"] > length + 1e-6:
+            used, asked = (f"{value:.1f}".replace(".", ",") for value in (plan["sheet_height_cm"], length))
+            raise ValueError(f"As peças escolhidas já ocupam {used} cm de rolo; não cabem em {asked} cm.")
+        # O limite pela área evita calcular folhas que com certeza não cabem.
+        area = sum(item.width_cm * item.height_cm for item in packed)
+        useful = plan["sheet_width_cm"] * length
+        low, high = 1, max(1, min(MAX_SHEET_PIECES // len(packed), int(useful / area)))
+
+        def height(times):
+            items = [dict(item, quantity=item.get("quantity", 1) * times) for item in data["items"]]
+            return self._plan_layout(dict(data, items=items))[0]["sheet_height_cm"]
+
+        while low < high:
+            middle = (low + high + 1) // 2
+            if height(middle) <= length + 1e-6:
+                low = middle
+            else:
+                high = middle - 1
+        return {"times": low, "limit": low == MAX_SHEET_PIECES // len(packed)}
+
+    def bring_hot_subfolder(self, name):
+        """Traz para a entrada as artes de uma pasta largada dentro dela, com o nome da pasta na frente."""
+        with self.settings_lock:
+            folder = os.path.realpath(self.s.hot_folder)
+        if not isinstance(name, str) or name not in self.hot_subfolders:
+            raise FileNotFoundError("Essa pasta não está mais na entrada; atualize a lista.")
+        source = os.path.join(folder, name)
+        if os.path.islink(source) or os.path.dirname(os.path.realpath(source)) != folder:
+            raise FileNotFoundError("Essa pasta não está mais na entrada; atualize a lista.")
+        with os.scandir(source) as entries:
+            paths = sorted(entry.path for entry in entries if entry.name.lower().endswith(EXTS)
+                           and not entry.name.startswith(".") and entry.is_file(follow_symlinks=False))
+        moved = 0
+        for path, _ in _stable_files(paths, wait=0.5):       # quem ainda está sendo copiado fica para depois
+            try:
+                move_unique(path, folder, f"{name[:80]} - {os.path.basename(path)}")
+                moved += 1
+            except (OSError, ValueError):
+                continue
+        with contextlib.suppress(OSError):
+            os.rmdir(source)                                 # só sai se ficou vazia
+        self._unsupported_check_at = 0.0
+        self._check_unsupported_files()
+        self.log(f"Hot folder: {moved} arte(s) trazidas da pasta {name}")
+        return {"moved": moved, "left": len(paths) - moved}
+
+    def enqueue_proof(self):
+        """Arte de prova de 10 × 10 cm, para conferir a impressora em material barato."""
+        with self.settings_lock:
+            processing = os.path.join(os.path.realpath(self.s.hot_folder), ".autorip_processing")
+            mode = self.s.print_mode
+        note = "Prova da impressora: confira tamanho, lado, cor e branco"
+        with self._reserve_admission() as reservation:
+            os.makedirs(processing, exist_ok=True)
+            fd, staging = tempfile.mkstemp(prefix=".prova.", suffix=".part", dir=processing)
+            try:
+                with os.fdopen(fd, "wb") as target:
+                    proof_art.save(target, mode)
+                final = publish_unique_file(staging, os.path.join(processing, "arte-de-prova.png"))
+            finally:
+                with contextlib.suppress(OSError):
+                    os.remove(staging)
+            self._keep_request(final, None, note)
+            return self.enqueue(final, None, move_to_done=True, _reservation=reservation, note=note)
+
     def _plan_layout(self, data):
         if not isinstance(data, dict):
             raise ValueError("Informe as opções e as artes da folha.")
@@ -1253,6 +1367,9 @@ class App:
         # Valide a geometria antes de consultar arquivos.
         nest_layout([], width, margin, gap, rotate)
         width, margin, gap = map(float, (width, margin, gap))
+        trim = data.get("trim", False)
+        if type(trim) is not bool:
+            raise ValueError("A opção de descontar as bordas vazias precisa ser sim ou não.")
         requested = data.get("items")
         if not isinstance(requested, list) or not 1 <= len(requested) <= MAX_SHEET_PIECES:
             raise ValueError(f"Selecione de 1 a {MAX_SHEET_PIECES} peças por planejamento.")
@@ -1286,12 +1403,16 @@ class App:
                 raise ValueError(f"Não foi possível ler as dimensões de {name}.") from exc
             if before != _signature(source):
                 raise ValueError("Uma arte mudou durante a leitura; tente novamente.")
-            sources[name] = (source, before)
-            w = requested_width if requested_width is not None else min(info.width_cm, width - 2 * margin)
-            h = w * info.height_cm / info.width_cm
+            size_px, size_cm, box = (info.width_px, info.height_px), (info.width_cm, info.height_cm), None
+            if trim and info.has_alpha:
+                left, top, right, bottom = box = self._content_box(source, before, name)
+                size_cm = (size_cm[0] * (right - left) / size_px[0], size_cm[1] * (bottom - top) / size_px[1])
+                size_px = (right - left, bottom - top)
+            sources[name] = (source, before, box)
+            w = requested_width if requested_width is not None else min(size_cm[0], width - 2 * margin)
+            h = w * size_cm[1] / size_cm[0]
             for copy in range(quantity):
-                items.append(LayoutItem(f"{index}:{copy}", name, "", info.width_px,
-                                        info.height_px, w, h))
+                items.append(LayoutItem(f"{index}:{copy}", name, "", *size_px, w, h))
         packed = nest_layout(items, width, margin, gap, rotate)
         plan = {"items": [item.as_dict() for item in packed], "sheet_width_cm": width,
                 "sheet_height_cm": sheet_height(packed, margin, gap),
@@ -1300,11 +1421,27 @@ class App:
                 "svg": layout_to_svg(packed, width, margin, gap)}
         # A janela do programa não guarda nada entre aberturas: a última folha fica no disco,
         # e o próximo planejamento (também no celular) já começa com o mesmo filme.
-        sheet = {"sheet_width_cm": width, "margin_cm": margin, "gap_cm": gap, "allow_rotation": rotate}
+        sheet = {"sheet_width_cm": width, "margin_cm": margin, "gap_cm": gap, "allow_rotation": rotate, "trim": trim}
         if sheet != self.last_sheet():
             with contextlib.suppress(OSError):
                 write_json_atomic(os.path.join(self.home, LAST_SHEET_FILE), sheet)
         return plan, packed, sources
+
+    def _content_box(self, path, signature, name):
+        """Área com desenho da arte; guarda o resultado, porque encher a folha recalcula várias vezes."""
+        boxes = self.__dict__.setdefault("_content_boxes", {})
+        key = (path, signature)
+        if key not in boxes:
+            try:
+                box = content_box(path)
+            except (OSError, ValueError, MemoryError) as exc:
+                raise ValueError(f"Não foi possível ler {name}.") from exc
+            if box is None:
+                raise ValueError(f"{name} está vazia: não há nada para imprimir nela.")
+            while len(boxes) >= 512:
+                boxes.pop(next(iter(boxes)), None)
+            boxes[key] = box
+        return boxes[key]
 
     def last_sheet(self):
         """Medidas da última folha calculada, ou ``{}`` na primeira vez ou com o arquivo estragado."""
@@ -1314,7 +1451,8 @@ class App:
             values = [sheet[key] for key in ("sheet_width_cm", "margin_cm", "gap_cm")]
             if (all(type(value) in (int, float) and 0 <= value <= 58 for value in values) and values[0] > 0
                     and type(sheet["allow_rotation"]) is bool):
-                return {key: sheet[key] for key in ("sheet_width_cm", "margin_cm", "gap_cm", "allow_rotation")}
+                return {**{key: sheet[key] for key in ("sheet_width_cm", "margin_cm", "gap_cm", "allow_rotation")},
+                        "trim": sheet.get("trim", True) is True}
         except (OSError, ValueError, KeyError, TypeError):
             pass
         return {}
@@ -1827,7 +1965,8 @@ class App:
             _stamp_printed(os.path.join(folder, name))
             size_cm = self._printed_size_cm(os.path.join(folder, name))
             self._report("Impresso (agente)", name, name, *size_cm,
-                         note=self._read_output_note(os.path.join(folder, name)))
+                         note=self._read_output_note(os.path.join(folder, name)),
+                         film_cm=_prt_length_cm(os.path.join(folder, name)))
         return len(confirmed)
 
     def _adopt_orphan_metadata(self, output_folder, printed_folder, name):
@@ -2250,9 +2389,10 @@ class App:
                 metadata_written = True
             except Exception as metadata_error:
                 self.log(f"Aviso: metadados auxiliares nao foram gravados ({type(metadata_error).__name__}).")
+            empty_cm = empty_film_cm(source_preview.image, info)
             thumb = self._thumb(job["id"], path, output_name=os.path.splitext(os.path.basename(out))[0], settings=settings,
                                 prepared=source_preview.take())
-            warnings = art_warnings(info, settings.white_enabled)
+            warnings = art_warnings(info, settings.white_enabled, empty_cm)
             with self.lock:
                 job["thumb"] = thumb
                 job.update(progress=1.0, out=out, size=job_size_summary(info))   # "pronto" só ao liberar a arte
@@ -2707,6 +2847,7 @@ class App:
                 printed_folder = self.s.printed_folder
             size_cm = self._read_output_metadata(f) or (None, None)
             note = self._read_output_note(f)
+            film_cm = _prt_length_cm(f)
             moved = move_unique(f, printed_folder)
             _stamp_printed(moved)
             metadata = f + ".meta.json"
@@ -2718,7 +2859,7 @@ class App:
         self.log(f"Impresso: {os.path.basename(f)}")
         with self.lock:
             self._printed_by_panel.add(os.path.basename(moved))
-        self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm, note=note)
+        self._report("Impresso", os.path.basename(f), os.path.basename(moved), *size_cm, note=note, film_cm=film_cm)
 
     def print_first(self, name):
         """Passa um PRT para a frente da fila: o painel e o agente seguem a ordem de chegada."""
@@ -2751,7 +2892,8 @@ class App:
                 left.append(name)                 # sumiu, mudou de lugar ou está aberto no PrintExp
         return {"done": done, "left": left}
 
-    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None, note="", operator=None):
+    def _report(self, event, name, prt="", width_cm=None, height_cm=None, seconds=None, note="", operator=None,
+                film_cm=None):
         """Registra no relatório mensal; um disco cheio não pode parar a produção.
 
         ``operator``: conta de quem enviou o trabalho; sem ela, a conta logada agora
@@ -2764,6 +2906,21 @@ class App:
                           operator=operator or "")
         except Exception as exc:
             self.log(f"Aviso: relatório não atualizado ({type(exc).__name__}).")
+        if event.startswith("Impresso"):
+            self._use_film(film_cm or height_cm)
+
+    def _use_film(self, height_cm):
+        """Desconta do rolo o que acabou de ser impresso e avisa uma vez quando ele está no fim."""
+        roll = getattr(self, "film_roll", None)
+        if roll is None:
+            return
+        try:
+            used = roll.use(height_cm)
+        except OSError as exc:
+            self.log(f"Aviso: a conta do rolo não foi gravada ({type(exc).__name__}).")
+            return
+        if used and used[0] > ROLL_LOW_M >= used[1]:
+            self.log(f"Aviso: o rolo de filme está no fim: restam {used[1]:.1f} m.".replace(".", ",", 1))
 
     def ink_estimate(self, name):
         """Gotas, cobertura e (com volumes configurados) mL por canal de um PRT da fila."""
@@ -2776,6 +2933,10 @@ class App:
                               ink_price_per_liter=settings.ink_price_per_liter,
                               film_price_per_m2=settings.film_price_per_m2)
         result["name"] = os.path.basename(f)
+        if settings.sale_price_per_m > 0:
+            # Cobra a arte; as margens de cima e de baixo são custo da loja.
+            art_cm = result["film_length_cm"] - (settings.margin_top_in + settings.margin_bottom_in) * 2.54
+            result["sale_value"] = round(max(0.0, art_cm) / 100 * settings.sale_price_per_m, 2)
         return result
 
     def list_printed(self, limit=MAX_PRINTED_HISTORY, query=""):
@@ -3551,6 +3712,9 @@ class H(BaseHTTPRequestHandler):
             offline = settings.offline_mode
             hot_folder = settings.hot_folder
             output_folder = settings.output_folder
+            sale_price, sound_alerts = settings.sale_price_per_m, settings.sound_alerts
+            phone_ok = settings.mobile_enabled
+            icc_ok = bool(settings.icc_path) and not APP.rip.icc_error
             printexp_tcp_ready = bool(settings.printexp_tcp_send and settings.printexp_host)
             brand_path = os.path.join(APP.home, "brand")
             brand_dir = os.path.realpath(brand_path)
@@ -3571,6 +3735,8 @@ class H(BaseHTTPRequestHandler):
                                     queue_preparing=queue_preparing, printexp_tcp=printexp_tcp_ready, disk_low=disk_low,
                                     unsupported=APP.unsupported_files[:20],
                                     hot_subfolders=APP.hot_subfolders[:20], queue_done=APP.queue_done,
+                                    film_roll=APP.film_roll.status(), sale_price=sale_price, sound=sound_alerts,
+                                    first_steps=APP.first_steps.status(icc_ok=icc_ok, phone_ok=phone_ok),
                                     folder_problems=APP.folder_problems, config_notice=APP.config_notice,
                                     ai_providers=getattr(APP,"ai_provider_summary",[]),
                                     account=APP.accounts.current(), accounts=APP.accounts.names(),
@@ -3597,8 +3763,8 @@ class H(BaseHTTPRequestHandler):
         try:
             if by_art:
                 with APP.settings_lock:
-                    price = APP.s.film_price_per_m2
-                body = report.arts_csv(APP.home, day, price).encode("utf-8")
+                    price, sale = APP.s.film_price_per_m2, APP.s.sale_price_per_m
+                body = report.arts_csv(APP.home, day, price, sale).encode("utf-8")
             else:
                 body = (report.month_csv if month else report.day_csv)(APP.home, day).encode("utf-8")
             # Sem ?day= vale o dia do computador do AutoRIP (o mesmo que grava o relatório),
@@ -3625,7 +3791,13 @@ class H(BaseHTTPRequestHandler):
             summary = (report.month_summary(APP.home, month) if month
                        else report.day_summary(APP.home, query.get("day", [time.strftime("%Y-%m-%d")])[0]))
             with APP.settings_lock:
-                price = APP.s.film_price_per_m2
+                price, sale = APP.s.film_price_per_m2, APP.s.sale_price_per_m
+                margins_m = (APP.s.margin_top_in + APP.s.margin_bottom_in) * .0254
+            if sale > 0:
+                summary["sale_value"] = round(summary["film_m"] * sale, 2)
+            # O rolo anda também nas margens de cada PRT; a área (m²) e a cobrança contam só a arte.
+            for counts in (summary, *summary["by_account"].values()):
+                counts["film_m"] = round(counts["film_m"] + counts["printed"] * margins_m, 2)
             if price > 0:
                 summary["film_cost"] = round(summary["film_m2"] * price, 2)
             return self._send(200, summary)
@@ -3826,6 +3998,32 @@ class H(BaseHTTPRequestHandler):
         finally:
             APP._layout_lock.release()
         return self._send(200, result)
+
+    def _post_layout_fill(self, u):
+        if not APP._layout_lock.acquire(blocking=False):
+            return self._send(429, {"error": "Um planejamento está em andamento; aguarde."})
+        try:
+            result = APP.fill_layout(self._json(max_bytes=65536))
+        finally:
+            APP._layout_lock.release()
+        return self._send(200, result)
+
+    def _post_film_roll(self, u):
+        meters = self._json(max_bytes=2048).get("meters")
+        APP.film_roll.set_left(meters)
+        return self._send(200, {"film_roll": APP.film_roll.status()})
+
+    def _post_first_steps_hide(self, u):
+        self._json(max_bytes=2048)
+        APP.first_steps.finish()
+        return self._send(200, {})
+
+    def _post_proof(self, u):
+        self._json(max_bytes=2048)
+        return self._send(202, APP.enqueue_proof())
+
+    def _post_hot_files_bring(self, u):
+        return self._send(200, APP.bring_hot_subfolder(self._json(max_bytes=8192).get("folder")))
 
     def _post_layout_compose(self, u):
         return self._send(202, APP.compose_layout(self._json(max_bytes=64 * 1024)))
@@ -4104,6 +4302,11 @@ class H(BaseHTTPRequestHandler):
         "/api/printexp/check": _post_printexp_network,
         "/api/layout/plan": _post_layout_plan,
         "/api/layout/compose": _post_layout_compose,
+        "/api/layout/fill": _post_layout_fill,
+        "/api/film-roll": _post_film_roll,
+        "/api/first-steps/hide": _post_first_steps_hide,
+        "/api/proof": _post_proof,
+        "/api/hot-files/bring": _post_hot_files_bring,
         "/api/auto": _post_auto,
         "/api/open-folder": _post_open_folder,
         "/api/update/install": _post_update_install,

@@ -201,10 +201,10 @@ def _film(row):
     return width, height
 
 
-ARTS_HEADER = ("Arte", "Observação", "Impressões", "Metros de filme", "Filme (m²)", "Custo do filme (R$)")
+ARTS_HEADER = ("Arte", "Observação", "Impressões", "Metros de filme", "Filme (m²)", "Custo do filme (R$)", "Valor a cobrar (R$)")
 
 
-def arts_csv(home, period, price_per_m2=0.0):
+def arts_csv(home, period, price_per_m2=0.0, sale_per_m=0.0):
     """Quanto filme cada arte gastou no mês ``AAAA-MM`` ou no dia, para cobrar o cliente.
 
     Conta só o que foi impresso; reimpressões entram porque também gastam filme."""
@@ -224,8 +224,29 @@ def arts_csv(home, period, price_per_m2=0.0):
     writer.writerow(ARTS_HEADER)
     for (name, note), (count, meters, area) in sorted(arts.items(), key=lambda item: (-item[1][2], item[0])):
         writer.writerow((name, note, count, _number(meters), _number(area),
-                         _number(area * price_per_m2) if price_per_m2 > 0 else ""))
+                         _number(area * price_per_m2) if price_per_m2 > 0 else "",
+                         _number(meters * sale_per_m) if sale_per_m > 0 else ""))
     return "\ufeff" + out.getvalue()
+
+
+def seen(home):
+    """(já houve RIP, já houve impressão) em qualquer mês do relatório."""
+    try:
+        names = sorted((name for name in os.listdir(_folder(home)) if re.fullmatch(r"\d{4}-\d{2}\.csv", name)), reverse=True)
+    except OSError:
+        return False, False
+    rip = printed = False
+    for name in names:
+        try:
+            with open(os.path.join(_folder(home), name), "rb") as source:
+                raw = source.read(CSV_MAX_READ_BYTES)
+        except OSError:
+            continue
+        printed = printed or b";Impresso" in raw
+        rip = rip or printed or b";RIP;" in raw
+        if printed:
+            break
+    return rip, printed
 
 
 def month_summary(home, month):

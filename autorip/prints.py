@@ -101,6 +101,7 @@ class PrintCatalog:
                     item = dict(name=entry.name, mb=round(info.st_size / 1048576, 1),
                                 mtime=int(info.st_mtime), width_cm=round(width, 2),
                                 height_cm=round(height, 2),
+                                film_cm=round(header["n_rows"] / header["dpi_y"] * 2.54, 2),
                                 thumb="/api/thumb?" + urlencode({"name": stem, "v": version}))
                     # Preserve nanossegundos para o FIFO e desempate por nome estável.
                     result.append((info.st_mtime_ns, entry.name.casefold(), entry.name, item))

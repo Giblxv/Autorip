@@ -1,8 +1,8 @@
 /* Planejamento explícito: não participa do polling ou da fila de RIP. */
 let sheetVersion=0,sheetLoadRequest=0,sheetComputeRequest=0,sheetPlan=null,sheetObjectURL=null;
 let sheetLoading=false,sheetComputing=false;
-function sheetButtons(){document.getElementById("sheetCompute").disabled=sheetLoading||sheetComputing;document.getElementById("sheetRefresh").disabled=sheetLoading||sheetComputing;document.getElementById("sheetSend").disabled=sheetComputing}
-function sheetRequest(items){return{items,sheet_width_cm:Number(document.getElementById("sheetWidth").value),margin_cm:Number(document.getElementById("sheetMargin").value),gap_cm:Number(document.getElementById("sheetGap").value),allow_rotation:document.getElementById("sheetRotate").checked}}
+function sheetButtons(){document.getElementById("sheetCompute").disabled=sheetLoading||sheetComputing;document.getElementById("sheetRefresh").disabled=sheetLoading||sheetComputing;document.getElementById("sheetFillButton").disabled=sheetLoading||sheetComputing;document.getElementById("sheetSend").disabled=sheetComputing}
+function sheetRequest(items){return{items,sheet_width_cm:Number(document.getElementById("sheetWidth").value),margin_cm:Number(document.getElementById("sheetMargin").value),gap_cm:Number(document.getElementById("sheetGap").value),allow_rotation:document.getElementById("sheetRotate").checked,trim:document.getElementById("sheetTrim").checked}}
 
 function invalidateSheetPlan(){
  sheetVersion++;sheetPlan=null;
@@ -31,7 +31,7 @@ function sheetSelection(){
 async function restoreSheet(){
  const r=await api("/api/layout/last");if(r.stale||!r.ok||!r.d.sheet_width_cm)return;
  for(const [id,value] of [["sheetWidth",r.d.sheet_width_cm],["sheetMargin",r.d.margin_cm],["sheetGap",r.d.gap_cm]])document.getElementById(id).value=value;
- document.getElementById("sheetRotate").checked=r.d.allow_rotation;
+ document.getElementById("sheetRotate").checked=r.d.allow_rotation;document.getElementById("sheetTrim").checked=r.d.trim;
 }
 function markSheetRows(wanted){
  for(const row of document.getElementById("sheetSources").children)if(wanted(row.dataset.name))row.querySelector("input[type=checkbox]").checked=true;
@@ -68,7 +68,7 @@ async function loadSheetSources(){
  }finally{if(request===sheetLoadRequest){sheetLoading=false;sheetButtons()}}
 }
 async function computeSheetPlan(event){
- event.preventDefault();if(sheetLoading||sheetComputing)return;const items=sheetSelection();
+ event?.preventDefault();if(sheetLoading||sheetComputing)return;const items=sheetSelection();
  if(!items.length){document.getElementById("sheetMessage").textContent="Selecione pelo menos uma arte.";return}
  const request=++sheetComputeRequest;invalidateSheetPlan();const version=sheetVersion;
  sheetComputing=true;sheetButtons();
@@ -81,25 +81,42 @@ async function computeSheetPlan(event){
   const preview=document.getElementById("sheetPreview");preview.src=sheetObjectURL;preview.hidden=false;
   const svg=document.getElementById("sheetSvg");svg.href=sheetObjectURL;svg.hidden=false;document.getElementById("sheetJson").hidden=false;document.getElementById("sheetCompose").hidden=false;
   const number=value=>Number(value).toLocaleString("pt-BR",{maximumFractionDigits:2});
-  document.getElementById("sheetSummary").textContent=`Folha: ${number(r.d.sheet_width_cm)} × ${number(r.d.sheet_height_cm)} cm · Aproveitamento: ${number(r.d.utilization*100)}% · ${r.d.items.length} peças`;
+  document.getElementById("sheetSummary").textContent=`Folha: ${number(r.d.sheet_width_cm)} × ${number(r.d.sheet_height_cm)} cm · Aproveitamento: ${number(r.d.utilization*100)}% · ${r.d.items.length} peças`+(salePrice>0?` · A cobrar: ${reais(r.d.sheet_height_cm/100*salePrice)}`:"");
   document.getElementById("sheetMessage").textContent="Planejamento pronto. Confira o desenho e monte a folha.";
  }finally{if(request===sheetComputeRequest){sheetComputing=false;sheetButtons()}}
+}
+// O "metro" que a loja vende: repete o conjunto marcado até completar o comprimento.
+async function fillSheet(){
+ if(sheetLoading||sheetComputing)return;const items=sheetSelection(),message=document.getElementById("sheetMessage"),fill=Number(document.getElementById("sheetFill").value);
+ if(!items.length){message.textContent="Marque pelo menos uma arte para encher a folha.";return}
+ if(!(fill>=1&&fill<=3000)){message.textContent="Informe até quantos centímetros de rolo encher (1 metro = 100).";return}
+ const request=++sheetComputeRequest;invalidateSheetPlan();const version=sheetVersion;sheetComputing=true;sheetButtons();message.textContent="Vendo quantas cabem…";let times=0;
+ try{
+  const r=await api("/api/layout/fill",{method:"POST",body:JSON.stringify({...sheetRequest(items),fill_cm:fill})});
+  if(r.stale||r.session!==token||request!==sheetComputeRequest||version!==sheetVersion||!document.getElementById("sheetDlg").open)return;
+  if(!r.ok){message.textContent=r.d.error||"Não foi possível encher a folha.";return}
+  times=r.d.times;for(const row of document.getElementById("sheetSources").children)if(row.querySelector("input[type=checkbox]").checked){const input=row.querySelector(".sheet-quantity");input.value=Number(input.value)*times}
+  document.getElementById("sheetSources").dispatchEvent(new Event("input",{bubbles:true}));
+ }finally{if(request===sheetComputeRequest){sheetComputing=false;sheetButtons()}}
+ if(times)await computeSheetPlan();
 }
 async function composeSheet(){
  if(!sheetPlan||sheetComputing)return;
  const message=document.getElementById("sheetMessage"),items=sheetSelection(),archive=document.getElementById("sheetArchive").checked;
  sheetComputing=true;sheetButtons();message.textContent="Montando a folha… pode levar um minuto em folhas compridas.";
  try{
-  const r=await api("/api/layout/compose",{method:"POST",body:JSON.stringify({...sheetRequest(items),archive})});
+  const r=await api("/api/layout/compose",{method:"POST",body:JSON.stringify({...sheetRequest(items),archive,note:document.getElementById("sheetNote").value.trim()})});
   if(r.stale||r.session!==token)return;
   if(!r.ok){message.textContent=r.d.error||"Não foi possível montar a folha.";return}
   notify(`${r.d.name} entrou na fila de RIP: ${r.d.pieces} ${r.d.pieces===1?"peça":"peças"} a ${r.d.dpi} dpi.`+(r.d.left.length?` Não consegui tirar da pasta: ${r.d.left.join(", ")}.`:""));
-  document.getElementById("sheetDlg").close();pollHotFiles(true);poll(true);
+  document.getElementById("sheetNote").value="";document.getElementById("sheetDlg").close();pollHotFiles(true);poll(true);
  }finally{sheetComputing=false;sheetButtons()}
 }
 function initSheetPlanner(){
  document.getElementById("sheetAll").addEventListener("click",()=>markSheetRows(()=>true));
  document.getElementById("sheetSend").addEventListener("click",composeSheet);
+ document.getElementById("sheetFillButton").addEventListener("click",fillSheet);
+ for(const id of ["sheetFill","sheetNote"])document.getElementById(id).addEventListener("input",event=>event.stopPropagation());
  document.getElementById("sheetForm").addEventListener("submit",computeSheetPlan);
  document.getElementById("sheetRefresh").addEventListener("click",loadSheetSources);
  document.getElementById("sheetForm").addEventListener("input",event=>{

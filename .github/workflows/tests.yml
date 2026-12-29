@@ -41,6 +41,39 @@ jobs:
       - name: Executar regressões
         run: python -m pytest -q
 
+  painel:
+    name: Painel no navegador (computador e celular)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Baixar repositório
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Configurar Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Instalar dependências de teste
+        run: python -m pip install -r requirements-dev.txt
+      - name: Instalar o navegador
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/panel-browser" playwright@1.66.1
+          "$RUNNER_TEMP/panel-browser/node_modules/.bin/playwright" install --with-deps chromium
+      # Um erro de escrita na tela deixa o painel inteiro parado e o pytest não abre a tela.
+      - name: Abrir cada tela do painel e usar
+        env:
+          AUTORIP_PLAYWRIGHT_MODULE: ${{ runner.temp }}/panel-browser/node_modules/playwright
+        run: |
+          failed=0
+          for script in tools/smoke_*.cjs; do
+            echo "::group::$script"
+            timeout 240 node "$script" "$RUNNER_TEMP/$(basename "$script" .cjs)" || { failed=1; echo "::error::$script falhou"; }
+            echo "::endgroup::"
+          done
+          exit $failed
+
   regressao-15x:
     name: Regressão 15x ${{ matrix.os }} / Python 3.12
     if: github.event_name == 'workflow_dispatch' && inputs.regression_15x

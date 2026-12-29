@@ -57,6 +57,8 @@ class Settings:
     icc_path: str = ""                 # perfil ICC CMYK
     intent: int = 1                    # 0 perceptual, 1 relativo, 2 saturacao, 3 absoluto
     black_point_comp: bool = True
+    # Sem perfil ICC: usa tinta preta nos tons escuros em vez de C+M+Y (o perfil, quando há, já decide isso).
+    generic_black: bool = False
     channel_order: list = field(default_factory=lambda: ["K", "C", "M", "Y"])
     dpi_x: int = 720
     dpi_y: int = 2400
@@ -116,6 +118,8 @@ class Settings:
     # Preços para o custo estimado do 💧 (0 = não mostrar custo).
     ink_price_per_liter: float = 0.0
     film_price_per_m2: float = 0.0
+    # Quanto a loja cobra pelo metro de rolo (0 = não mostrar o valor a cobrar).
+    sale_price_per_m: float = 0.0
     # Atalho (.lnk) ou PrintExp.exe já existente, aberto pela aba "PrintExp" com
     # os parâmetros salvos dele. Vazio: procura um atalho "PrintExp" na Área de
     # Trabalho e no menu Iniciar.
@@ -163,6 +167,8 @@ class Settings:
     # Segura cada trabalho novo como pausado até o operador liberar (ativação
     # manual, como a caixa Active do neoStampa). Desligado: processa ao chegar.
     hold_new_jobs: bool = False
+    # Som no painel quando a fila termina ou uma arte dá erro.
+    sound_alerts: bool = False
     # Com hold_new_jobs: libera sozinho, uma vez por dia, os trabalhos segurados
     # neste horário ("HH:MM", hora local). Vazio: só pelo botão.
     hold_release_time: str = ""
@@ -198,7 +204,7 @@ class Settings:
             if value < minimum or value > maximum:
                 raise ValueError(f"Configuracao invalida: {name} precisa estar entre {minimum} e {maximum}.")
 
-        for name in ("black_point_comp", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate", "printexp_tcp_send", "hold_new_jobs"):
+        for name in ("black_point_comp", "generic_black", "mirror", "white_enabled", "offline_mode", "label_enabled", "auto_mode", "auto_update", "mobile_enabled", "experimental_fast_rip", "channel_screens", "legacy_edges", "auto_rotate", "printexp_tcp_send", "hold_new_jobs", "sound_alerts"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"Configuracao invalida: {name} precisa ser verdadeiro ou falso.")
 
@@ -228,6 +234,7 @@ class Settings:
             number(name, 0, 200)
         number("ink_price_per_liter", 0, 1_000_000)
         number("film_price_per_m2", 0, 1_000_000)
+        number("sale_price_per_m", 0, 1_000_000)
         number("printed_retention_days", 0, 3650, integer=True)
         number("white_choke_mm", 0, 2)
         number("small_drop_ratio", 0.05, 0.95)

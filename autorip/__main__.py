@@ -28,6 +28,8 @@ def _settings_fingerprint(s):
     settings = {name: getattr(s, name) for name in fields}
     if getattr(s, "label_color", "K") != "K":
         settings["label_color"] = s.label_color   # padrão fora: diários antigos continuam válidos
+    if getattr(s, "generic_black", False):
+        settings["generic_black"] = True
     if s.icc_path:
         try:
             settings["icc_sha256"] = file_sha256(s.icc_path)

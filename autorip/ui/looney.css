@@ -222,3 +222,12 @@ main>section>.card:nth-child(n+3){--d:200ms}main>section:nth-child(2)>.card:nth-
 .sheet-compose{display:grid;gap:12px;justify-items:start;margin:14px 0}.sheet-compose[hidden]{display:none}
 #pqAll{margin-bottom:10px}
 #uploadSelection small{display:block;font-size:13px;color:var(--muted)}#uploadSelection .upload-warning{font-weight:700;color:#fbbf24}
+
+.first-steps { margin-bottom: 24px; }
+.first-steps ol { margin: 0; padding-left: 1.4em; display: grid; gap: 12px; }
+.first-steps li small { display: block; margin: 2px 0 6px; font: 14px/1.45 sans-serif; }
+.first-steps li.ok { opacity: .7; }
+.roll-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; font: 15px/1.4 sans-serif; }
+.roll-line .warn { color: var(--y); font-weight: 700; }
+.sheet-extra { align-items: end; margin-top: 12px; }
+main > section > .first-steps { animation-delay: 0s; }

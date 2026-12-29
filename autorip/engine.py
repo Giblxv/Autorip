@@ -328,6 +328,22 @@ class _CmykSource:
 
 
 CMYK_SOURCE_ROWS = 256
+# Conversão sem perfil: até o meio-tom só C+M+Y; daí ao preto a tinta preta assume, e o preto puro é só K.
+_BLACK_START = 96
+_BLACK_SHARE = np.array([0 if level <= _BLACK_START else
+                         round(255 * ((level - _BLACK_START) / (255 - _BLACK_START)) ** 1.4)
+                         for level in range(256)], dtype=np.uint8)
+
+
+def _split_black(cmyk):
+    """Troca a parte neutra e escura de C+M+Y por tinta preta; ``cmyk`` é uint8 (..., 4) sem preto."""
+    out = np.array(cmyk, dtype=np.uint8)
+    black = _BLACK_SHARE[out[..., :3].min(axis=-1)]
+    out[..., :3] -= black[..., None]
+    out[..., 3] = black
+    return out
+
+
 
 
 def _same_volume(first, second):
@@ -705,6 +721,10 @@ class Rip:
 
     _builtin_load_source = _load_source
 
+    @property
+    def _generic_black(self):
+        return self.transform is None and getattr(self.s, "generic_black", False)
+
     def _builtin_color_path(self):
         """Só o caminho nativo pode trocar a ordem ICC/reamostragem (testes e extensões não)."""
         return (getattr(self._to_cmyk, "__func__", None) is Rip._builtin_to_cmyk
@@ -734,6 +754,8 @@ class Rip:
                          else piece.convert("CMYK"))
                 with color:
                     values = np.asarray(color)
+                    if self._generic_black:
+                        values = _split_black(values)
             if alpha_arr is None:
                 out[start:end] = values
             else:
@@ -923,6 +945,8 @@ class Rip:
             c = ImageCms.applyTransform(rgb, self.transform)
         else:
             c = rgb.convert("CMYK")
+            if self._generic_black:
+                c = Image.fromarray(_split_black(np.asarray(c)), "CMYK")
         if c.width * c.height >= 512 * 1024:
             # Converta os bytes e divida em uma unica saida float32 privada.
             a = np.divide(np.asarray(c), np.float32(255), dtype=np.float32)
@@ -1079,6 +1103,8 @@ class Rip:
 
     def _opaque_color_rows(self, rgb, ranks, alpha=None):
         raw = _image_array(rgb, "CMYK", self.transform)
+        if self._generic_black:
+            raw = _split_black(raw)
         limits = tuple(self.s.ink_limit.get(key, 100) / 100.0 for key in "CMYK")
         curve = self.s.ink_curve if ink_curves.curve(self.s.ink_curve) is not None else None
         ratio = self.s.small_drop_ratio

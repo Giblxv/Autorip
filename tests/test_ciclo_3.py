@@ -124,9 +124,9 @@ def test_filme_por_arte_para_cobrar(tmp_path):
     report.record(home, "Impresso", "logo.PRT", "logo.PRT", 58, 20, now=now)
     report.record(home, "RIP", "outra.png", "outra.PRT", 58, 90, now=now)
     lines = report.arts_csv(home, "2026-12", 20).lstrip("\ufeff").splitlines()
-    assert lines[1:] == ["camisa;Ana;2;2,00;1,00;20,00", "logo;;1;0,20;0,12;2,32"]
+    assert lines[1:] == ["camisa;Ana;2;2,00;1,00;20,00;", "logo;;1;0,20;0,12;2,32;"]
     assert report.arts_csv(home, "2026-12-07").count("\n") == 1
-    assert report.arts_csv(home, "2026-12-08").splitlines()[1] == "camisa;Ana;2;2,00;1,00;"
+    assert report.arts_csv(home, "2026-12-08").splitlines()[1] == "camisa;Ana;2;2,00;1,00;;"
     with pytest.raises(ValueError):
         report.arts_csv(home, "../segredo")
 
@@ -149,7 +149,7 @@ def test_proximo_planejamento_comeca_com_o_mesmo_filme(idle_app):
     Image.new("RGB", (300, 300)).save(os.path.join(app.s.hot_folder, "a.png"), dpi=(300, 300))
     assert app.last_sheet() == {}
     app.plan_layout({"items": [{"name": "a.png"}], "sheet_width_cm": 30, "margin_cm": 0, "gap_cm": .5, "allow_rotation": True})
-    expected = {"sheet_width_cm": 30, "margin_cm": 0, "gap_cm": .5, "allow_rotation": True}
+    expected = {"sheet_width_cm": 30, "margin_cm": 0, "gap_cm": .5, "allow_rotation": True, "trim": False}
     assert app.last_sheet() == expected
     path = os.path.join(app.home, server.LAST_SHEET_FILE)
     for broken in ("", "[]", '{"sheet_width_cm": "30"}', '{"sheet_width_cm": 0, "margin_cm": 0, "gap_cm": 0, "allow_rotation": true}'):
