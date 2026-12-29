@@ -1,6 +1,7 @@
 /* Looney Psychedelic: presentation only; the panel uses the existing APIs. */
 :root{color-scheme:dark;--c:#00f5d4;--m:#ff2a85;--y:#ffe600;--l:#39ff14;--v:#a78bfa;--k:#05020a;--paper:#0d071a;--surface:#180e2e;--raised:#241545;--text:#fffdf7;--muted:#cbbbe8;--line:#655080;font-family:"Segoe UI Variable","Segoe UI","Trebuchet MS",sans-serif}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html{background:radial-gradient(ellipse at 0 0,#291346,transparent 60%),var(--paper)}
 body{margin:0;min-height:100vh;color:var(--text);font:15px/1.5 "Segoe UI Variable","Segoe UI","Trebuchet MS",sans-serif}
 .skip-link{position:fixed;top:10px;left:12px;z-index:120;transform:translateY(-180%);padding:10px 16px;border:2px solid var(--c);border-radius:10px;background:var(--y);color:var(--k);font-weight:800;box-shadow:4px 4px 0 var(--k);transition:transform .12s ease}
@@ -272,3 +273,5 @@ main > section > .first-steps { animation-delay: 0s; }
 #artForm select { max-width: 100%; min-height: 40px; }
 #artForm small { display: block; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
 @media (max-width: 720px) { .art-grid { grid-template-columns: minmax(0, 1fr); } .hot-file { flex-wrap: wrap; } .hot-file .hot-name { flex-basis: 100%; } }
+#uploadDlg #uploadClearBox { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; }
+#uploadClearBox input { flex: none; margin-top: 3px; }

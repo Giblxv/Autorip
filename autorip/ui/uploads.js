@@ -23,7 +23,7 @@ function uploadResponse(path,options,headers,signal,keepAlive){
 }
 
 function uploadControls(){
- $("pickUploadFiles").disabled=$("pickUploadPhotos").disabled=$("uploadWidth").disabled=$("uploadNote").disabled=uploadRunning;
+ $("pickUploadFiles").disabled=$("pickUploadPhotos").disabled=$("uploadWidth").disabled=$("uploadNote").disabled=$("uploadClear").disabled=uploadRunning;
  $("sendUpload").disabled=$("keepUpload").disabled=uploadRunning||!uploadFiles.length;
 }
 // Lê só o cabeçalho do PNG ou do JPEG: tamanho, DPI e se há transparência, sem abrir a imagem inteira.
@@ -60,14 +60,17 @@ function showArtInfo(file,row){
  const paint=art=>{if(!art||!row.isConnected)return;const info=describeArt(art,Number($("uploadWidth").value));row.querySelectorAll("small").forEach(node=>node.remove());
   for(const [text,name] of [[info.size,"upload-size"],...info.warnings.map(text=>["⚠ "+text,"upload-warning"])]){const node=document.createElement("small");node.className=name;node.textContent=text;row.append(node)}};
  if(artHeaders.has(file)){paint(artHeaders.get(file));return}
- readArtHeader(file).catch(()=>null).then(art=>{artHeaders.set(file,art);paint(art)});
+ readArtHeader(file).catch(()=>null).then(art=>{artHeaders.set(file,art);paint(art);showClear()});
 }
+// Tirar o fundo só aparece quando alguma arte escolhida não tem transparência, e vale só para elas.
+function showClear(){const n=uploadFiles.filter(file=>artHeaders.get(file)?.opaque).length;$("uploadClearBox").hidden=!n;if(!n)$("uploadClear").checked=false;
+ $("uploadClearText").textContent=`Tirar o fundo de uma cor só ${n===uploadFiles.length?(n===1?"desta arte":"destas artes"):n===1?"da arte sem transparência":`das ${n} artes sem transparência`}. Se o fundo tiver desenho, a arte não entra e o motivo aparece aqui.`}
 function renderUploadSelection(){
  const list=$("uploadSelection");list.replaceChildren();
  for(const file of uploadFiles.slice(0,100)){const row=document.createElement("li");row.textContent=file.name+" · "+humanSize(file.size);list.append(row);showArtInfo(file,row)}
  const bytes=uploadFiles.reduce((sum,file)=>sum+file.size,0);
  $("uploadSummary").textContent=uploadFiles.length?`${uploadFiles.length} arquivo(s) · ${humanSize(bytes)}`+(uploadFiles.length>100?" · exibindo os primeiros 100":""):"";
- uploadControls();
+ uploadControls();showClear();
 }
 window.resetUploads=()=>{
  uploadEpoch++;uploadController?.abort();uploadController=null;uploadRunning=false;uploadFiles=[];window.pendingUploadOpen=false;
@@ -111,7 +114,7 @@ async function sendSelectedUploads(keep=false){
  const keptNames=[];
  if(uploadRunning||!uploadFiles.length)return;
  if(!token){openUpload();return}
- const width=$("uploadWidth").value,note=($("uploadNote")?.value||"").trim();
+ const width=$("uploadWidth").value,clear=$("uploadClear").checked,note=($("uploadNote")?.value||"").trim();
  if(width&&(!Number.isFinite(Number(width))||Number(width)<=0||Number(width)>300)){$("uploadStatus").textContent="Informe uma largura maior que zero e até 300 cm.";return}
  const session=token,epoch=++uploadEpoch,batch=[...uploadFiles],total=batch.reduce((sum,file)=>sum+file.size,0);
  const current=()=>!appClosed&&token===session&&epoch===uploadEpoch;
@@ -122,7 +125,7 @@ async function sendSelectedUploads(keep=false){
   for(const file of batch){
    if(!current())return;
    $("uploadStatus").textContent=`Enviando ${done+1}/${batch.length}: ${file.name}`;
-   const r=await api(`/api/upload?name=${encodeURIComponent(file.name)}&width=${encodeURIComponent(width)}${note?`&note=${encodeURIComponent(note)}`:""}${keep?"&keep=1":""}`,{
+   const r=await api(`/api/upload?name=${encodeURIComponent(file.name)}&width=${encodeURIComponent(width)}${note?`&note=${encodeURIComponent(note)}`:""}${keep?"&keep=1":""}${clear&&artHeaders.get(file)?.opaque?"&clear=1":""}`,{
     method:"POST",body:file,signal:uploadController.signal,
     onUploadProgress:event=>{if(!current())return;const loaded=Math.min(event.loaded,file.size);$("uploadProgress").value=(bytes+loaded)/total;
      $("uploadStatus").textContent=loaded>=file.size?`Validando ${done+1}/${batch.length} e adicionando à fila: ${file.name}`:

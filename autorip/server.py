@@ -336,7 +336,7 @@ def art_warnings(info, white=True, empty_cm=0.0):
 
 
 # Cópias pela metade do próprio programa: PRT em gravação, folha, refazer, reimpressão, publicação e anexo.
-_LEFTOVER = re.compile(r"\.(?:.+\.prt|folha|redo|reprint|publish|move|trello)\.[a-z0-9_]{8}\.part", re.IGNORECASE)
+_LEFTOVER = re.compile(r"\.(?:.+\.prt|folha|redo|reprint|publish|move|trello|prova|ajuste)\.[a-z0-9_]{8}\.part", re.IGNORECASE)
 
 
 def remove_leftovers(settings):
@@ -990,7 +990,7 @@ class App:
         self.log(f"Arte guardada na pasta de entrada: {kept}")
         return {"kept": kept}
 
-    def receive_upload(self, handler, name, width_value, note_value="", keep=False):
+    def receive_upload(self, handler, name, width_value, note_value="", keep=False, clear=False):
         width = _parse_width_cm(width_value)
         note = _clean_note(note_value)
         raw_length = handler.headers.get("Content-Length", "0")
@@ -1006,6 +1006,8 @@ class App:
                 raise InsufficientStorageError("Espaco livre insuficiente; mantenha ao menos 128 MiB de reserva para o RIP.")
             folder = os.path.join(self.inbox, secrets.token_hex(12))
             os.makedirs(folder, mode=0o700, exist_ok=False)
+            if clear:
+                name = os.path.splitext(name)[0] + ".png"
             path = os.path.join(folder, safe_filename(name))
             temporary = os.path.join(folder, ".upload.part")
             request_path = path + ".request.json"
@@ -1019,6 +1021,17 @@ class App:
                     if message is None:
                         raise
                     raise ValueError(message) from exc   # o painel já mostra o nome do arquivo
+                if clear:
+                    cleared = os.path.join(folder, ".fundo.part")
+                    try:
+                        with self.art_lock, open(cleared, "wb") as target:
+                            art_tools.save(temporary, target, art_tools.options({"background": True}))
+                            target.flush()
+                            os.fsync(target.fileno())
+                        os.replace(cleared, temporary)
+                    finally:
+                        with contextlib.suppress(OSError):
+                            os.remove(cleared)
                 if keep:
                     os.replace(temporary, path)
                     kept = self._keep_in_hot_folder(path, name)
@@ -2051,8 +2064,14 @@ class App:
 
     def preview_art(self, name, where, chosen=None):
         source = self._adjustable_art(name, where)
+        info = os.stat(source)
+        key = (source, info.st_size, info.st_mtime_ns)
         with self.art_lock, io.BytesIO() as output:
-            art_tools.preview(source, output, chosen)
+            # Cada opção marcada pede outra prévia: abrir de novo uma arte grande levaria segundos.
+            cached = self.__dict__.get("_art_preview", (None, None))
+            pixels = cached[1] if cached[0] == key else art_tools.reduced(source)
+            self._art_preview = (key, pixels)
+            art_tools.preview(pixels, output, chosen)
             return output.getvalue()
 
     def adjust_art(self, name, where, chosen):
@@ -2098,8 +2117,13 @@ class App:
         self._backup_check_at = clock + BACKUP_CHECK_SECONDS
         with self.settings_lock:
             folder = self.s.backup_folder
-        if not folder:
-            return
+        if folder:
+            # Em separado: pasta de rede fora do ar demora a responder e não pode segurar a entrada de artes.
+            thread = threading.Thread(target=self._save_backup, args=(folder,), name="autorip-backup", daemon=True)
+            thread.start()
+            return thread
+
+    def _save_backup(self, folder):
         try:
             saved = backup.weekly(folder, self.home, self.backup_settings(), __version__)
         except OSError as exc:
@@ -2659,7 +2683,7 @@ class App:
             self.log("Entrada pelo Trello: voltou a funcionar.")
 
     def _trello_loop(self):
-        seen = set()
+        seen, said = set(), ""
         stop_event = self._integration_stop_event
         try:
             while not stop_event.is_set():
@@ -2671,7 +2695,13 @@ class App:
                         integrations.outbox_flush(settings, self.home, self.log, offline_check=offline_check)
                         if integrations.trello_ready(settings):
                             self._pull_trello(settings, seen, offline_check)
-                except Exception as e: self.log(f"Integrações: falhou ({type(e).__name__})")
+                    said = ""
+                except Exception as e:
+                    # Um problema que não passa (registro danificado) aparece uma vez, não a cada 10 segundos.
+                    text = f"Integrações: {e}" if type(e) is ValueError else f"Integrações: falhou ({type(e).__name__})"
+                    if text != said:
+                        self.log(text)
+                    said = text
                 with self.settings_lock:
                     poll_seconds = self.s.poll_seconds
                 stop_event.wait(max(10, poll_seconds * 5))
@@ -4545,7 +4575,7 @@ class H(BaseHTTPRequestHandler):
         if not name.lower().endswith(EXTS):
             return self._send(400, {"error": "formato não suportado"})
         job = APP.receive_upload(self, name, q.get("width", [""])[0], q.get("note", [""])[0],
-                                 keep=q.get("keep", [""])[0] == "1")
+                                 keep=q.get("keep", [""])[0] == "1", clear=q.get("clear", [""])[0] == "1")
         return self._send(202, job)
 
     def _post_login(self, u):

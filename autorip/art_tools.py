@@ -143,9 +143,14 @@ def apply(pixels, chosen):
     return trim(pixels) if chosen["trim"] else pixels
 
 
-def preview(path, target, chosen=None):
-    """PNG pequeno do antes (sem ``chosen``) ou do depois."""
-    pixels, _, _ = _load(path, PREVIEW_SIDE)
+def reduced(path):
+    """Versão pequena da arte, para as prévias."""
+    return _load(path, PREVIEW_SIDE)[0]
+
+
+def preview(pixels, target, chosen=None):
+    """PNG pequeno do antes (sem ``chosen``) ou do depois; ``pixels`` vem de ``reduced`` e não muda."""
+    pixels = pixels.copy()
     Image.fromarray(apply(pixels, chosen) if chosen else pixels).save(target, format="PNG", compress_level=1)
 
 

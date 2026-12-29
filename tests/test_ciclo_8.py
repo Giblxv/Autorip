@@ -93,11 +93,12 @@ def test_app_copies_without_secrets_and_warns_once(app, tmp_path, monkeypatch):
     app.s.backup_folder = str(tmp_path / "pendrive")
     for _ in range(3):
         app._backup_check_at = 0.0
-        app._weekly_backup()
+        app._weekly_backup().join()
     assert [text.startswith("AVISO: a cópia de segurança não foi feita") for text in said] == [True]
     os.mkdir(app.s.backup_folder)
     app._backup_check_at = 0.0
-    app._weekly_backup()
+    app._weekly_backup().join()
+    assert app._weekly_backup() is None                              # só confere de novo daqui a uma hora
     assert said[-1].startswith("Cópia de segurança da semana") and len(os.listdir(app.s.backup_folder)) == 1
     with zipfile.ZipFile(os.path.join(app.s.backup_folder, os.listdir(app.s.backup_folder)[0])) as package:
         assert "SEGREDO" not in "".join(package.read(name).decode("utf-8", "replace") for name in package.namelist())
