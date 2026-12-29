@@ -80,3 +80,17 @@ async function loadCustomers(month){const request=++customersRequest,day=$("repo
  $("customersList").replaceChildren(...list.map(c=>{const li=document.createElement("li"),name=document.createElement("strong"),text=document.createElement("small");name.textContent=c.name||"Sem observação";
   text.textContent=`${c.arts.length} ${c.arts.length===1?"arte":"artes"}, ${c.prints} ${c.prints===1?"impressão":"impressões"}, ${c.meters.toLocaleString("pt-BR",{maximumFractionDigits:2})} m${c.value!=null?`, ${reais(c.value)}`:""}`;li.append(name,text);
   if(c.name){const copy=pickButton("📋 Copiar aviso de pedido pronto",async b=>{const label=b.textContent;b.textContent=await copyText(customerMessage(c))?"✓ Copiado":"Não deu para copiar";setTimeout(()=>{b.textContent=label},2500)});li.append(copy)}return li}))}
+
+// Ajustar arte: a prévia vem do mesmo código que grava o arquivo final.
+let artShown=null,artRequest=0,artUrl="";
+function artButton(name,where){const b=pickButton("🪄 Ajustar",()=>openArt(name,where));b.dataset.action="adjust";b.title="Tirar o fundo, tirar o preto ou cortar a sobra";b.setAttribute("aria-label","Ajustar "+name);return b}
+function artChoice(){return{background:$("artBackground").checked,inside:$("artInside").checked,tolerance:$("artTolerance").value,black:$("artBlack").value,trim:$("artTrim").checked}}
+function openArt(name,where){if(!token){openCfg();return}artShown={name,where};$("artForm").reset();$("artName").textContent=name;$("artImage").hidden=true;document.querySelector("[name=artCloth]").checked=true;artCloth();$("artDlg").showModal();previewArt()}
+function artCloth(){$("artCloth").style.background=document.querySelector("[name=artCloth]:checked").value}
+async function previewArt(){const request=++artRequest,choice=artChoice(),any=choice.background||choice.black||choice.trim;$("artTolerance").disabled=$("artInside").disabled=!choice.background;$("artSave").disabled=!any;$("artMsg").textContent="Preparando a prévia…";
+ let r;try{r=await fetch("/api/art/preview",{method:"POST",headers:{"X-Token":token,"Content-Type":"application/json"},body:JSON.stringify({...artShown,...choice,after:Boolean(any)})})}catch(e){if(request===artRequest)$("artMsg").textContent="Sem resposta do AutoRIP.";return}
+ if(request!==artRequest)return;if(!r.ok){const d=await r.json().catch(()=>({}));if(request!==artRequest)return;$("artMsg").textContent="⚠ "+(d.error||"Não foi possível mostrar a prévia.");$("artSave").disabled=true;return}
+ const blob=await r.blob();if(request!==artRequest)return;if(artUrl)URL.revokeObjectURL(artUrl);artUrl=URL.createObjectURL(blob);const image=$("artImage");image.src=artUrl;image.alt="Prévia de "+artShown.name;image.hidden=false;$("artMsg").textContent=choice.black?"Confira no tecido preto: tem que parecer igual.":"Confira as bordas antes de guardar."}
+async function saveArt(){const button=$("artSave"),label=button.textContent;button.disabled=true;button.textContent="Guardando…";try{const r=await api("/api/art/adjust",{method:"POST",body:JSON.stringify({...artShown,...artChoice()})});if(r.stale)return;
+  if(!r.ok){$("artMsg").textContent="⚠ "+(r.d.error||"Não foi possível guardar.");return}
+  $("artDlg").close();const less=Math.round(r.d.saved*100);notify(`${r.d.name} está na entrada${less>0?`, com ${less}% menos área impressa`:""}. A original fica em Concluídos.`);pollHotFiles(true);if($("doneBox").open)loadDoneFiles()}finally{button.disabled=false;button.textContent=label}}

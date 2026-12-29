@@ -32,7 +32,7 @@ from .watcher import EXTS, FolderWake, HOT_FOLDER_METRICS, _signature, _stable_f
 from .paths import (ProcessLock, publish_unique_file, safe_filename, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, source_signature_matches, write_json_atomic)
-from . import backup, folder_browser, icc_profiles, integration_check, proof_art, prt_preview
+from . import art_tools, backup, folder_browser, icc_profiles, integration_check, proof_art, prt_preview
 from . import integrations, agent, updater, printexp_network, printexp_tcp, ai_accounts, ink, report
 from .mobile_access import MobileAccess
 from .accounts import Accounts, AccountsReadOnly, clean_name as clean_account_name
@@ -550,6 +550,7 @@ class App:
         self.film_roll = FilmRoll(self.home)
         self.first_steps = FirstSteps(self.home)
         self.hot_notes = HotNotes(self.home)
+        self.art_lock = threading.Lock()          # uma arte ajustada por vez: cada uma ocupa muita memória
         self.hot_subfolders = []
         self.queue_done = None
         self._batch = []
@@ -2040,6 +2041,48 @@ class App:
         moved = move_unique(source, done_folder)
         self.log(f"Tirada da entrada sem imprimir: {os.path.basename(source)}")
         return {"name": os.path.basename(moved)}
+
+    def _adjustable_art(self, name, where):
+        with self.settings_lock:
+            folder = {"entrada": self.s.hot_folder, "concluidos": self.s.done_folder}.get(where)
+        if folder is None:
+            raise ValueError("Pasta desconhecida.")
+        return self._named_file(os.path.realpath(folder), name, "Essa arte não está mais na pasta; atualize a lista.")
+
+    def preview_art(self, name, where, chosen=None):
+        source = self._adjustable_art(name, where)
+        with self.art_lock, io.BytesIO() as output:
+            art_tools.preview(source, output, chosen)
+            return output.getvalue()
+
+    def adjust_art(self, name, where, chosen):
+        """Põe na entrada um PNG novo com os ajustes. A original que estava na entrada vai para os concluídos."""
+        source = self._adjustable_art(name, where)
+        with self.settings_lock:
+            hot_folder, done_folder = os.path.realpath(self.s.hot_folder), self.s.done_folder
+        if shutil.disk_usage(hot_folder).free < 4 * os.path.getsize(source) + MIN_FREE_DISK_BYTES:
+            raise InsufficientStorageError("Falta espaço no disco da pasta de entrada para guardar a arte ajustada.")
+        note = self.hot_notes.take(source) if where == "entrada" else ""
+        fd, staging = tempfile.mkstemp(prefix=".ajuste.", suffix=".part", dir=hot_folder)
+        try:
+            with self.art_lock, os.fdopen(fd, "wb") as target:
+                saved = art_tools.save(source, target, chosen)
+                target.flush()
+                os.fsync(target.fileno())
+            final = publish_unique_file(staging, os.path.join(hot_folder, os.path.splitext(name)[0] + " (ajustada).png"))
+        except BaseException:
+            if note and os.path.isfile(source):
+                self.hot_notes.put(source, note)
+            raise
+        finally:
+            with contextlib.suppress(OSError):
+                os.remove(staging)
+        if note:
+            self.hot_notes.put(final, note)
+        if where == "entrada" and os.path.isfile(source):      # o automático pode ter levado a original no meio
+            move_unique(source, done_folder)
+        self.log(f"Arte ajustada: {os.path.basename(final)}")
+        return {"name": os.path.basename(final), "saved": round(saved, 3)}
 
     def backup_settings(self):
         """Configurações que podem sair deste computador: sem senhas, tokens, contas nem o endereço do webhook."""
@@ -3955,6 +3998,28 @@ class H(BaseHTTPRequestHandler):
         except (ValueError, OSError) as exc:
             return self._send(400, {"error": str(exc)})
 
+    def _post_art_preview(self, u):
+        data = self._json(max_bytes=8192)
+        chosen = art_tools.options(data) if data.get("after") is True else None
+        try:
+            return self._send(200, APP.preview_art(data.get("name"), data.get("where"), chosen), "image/png")
+        except OSError as exc:
+            return self._art_problem(exc)
+
+    def _post_art_adjust(self, u):
+        data = self._json(max_bytes=8192)
+        try:
+            return self._send(200, {"ok": True, **APP.adjust_art(data.get("name"), data.get("where"), art_tools.options(data))})
+        except InsufficientStorageError:
+            raise
+        except OSError as exc:
+            return self._art_problem(exc)
+
+    def _art_problem(self, exc):
+        if isinstance(exc, FileNotFoundError):
+            return self._send(404, {"error": "Essa arte não está mais na pasta; atualize a lista."})
+        return self._send(400, {"error": "Não foi possível abrir esta arte. O arquivo pode estar incompleto."})
+
     def _get_customers(self, u):
         query = parse_qs(u.query)
         period = query.get("month", [""])[0] or query.get("day", [time.strftime("%Y-%m-%d")])[0]
@@ -4617,6 +4682,8 @@ class H(BaseHTTPRequestHandler):
         "/api/agent": _post_agent,
         "/api/logo": _post_brand_image,
         "/api/icc": _post_icc,
+        "/api/art/preview": _post_art_preview,
+        "/api/art/adjust": _post_art_adjust,
         "/api/backup/restore": _post_backup_restore,
         "/api/integrations/check": _post_integrations_check,
         "/api/folders": _post_folders,

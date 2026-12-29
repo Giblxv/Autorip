@@ -259,3 +259,16 @@ main > section > .first-steps { animation-delay: 0s; }
 #customersList li { display: grid; gap: 4px; justify-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
 #customersList strong { overflow-wrap: anywhere; }
 #customersList small { color: var(--muted); font-size: 14px; }
+#artDlg { width: min(960px, 94vw); }
+#artName { overflow-wrap: anywhere; color: var(--muted); }
+.art-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+#artCloth { display: grid; place-items: center; min-height: 260px; padding: 12px; border-radius: 12px; background: repeating-conic-gradient(#c9ccd4 0 25%, #f4f5f7 0 50%) 0 0 / 22px 22px; }
+#artCloth img { display: block; max-width: 100%; max-height: 46vh; }
+#artCloth img[hidden] { display: none; }
+.art-cloths { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; border: 0; }
+.art-cloths label { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; }
+#artForm > label { display: block; margin: 10px 0; }
+#artForm > .art-sub { margin-left: 26px; }
+#artForm select { max-width: 100%; min-height: 40px; }
+#artForm small { display: block; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
+@media (max-width: 720px) { .art-grid { grid-template-columns: minmax(0, 1fr); } .hot-file { flex-wrap: wrap; } .hot-file .hot-name { flex-basis: 100%; } }
