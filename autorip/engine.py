@@ -14,7 +14,7 @@ from .imaging import Image
 from scipy import ndimage as ndi
 from .config import Settings, WHITE_DROP_LEVELS, LABEL_COLORS
 from .prt import PrtWriter, plane_bytes_for, HEADER_SIZE
-from .paths import move_unique, publish_unique_file
+from .paths import move_unique, patiently, publish_unique_file
 from . import morph
 from . import resources
 
@@ -1745,14 +1745,14 @@ class Rip:
                 else:
                     out_path = publish_unique_file(tmp_path, out_path)
                 try:
-                    os.remove(tmp_path)
+                    patiently(os.remove, tmp_path)
                 except OSError:
                     pass
             except BaseException:
                 if wr is not None:
                     wr.discard()
                 try:
-                    os.remove(tmp_path)
+                    patiently(os.remove, tmp_path)
                 except OSError:
                     pass
                 raise

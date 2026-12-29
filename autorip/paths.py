@@ -149,7 +149,7 @@ def write_json_atomic(path, value, prefix=".autorip."):
     except BaseException:
         try: os.close(fd)
         except OSError: pass
-        try: os.remove(temporary)
+        try: patiently(os.remove, temporary)
         except OSError: pass
         raise
 
@@ -307,7 +307,7 @@ def publish_unique_file(source, preferred_path):
                 raise FileExistsError("Não foi possível encontrar nome livre para publicar.")
             finally:
                 try:
-                    os.remove(temporary)
+                    patiently(os.remove, temporary)
                 except OSError:
                     pass
     raise FileExistsError("Não foi possível reservar um nome único depois de 1.000.000 tentativas.")
@@ -353,7 +353,7 @@ def _rename_unique(source, preferred):
     for index in range(1_000_000):
         destination = os.path.join(folder, _suffixed_name(safe, index))
         try:
-            _rename_noreplace(source, destination)
+            patiently(_rename_noreplace, source, destination)
             return destination
         except FileExistsError:
             continue
@@ -361,7 +361,7 @@ def _rename_unique(source, preferred):
             destination = publish_unique_file(source, preferred)
             info = os.lstat(destination)
             try:
-                os.remove(source)
+                patiently(os.remove, source)
             except OSError:
                 _remove_if_identity(destination, (info.st_dev, info.st_ino))
                 raise
@@ -407,7 +407,7 @@ def move_unique(source, folder, name=None):
                 _remove_if_identity(destination, (destination_stat.st_dev, destination_stat.st_ino))
                 raise RuntimeError("A origem foi alterada durante o arquivamento.")
         finally:
-            try: os.remove(temporary)
+            try: patiently(os.remove, temporary)
             except OSError: pass
     try:
         patiently(os.remove, source)

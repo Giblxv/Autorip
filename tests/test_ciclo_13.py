@@ -1,6 +1,7 @@
 """Disco cheio: a fila espera em vez de despejar as artes na pasta de erros."""
 import collections
 import errno
+import json
 import os
 import time
 
@@ -84,3 +85,23 @@ def make_art(app, name="a.png"):
     path = os.path.join(app.home, name)
     Image.new("RGBA", (60, 40), "red").save(path, dpi=(300, 300))
     return path
+
+
+def test_printed_art_keeps_its_customer_when_the_side_file_is_stuck(app, monkeypatch):
+    """O PRT vai para os impressos; o .meta.json fica preso em outro programa."""
+    from tests.test_ciclo_5 import make_prt
+    make_prt(app, "arte.PRT")
+    side = os.path.join(app.s.output_folder, "arte.PRT.meta.json")
+    with open(side, "w", encoding="utf-8") as target:
+        json.dump({"width_cm": 5, "height_cm": 2, "note": "Ana"}, target)
+    real = server.move_unique
+
+    def move(source, *args):
+        if source.endswith(".json"):
+            raise PermissionError(errno.EACCES, "preso", source)
+        return real(source, *args)
+    monkeypatch.setattr(server, "move_unique", move)
+    app.mark_printed("arte.PRT")
+    with open(os.path.join(app.s.printed_folder, "arte.PRT.meta.json"), encoding="utf-8") as source:
+        assert json.load(source)["note"] == "Ana"
+    assert not os.path.exists(side)

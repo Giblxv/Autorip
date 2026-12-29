@@ -1084,7 +1084,7 @@ class App:
                         patiently(os.replace, cleared, temporary)
                     finally:
                         with contextlib.suppress(OSError):
-                            os.remove(cleared)
+                            patiently(os.remove, cleared)
                 if keep:
                     patiently(os.replace, temporary, path)
                     kept = self._keep_in_hot_folder(path, name)
@@ -1242,7 +1242,7 @@ class App:
                 final = publish_unique_file(staging, os.path.join(self.processing_folder, safe_name))
             finally:
                 try:
-                    os.remove(staging)
+                    patiently(os.remove, staging)
                 except OSError:
                     pass
             try:
@@ -1335,7 +1335,7 @@ class App:
                         staging, os.path.join(processing, time.strftime("folha-%Y-%m-%d-%H%M.png")))
                 finally:
                     with contextlib.suppress(OSError):
-                        os.remove(staging)
+                        patiently(os.remove, staging)
                 note = f"Folha com {len(items)} peça(s) de {len(sources)} arte(s)"
                 note = _clean_note(f"{customer} · {note}" if customer else note)
                 self._keep_request(final, width, note)
@@ -1423,7 +1423,7 @@ class App:
                 final = publish_unique_file(staging, os.path.join(processing, "arte-de-prova.png"))
             finally:
                 with contextlib.suppress(OSError):
-                    os.remove(staging)
+                    patiently(os.remove, staging)
             self._keep_request(final, None, note)
             return self.enqueue(final, None, move_to_done=True, _reservation=reservation, note=note)
 
@@ -2148,7 +2148,7 @@ class App:
             raise
         finally:
             with contextlib.suppress(OSError):
-                os.remove(staging)
+                patiently(os.remove, staging)
         if note:
             self.hot_notes.put(final, note)
         if where == "entrada" and os.path.isfile(source):      # o automático pode ter levado a original no meio
@@ -2233,7 +2233,7 @@ class App:
             image.save(temporary, format="PNG")
             patiently(os.replace, temporary, target)
         finally:
-            try: os.remove(temporary)
+            try: patiently(os.remove, temporary)
             except OSError: pass
         return target
 
@@ -3142,7 +3142,7 @@ class App:
                 printed_folder = self.s.printed_folder
             size_cm = self._read_output_metadata(f) or (None, None)
             note = self._read_output_note(f)
-            film_cm = _prt_length_cm(f)
+            film_cm, details = _prt_length_cm(f), self._load_output_metadata(f)
             moved = move_unique(f, printed_folder)
             _stamp_printed(moved)
             metadata = f + ".meta.json"
@@ -3150,7 +3150,13 @@ class App:
                 try:
                     move_unique(metadata, printed_folder, os.path.basename(moved) + ".meta.json")
                 except Exception as exc:
-                    self.log(f"Aviso: PRT movido, mas metadados auxiliares não foram arquivados ({type(exc).__name__}).")
+                    # O original ficou preso: uma cópia mantém o cliente e a medida no histórico e na reimpressão.
+                    try:
+                        write_json_atomic(moved + ".meta.json", details, prefix=".meta.")
+                    except OSError:
+                        self.log(f"Aviso: PRT movido, mas metadados auxiliares não foram arquivados ({type(exc).__name__}).")
+                    with contextlib.suppress(OSError):
+                        os.remove(metadata)
         self.log(f"Impresso: {os.path.basename(f)}")
         with self.lock:
             self._printed_by_panel.add(os.path.basename(moved))
@@ -3326,7 +3332,7 @@ class App:
                 final = publish_unique_file(temporary, os.path.join(output_folder, name))
             finally:
                 try:
-                    os.remove(temporary)
+                    patiently(os.remove, temporary)
                 except OSError:
                     pass
             # A cópia é idêntica à impressa: o identificador novo diz ao agente que é outro pedido.
@@ -3352,9 +3358,9 @@ class App:
         with self.print_lock:
             with self.settings_lock:
                 f = self._print_file(name)
-            os.remove(f)
+            patiently(os.remove, f)
             metadata = f + ".meta.json"
-            try: os.remove(metadata)
+            try: patiently(os.remove, metadata)
             except OSError: pass
 
             # Apaga tambem os previews do PRT excluido, sem seguir symlinks.
@@ -3399,7 +3405,7 @@ class App:
         except BaseException:
             try: os.close(fd)
             except OSError: pass
-            try: os.remove(temporary)
+            try: patiently(os.remove, temporary)
             except OSError: pass
             raise
 
@@ -3425,7 +3431,7 @@ class App:
         except BaseException:
             try: os.close(fd)
             except OSError: pass
-            try: os.remove(temporary)
+            try: patiently(os.remove, temporary)
             except OSError: pass
             raise
 
