@@ -398,7 +398,7 @@ def _fully_opaque_rgba(image):
 
     As quatro bordas primeiro (recortes de 1 pixel): arte com fundo
     transparente sai aqui, em microssegundos. Só a arte de bordas opacas paga
-    a passada inteira (getextrema, em C, sem cópia).
+    uma varredura completa da banda alfa.
     """
     if not isinstance(image, Image.Image) or image.mode != "RGBA" or image.width <= 0 or image.height <= 0:
         return False
@@ -407,7 +407,13 @@ def _fully_opaque_rgba(image):
         with image.crop(box) as edge:
             if edge.getextrema()[3] != (255, 255):
                 return False
-    return image.getextrema()[3] == (255, 255)
+    # Depois da rejeição rápida pelas bordas, examine só o alfa: getextrema()
+    # na imagem RGBA também varre os três canais RGB, que não influem na decisão.
+    alpha = image.getchannel("A")
+    try:
+        return alpha.getextrema() == (255, 255)
+    finally:
+        alpha.close()
 
 
 def _safe_source_dpi(value, default=DEFAULT_SOURCE_DPI):

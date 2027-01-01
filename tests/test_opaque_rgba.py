@@ -135,6 +135,39 @@ def test_deteccao_do_alfa_cheio(y, x):
     assert not _fully_opaque_rgba(None)
 
 
+def test_deteccao_opaca_fecha_canal_temporario_e_rejeita_borda_sem_extrair(monkeypatch):
+    from autorip.engine import _fully_opaque_rgba
+
+    original = Image.Image.getchannel
+    original_close = Image.Image.close
+    channels = []
+    closed_channels = []
+
+    def track_channel(image, channel):
+        band = original(image, channel)
+        channels.append(band)
+        return band
+
+    def track_close(image):
+        if any(image is band for band in channels):
+            closed_channels.append(image)
+        return original_close(image)
+
+    monkeypatch.setattr(Image.Image, "getchannel", track_channel)
+    monkeypatch.setattr(Image.Image, "close", track_close)
+    pixels = np.full((8, 9, 4), 255, np.uint8)
+    pixels[0, 0, 3] = 254
+    with Image.fromarray(pixels, "RGBA") as transparent_edge:
+        assert not _fully_opaque_rgba(transparent_edge)
+    assert channels == []
+
+    pixels[0, 0, 3] = 255
+    with Image.fromarray(pixels, "RGBA") as opaque:
+        assert _fully_opaque_rgba(opaque)
+    assert len(channels) == 1
+    assert closed_channels == channels
+
+
 def _modes(tmp_path):
     rng = np.random.default_rng(8)
     base = Image.fromarray(rng.integers(0, 256, (300, 240, 3), dtype=np.uint8), "RGB")
