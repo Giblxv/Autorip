@@ -281,3 +281,5 @@ main > section > .first-steps { animation-delay: 0s; }
 #sheetOrder label{display:block;margin:10px 0 6px}#sheetOrder textarea{display:block;width:100%;box-sizing:border-box;min-height:110px;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--text);font:inherit;font-size:16px;resize:vertical}
 .price-help{margin:4px 0 12px}.price-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:10px 0}.price-grid label{display:flex;flex-direction:column;justify-content:flex-end;gap:5px;margin:0;font-size:14px}
 .disk-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:0 16px 12px}.disk-bar[hidden]{display:none}
+.help-search{display:block;margin:12px 0 4px;font-weight:600}.help-search input{display:block;box-sizing:border-box;width:100%;margin-top:6px}
+.help-search-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:36px;margin-bottom:12px}.help-search-actions p{margin:0}
