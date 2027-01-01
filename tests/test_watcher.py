@@ -349,3 +349,57 @@ def test_integracao_watcher_nao_trava_com_journal_corrompido_e_origem_removida(
     assert bad.is_file() and corrupt.is_file()
     assert (out / "c-valida.PRT").is_file()
     assert (done / "c-valida.png").is_file()
+
+
+def test_falta_transitoria_de_espaco_preserva_entrada_e_reexecuta_com_backoff(
+        tmp_path, sample_png, monkeypatch):
+    from autorip.engine import NotEnoughSpace
+
+    hot, out, done, errors = (tmp_path / name for name in ("space-hot", "space-out", "space-done", "space-errors"))
+    hot.mkdir()
+    shutil.copyfile(sample_png, hot / "aguardar.png")
+    settings = Settings(dpi_x=300, dpi_y=300, margin_top_in=0, margin_bottom_in=0,
+                        label_enabled=False, hot_folder=str(hot), output_folder=str(out),
+                        done_folder=str(done), error_folder=str(errors))
+    rip = Rip(settings)
+    original = rip.process
+    calls = []
+
+    def fail_once(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise NotEnoughSpace("espaço insuficiente", 1024)
+        return original(*args, **kwargs)
+
+    def stable_without_wait(paths, wait=1.0):
+        for path in paths:
+            try:
+                signature = watcher_module._signature(path)
+            except OSError:
+                continue
+            if signature is not None and signature[2] > 0:
+                yield path, signature
+
+    monkeypatch.setattr(rip, "process", fail_once)
+    monkeypatch.setattr(watcher_module, "_stable_files", stable_without_wait)
+    messages, seen, archives, retries = [], {}, {}, {}
+    assert run_once(settings, rip, log=messages.append, seen=seen,
+                    archive_pending=archives, retry_pending=retries) == 0
+
+    claimed = hot / ".autorip_processing" / "aguardar.png"
+    assert claimed.is_file()
+    assert not list(errors.glob("*"))
+    assert retries[str(claimed)][0] == 1
+    assert any("ficou preservada" in message for message in messages)
+
+    # A próxima varredura respeita o prazo; liberar espaço não exige reenviar a arte.
+    assert run_once(settings, rip, log=messages.append, seen=seen,
+                    archive_pending=archives, retry_pending=retries) == 0
+    assert len(calls) == 1
+    retries[str(claimed)] = (1, time.monotonic() - 1)
+    assert run_once(settings, rip, log=messages.append, seen=seen,
+                    archive_pending=archives, retry_pending=retries) == 1
+    assert (out / "aguardar.PRT").is_file()
+    assert (done / "aguardar.png").is_file()
+    assert not claimed.exists()
+    assert retries == {}
