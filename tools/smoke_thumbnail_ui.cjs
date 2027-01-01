@@ -13,6 +13,10 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-thum
  const receive=()=>messages.length?Promise.resolve(messages.shift()):new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('Harness timeout: '+stderr)),20000);pending.push(value=>{clearTimeout(timeout);resolve(value)})});
  const command=async operation=>{child.stdin.write(JSON.stringify({operation})+'\n');return receive()};
  let browser;
+ let releaseThumbnailResponses=()=>{};
+ let thumbnailResponseGate=Promise.resolve();
+ const holdThumbnailResponses=()=>{thumbnailResponseGate=new Promise(resolve=>{releaseThumbnailResponses=resolve})};
+ const releaseHeldThumbnailResponses=()=>{releaseThumbnailResponses();releaseThumbnailResponses=()=>{}};
  try{
   const ready=await receive();
   browser=await chromium.launch({headless:true,...(process.env.AUTORIP_CHROMIUM?{executablePath:process.env.AUTORIP_CHROMIUM}:{}),args:process.env.AUTORIP_NO_SANDBOX==='1'?['--no-sandbox']:[]});
@@ -36,16 +40,19 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-thum
   const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
   page.on('pageerror',error=>errors.push(error.message));
   const requests=[];let active=0,maximum=0,resetting=false;
+  // Não dependa de um sleep curto: runners lentos podem concluir as respostas
+  // antes de waitForFunction observar thumbnailActive.
+  holdThumbnailResponses();
   await page.route('**/api/thumb?*',async route=>{
    active++;maximum=Math.max(maximum,active);requests.push(route.request().url());
-   try{const response=await route.fetch();await new Promise(resolve=>setTimeout(resolve,180));await route.fulfill({response})}
+   try{const response=await route.fetch();await thumbnailResponseGate;await route.fulfill({response})}
    catch(error){if(!page.isClosed()&&!resetting&&!String(error).includes('closed'))throw error}
    finally{active--}
   });
   await login(page);
   // Troca os cards enquanto ainda há respostas pendentes: reaproveite a requisição.
   await page.waitForFunction(()=>thumbnailActive.size>0);
-  await command('tick');await page.evaluate(()=>poll());
+  await command('tick');await page.evaluate(()=>poll());releaseHeldThumbnailResponses();
   await page.waitForFunction(()=>thumbnailActive.size===0&&thumbnailQueue.size===0&&document.querySelector('#jobs img').naturalWidth>0);
   const cold=requests.length;
   assert(cold>0&&cold<25,'Carregou imagens fora da área visível: '+cold);
@@ -74,9 +81,10 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-thum
   assert.equal(cap,64);
   const expired=await page.evaluate(()=>{resetThumbnails();rememberThumbnail('expired',new Blob(['old'],{type:'image/jpeg'}));thumbnailCache.get('expired').time=Date.now()-60001;return{blob:cachedThumbnail('expired'),bytes:thumbnailCacheBytes,entries:thumbnailCache.size}});
   assert.deepEqual(expired,{blob:null,bytes:0,entries:0});
+  holdThumbnailResponses();
   await page.evaluate(()=>{window.staleImage=document.createElement('img');staleImage.style.cssText='position:fixed;top:10px;left:10px;width:96px;height:64px;z-index:1000';document.body.appendChild(staleImage);privateThumbnail(staleImage,'/api/thumb?id=preview-0&test=session-reset')});
   await page.waitForFunction(()=>thumbnailActive.size>0);resetting=true;
-  await page.evaluate(()=>{token='';resetThumbnails()});
+  await page.evaluate(()=>{token='';resetThumbnails()});releaseHeldThumbnailResponses();
   await page.waitForFunction(()=>thumbnailActive.size===0);
   assert(await page.evaluate(()=>!staleImage.getAttribute('src')),'Resposta antiga pintou imagem após troca de sessão');
   const cleared=await page.evaluate(()=>({pending:thumbnailPending.size,queued:thumbnailQueue.size,cache:thumbnailCache.size,bytes:thumbnailCacheBytes}));
@@ -93,5 +101,5 @@ const output=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'autorip-thum
    cacheEntryLimit:cap,expiryReleasesBytes:true,sessionReset:cleared,inflightResetPreventsStaleImage:true,
    observerUnavailableFallback:true,noOverflow390:true,noOverflow320:true,pageErrors:errors};
   fs.writeFileSync(path.join(output,'browser-results.json'),JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report,null,2));
- }finally{if(browser)await browser.close();if(child.exitCode===null&&child.signalCode===null){const exited=new Promise(resolve=>child.once('exit',resolve));child.stdin.end(JSON.stringify({operation:'stop'})+'\n');await exited}lines.close()}
+ }finally{releaseHeldThumbnailResponses();if(browser)await browser.close();if(child.exitCode===null&&child.signalCode===null){const exited=new Promise(resolve=>child.once('exit',resolve));child.stdin.end(JSON.stringify({operation:'stop'})+'\n');await exited}lines.close()}
 })().catch(error=>{console.error(error);process.exit(1)});
