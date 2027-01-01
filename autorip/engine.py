@@ -1710,22 +1710,29 @@ class Rip:
                         # o PRT, o worker livre já começa a próxima. O pool continua
                         # com `workers` threads (mesmos temporários de render); só uma
                         # tira já pronta (planos uint8, ~1/16 da reserva) pode esperar a mais.
-                        for _ in range(workers + 1):
-                            submit()
-                        while pending:
-                            if control:
-                                control()
-                            start, end, a0, future = pending.popleft()
-                            planes_full = future.result()
-                            offset = start - a0
-                            block = [plane[offset:offset + end - start] for plane in planes_full]
-                            wr.write_block(block)
-                            del block, planes_full, future
-                            if progress:
-                                progress(end / n_rows)
-                            if control:
-                                control()
-                            submit()
+                        try:
+                            for _ in range(workers + 1):
+                                submit()
+                            while pending:
+                                if control:
+                                    control()
+                                start, end, a0, future = pending.popleft()
+                                planes_full = future.result()
+                                offset = start - a0
+                                block = [plane[offset:offset + end - start] for plane in planes_full]
+                                wr.write_block(block)
+                                del block, planes_full, future
+                                if progress:
+                                    progress(end / n_rows)
+                                if control:
+                                    control()
+                                submit()
+                        except BaseException:
+                            # Uma tira falha ou o job é interrompido: não inicie
+                            # faixas que ainda estão na fila do executor.
+                            for _, _, _, future in pending:
+                                future.cancel()
+                            raise
                 wr.close()
                 result = dict(n_rows=n_rows, n_dots=n_dots, width_cm=w_cm,
                               height_cm=art_rows / s.dpi_y * 2.54, dpi_x=s.dpi_x,
