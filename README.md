@@ -97,6 +97,7 @@ python -m pytest -q
 Os testes usam imagens sintéticas e servidores HTTP locais simulados; não exigem Drive, credenciais, perfil ICC externo nem impressora. Para o perfil e equipamento reais, faça também a validação física descrita no início deste README.
 
 O workflow do GitHub Actions executa a mesma suíte em pushes e pull requests para `main`.
+A suíte também confere se os destinos de arquivo dos links locais nos Markdown do repositório existem; links externos não são acessados.
 
 ## Morfologia e desempenho
 
