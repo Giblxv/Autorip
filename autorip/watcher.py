@@ -1,12 +1,14 @@
 """Observacao de hot-folder com journal duravel, locks e recuperação de arquivamento."""
 import contextlib
 import os
+import shutil
 import stat
 import threading
 import time
 import traceback
 from .config import Settings
-from .engine import Rip
+from .engine import NotEnoughSpace, Rip
+from .os_errors import is_disk_full
 from .paths import (ProcessLock, archive_marker_path, move_unique, next_available_path,
                     read_archive_marker, remove_archive_marker, write_archive_marker,
                     file_sha256, file_signature, source_signature_matches)
@@ -14,6 +16,28 @@ from .journal import (journal_info, marked_output, never_published, reconcile, r
                       still_unpublished, write_output_metadata)
 
 EXTS = (".png", ".tif", ".tiff", ".jpg", ".jpeg", ".webp")
+RETRY_SPACE_MIN_SECONDS = 2.0
+RETRY_SPACE_MAX_SECONDS = 60.0
+
+
+def _retryable_space_error(error, settings):
+    """Só retenta a estimativa se o volume puder comportar o trabalho após liberar espaço."""
+    if is_disk_full(error):
+        return True
+    if not isinstance(error, NotEnoughSpace):
+        return False
+    folders = [settings.output_folder]
+    temporary = getattr(settings, "temp_folder", "")
+    if temporary:
+        folders.append(temporary)
+    volumes = {}
+    try:
+        for folder in folders:
+            info = os.stat(folder)
+            volumes.setdefault(info.st_dev, shutil.disk_usage(folder).total)
+    except OSError:
+        return False
+    return bool(volumes) and all(error.needed <= total for total in volumes.values())
 
 
 class HotFolderMetrics:
@@ -285,7 +309,7 @@ def _recover_marked(source, s, log, archive_pending, seen):
     return True
 
 
-def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
+def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None, retry_pending=None):
     """Processa arquivos estaveis e retoma journals sem repetir um RIP já publicado."""
     s.canonicalize_folders()
     s.validate()
@@ -296,6 +320,8 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
     os.makedirs(processing_folder, exist_ok=True)
     if archive_pending is None:
         archive_pending = {}
+    if retry_pending is None:
+        retry_pending = {}
 
     now = time.monotonic()
     for path, data in list(archive_pending.items()):
@@ -318,6 +344,9 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
     for name in sorted(os.listdir(processing_folder)):
         path = os.path.join(processing_folder, name)
         if not name.lower().endswith(EXTS) or path in archive_pending:
+            continue
+        retry = retry_pending.get(path)
+        if retry is not None and retry[1] > now:
             continue
         try:
             signature = _signature(path)
@@ -384,7 +413,17 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
                 journal_persisted = True
             except OSError as marker_error:
                 log(f"[AVISO] Marcador de sucesso não atualizado ({type(marker_error).__name__}); será validado pelo PRT.")
-        except Exception:
+        except Exception as error:
+            if _retryable_space_error(error, s):
+                attempt = retry_pending.get(src, (0, 0.0))[0] + 1
+                delay = min(RETRY_SPACE_MAX_SECONDS,
+                            RETRY_SPACE_MIN_SECONDS * 2 ** min(attempt - 1, 5))
+                retry_pending[src] = (attempt, time.monotonic() + delay)
+                if seen is not None:
+                    seen.pop(src, None)
+                log(f"[AVISO] Espaço insuficiente; {os.path.basename(src)} ficou preservada e será tentada de novo.")
+                continue
+            retry_pending.pop(src, None)
             marker.update(phase="error", target="error", error=traceback.format_exc()[-1000:])
             try: write_archive_marker(src, marker)
             except OSError: pass
@@ -397,6 +436,7 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
 
         log(f"[OK ] {out}  {info['width_cm']:.2f}x{info['height_cm']:.2f} cm")
         n += 1
+        retry_pending.pop(src, None)
         if metadata_written and journal_persisted:
             ok, message = _archive_input(src, s.done_folder, recovery_folder, "pasta de concluídos", log)
             if not ok:
@@ -409,6 +449,9 @@ def run_once(s: Settings, rip: Rip, log=print, seen=None, archive_pending=None):
         for path in list(seen):
             if not os.path.lexists(path):
                 seen.pop(path, None)
+    for path in list(retry_pending):
+        if not os.path.lexists(path):
+            retry_pending.pop(path, None)
     return n
 
 
@@ -424,13 +467,14 @@ def watch(s: Settings, log=print, stop=lambda: False):
         rip = Rip(s)
         seen = {}
         archive_pending = {}
+        retry_pending = {}
         log(f"Observando: {s.hot_folder}")
         while not stop():
             # O observer pode terminar depois de iniciado. Revalidá-lo a cada
             # ciclo permite recriá-lo; enquanto isso, wait() mantém o polling.
             wake.watch(s.hot_folder)
             try:
-                run_once(s, rip, log, seen, archive_pending)
+                run_once(s, rip, log, seen, archive_pending, retry_pending)
             except Exception:
                 log(f"[ERRO] Falha ao varrer a hot-folder\n{traceback.format_exc()}")
             wake.wait(max(0.5, s.poll_seconds))

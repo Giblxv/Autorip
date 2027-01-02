@@ -129,6 +129,10 @@
 <p style="font-size:13px;max-width:52ch">Use sua rede Wi-Fi privada. Se o Windows pedir, permita o AutoRIP no firewall para redes privadas. Se não abrir no telefone, confira o firewall e evite Wi-Fi de convidados com isolamento. O QR vale por 10 minutos e já abre o painel na conta logada neste computador: mostre só para quem pode usar o AutoRIP.</p>
 </div></dialog>
  <dialog id="helpDlg" aria-labelledby="helpTitle"><h2 id="helpTitle" style="margin-top:0">❔ Ajuda — AutoRIP e PrintExp</h2>
+  <label class="help-search" for="helpSearch">Buscar um assunto na Ajuda
+   <input id="helpSearch" type="search" placeholder="Ex.: perfil, filme, fila, celular" autocomplete="off" aria-controls="helpDlg" oninput="filterHelp()" autofocus>
+  </label>
+  <div class="help-search-actions"><p id="helpSearchStatus" role="status" aria-live="polite"></p><button id="helpSearchClear" class="sm" type="button" onclick="clearHelpSearch()" hidden>Limpar busca</button></div>
   <p class="help-note"><b>AutoRIP</b> prepara a arte: lê PNG, TIFF, JPEG ou WebP, aplica o perfil ICC quando configurado, cria CMYK, base branca e o arquivo <b>.PRT</b>. <b>PrintExp</b> é o software que recebe o PRT e controla o fluxo da impressora. O <b>agente PrintExp</b> observa a pasta de saída e automatiza as ações permitidas na interface do PrintExp.</p>
   <div class="help-grid">
    <article class="help-card"><h3>Entrada</h3><p>A <b>hot folder</b> recebe as artes. O modo automático espera o arquivo estabilizar antes de iniciar o RIP.</p></article>
@@ -206,7 +210,13 @@ let diskFull=false;async function showDiskBar(full){if(full===diskFull)return;di
  button.hidden=true;said.textContent="Nenhum PRT impresso tem mais de 1 dia. Libere espaço em outra pasta do computador.";bar.hidden=false}
 function setBrand(n,has){if(n!==brandShown){brandShown=n;$("logo").innerHTML="";n.split("").forEach(ch=>{const s=document.createElement("span");s.textContent=ch===" "?"\u00a0":ch;$("logo").appendChild(s)});$("logo").setAttribute("aria-label",n);showTitle()}const b=$("blogo");if(has&&!b.src){b.src="/api/brand-logo?"+Date.now();b.style.display=""}if(!has){b.style.display="none";b.removeAttribute("src")}}
 setBrand("AutoRIP",false);
-function openHelp(){$("helpDlg").showModal()}
+function normalizeHelpText(value){return String(value).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase()}
+function filterHelp(){const query=normalizeHelpText($("helpSearch").value.trim()),items=[...document.querySelectorAll("#helpDlg .help-card, #helpDlg > .help-note:not(:last-child)")];let count=0;
+ for(const item of items){const match=!query||normalizeHelpText(item.textContent).includes(query);item.hidden=!match;if(match)count++}
+ for(const grid of document.querySelectorAll("#helpDlg .help-grid"))grid.hidden=!grid.querySelector(".help-card:not([hidden])");
+ $("helpSearchStatus").textContent=query?(count?`${count} ${count===1?"resultado":"resultados"}.`:"Nenhum resultado. Tente outra palavra."):"Todos os tópicos e dicas.";$("helpSearchClear").hidden=!query}
+function clearHelpSearch(){$("helpSearch").value="";filterHelp();$("helpSearch").focus()}
+function openHelp(){$("helpSearch").value="";filterHelp();$("helpDlg").showModal();$("helpSearch").focus()}
 document.addEventListener("keydown",e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing||e.defaultPrevented)return;const t=e.target;if(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))||document.querySelector("dialog[open]"))return;
  if(e.key==="?"){e.preventDefault();openHelp()}else if(e.key==="u"||e.key==="U"){e.preventDefault();$("file").click()}else if(e.key==="/"){const box=$("printedBox");if(!box)return;e.preventDefault();if(!box.open)box.open=true;box.scrollIntoView({block:"nearest"});$("printedFilter").focus()}});
 async function api(path,opt={}){

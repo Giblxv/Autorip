@@ -123,6 +123,7 @@ def _plane_with_zero_halo(height, width, start, stop):
 # tudo acima de 255 em branco, e a arte sumia. Reduz para 8 bits com arredondamento.
 _HIGH_BIT_GRAY = frozenset({"I;16", "I;16L", "I;16B", "I;16N", "I", "F"})
 _HIGH_BIT_ROWS = 1024
+_GRAY16_TO_8 = ((np.arange(65536, dtype=np.uint32) * 255 + 32767) // 65535).astype(np.uint8)
 
 
 def _high_bit_gray_to_8bit(image):
@@ -153,6 +154,11 @@ def _high_bit_gray_to_8bit(image):
         if image.mode == "F":
             scaled = np.nan_to_num(values.astype(np.float64), nan=0.0) * (255.0 if unit_float else 255.0 / 65535.0)
             out[rows] = np.clip(np.rint(scaled), 0, 255).astype(np.uint8)
+        elif (full_scale == 65535 and values.dtype.kind == "u"
+              and values.dtype.itemsize == 2):
+            # PNG/TIFF uint16 cobre todos os valores da faixa: uma LUT evita
+            # promover cada amostra a int64 e alocar buffers aritméticos largos.
+            out[rows] = _GRAY16_TO_8[values]
         else:
             wide = np.clip(values.astype(np.int64), 0, full_scale)
             out[rows] = ((wide * 255 + full_scale // 2) // full_scale).astype(np.uint8)
@@ -398,7 +404,7 @@ def _fully_opaque_rgba(image):
 
     As quatro bordas primeiro (recortes de 1 pixel): arte com fundo
     transparente sai aqui, em microssegundos. Só a arte de bordas opacas paga
-    a passada inteira (getextrema, em C, sem cópia).
+    uma varredura completa da banda alfa.
     """
     if not isinstance(image, Image.Image) or image.mode != "RGBA" or image.width <= 0 or image.height <= 0:
         return False
@@ -407,7 +413,13 @@ def _fully_opaque_rgba(image):
         with image.crop(box) as edge:
             if edge.getextrema()[3] != (255, 255):
                 return False
-    return image.getextrema()[3] == (255, 255)
+    # Depois da rejeição rápida pelas bordas, examine só o alfa: getextrema()
+    # na imagem RGBA também varre os três canais RGB, que não influem na decisão.
+    alpha = image.getchannel("A")
+    try:
+        return alpha.getextrema() == (255, 255)
+    finally:
+        alpha.close()
 
 
 def _safe_source_dpi(value, default=DEFAULT_SOURCE_DPI):
@@ -1710,22 +1722,29 @@ class Rip:
                         # o PRT, o worker livre já começa a próxima. O pool continua
                         # com `workers` threads (mesmos temporários de render); só uma
                         # tira já pronta (planos uint8, ~1/16 da reserva) pode esperar a mais.
-                        for _ in range(workers + 1):
-                            submit()
-                        while pending:
-                            if control:
-                                control()
-                            start, end, a0, future = pending.popleft()
-                            planes_full = future.result()
-                            offset = start - a0
-                            block = [plane[offset:offset + end - start] for plane in planes_full]
-                            wr.write_block(block)
-                            del block, planes_full, future
-                            if progress:
-                                progress(end / n_rows)
-                            if control:
-                                control()
-                            submit()
+                        try:
+                            for _ in range(workers + 1):
+                                submit()
+                            while pending:
+                                if control:
+                                    control()
+                                start, end, a0, future = pending.popleft()
+                                planes_full = future.result()
+                                offset = start - a0
+                                block = [plane[offset:offset + end - start] for plane in planes_full]
+                                wr.write_block(block)
+                                del block, planes_full, future
+                                if progress:
+                                    progress(end / n_rows)
+                                if control:
+                                    control()
+                                submit()
+                        except BaseException:
+                            # Uma tira falha ou o job é interrompido: não inicie
+                            # faixas que ainda estão na fila do executor.
+                            for _, _, _, future in pending:
+                                future.cancel()
+                            raise
                 wr.close()
                 result = dict(n_rows=n_rows, n_dots=n_dots, width_cm=w_cm,
                               height_cm=art_rows / s.dpi_y * 2.54, dpi_x=s.dpi_x,

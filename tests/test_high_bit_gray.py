@@ -51,6 +51,14 @@ def test_reducao_arredonda():
     assert out.tolist() == [[0, 0, 1, 127, 128, 255, 255]]
 
 
+def test_reducao_uint16_preserva_arredondamento_em_toda_a_faixa():
+    values = np.arange(65536, dtype=np.uint16).reshape(256, 256)
+    with Image.fromarray(values) as source:
+        actual = np.asarray(engine._high_bit_gray_to_8bit(source))
+    expected = ((values.astype(np.uint32) * 255 + 32767) // 65535).astype(np.uint8)
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_chave_de_transparencia_vira_alfa():
     values = np.array([[0, 1000, 65535]], dtype=np.uint16)
     image = Image.fromarray(values)

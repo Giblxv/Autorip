@@ -102,8 +102,11 @@ PRINTED_SCAN_SECONDS = 30.0
 SECRET_FIELDS = ("trello_key", "trello_token", "notion_token", "jira_token", "anthropic_key")
 
 
+MAX_HTTP_WORKERS = 64
+
+
 class AutoRIPHTTPServer(ThreadingHTTPServer):
-    """Listener do painel que não prende o processo a clientes interrompidos.
+    """Listener com concorrência limitada que não prende o processo ao fechar.
 
     O encerramento do painel pode ser solicitado enquanto um navegador ainda
     envia um upload ou mantém uma conexão aberta. ``ThreadingHTTPServer``
@@ -115,6 +118,40 @@ class AutoRIPHTTPServer(ThreadingHTTPServer):
 
     daemon_threads = True
     block_on_close = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Cada conexão aceita mantém um worker até ser encerrada. Limitar a
+        # quantidade impede clientes lentos simultâneos de esgotarem threads.
+        self._worker_slots = threading.BoundedSemaphore(MAX_HTTP_WORKERS)
+
+    def process_request(self, request, client_address):
+        if not self._worker_slots.acquire(blocking=False):
+            # Informe o cliente para tentar novamente, sem criar mais uma thread.
+            try:
+                request.settimeout(0.25)
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
+                                b"Connection: close\r\nContent-Length: 0\r\n"
+                                b"Retry-After: 1\r\n\r\n")
+            except OSError:
+                pass
+            finally:
+                try:
+                    self.shutdown_request(request)
+                except OSError:
+                    pass
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._worker_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_slots.release()
 
 
 MAX_LOGIN_TRACKED_IPS = 1024
@@ -4958,7 +4995,7 @@ def serve(port=8765, open_browser=True, status_callback=None):
     HTTP_SERVER = srv
     server_stop_event = threading.Event()
     SERVER_STOP_EVENT = server_stop_event
-    APP.mobile_access = MobileAccess(srv, H)
+    APP.mobile_access = MobileAccess(srv, H, server_factory=AutoRIPHTTPServer)
     if APP.s.mobile_enabled and APP.s.mobile_host:
         try:
             APP.mobile_access.enable(APP.s.mobile_host)

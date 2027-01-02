@@ -72,6 +72,54 @@ def test_falha_de_tira_paralela_nao_publica_prt_parcial(tmp_path,monkeypatch):
     assert not list(tmp_path.glob('*.part'))
 
 
+def test_falha_paralela_cancela_tiras_que_ainda_nao_comecaram(tmp_path, monkeypatch):
+    import concurrent.futures
+
+    path = artwork(tmp_path)
+    submitted = []
+
+    class FakeFuture:
+        def __init__(self, fail=False):
+            self.fail = fail
+            self.was_cancelled = False
+
+        def result(self):
+            if self.fail:
+                raise OSError('tira interrompida')
+            raise AssertionError('uma faixa pendente não deveria ser aguardada após a falha')
+
+        def cancel(self):
+            self.was_cancelled = True
+            return True
+
+    class FakeExecutor:
+        def __init__(self, max_workers, thread_name_prefix=None):
+            self.max_workers = max_workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def submit(self, *_args, **_kwargs):
+            future = FakeFuture(fail=not submitted)
+            submitted.append(future)
+            return future
+
+    monkeypatch.setattr(engine, '_render_plan', lambda *_args, **_kwargs: (2, 32))
+    monkeypatch.setattr(concurrent.futures, 'ThreadPoolExecutor', FakeExecutor)
+
+    with pytest.raises(OSError, match='tira interrompida'):
+        Rip(Settings(label_enabled=False)).process(
+            str(path), str(tmp_path / 'failed-pending.PRT'), width_cm=2.54)
+
+    assert len(submitted) == 3
+    assert all(future.was_cancelled for future in submitted[1:])
+    assert not list(tmp_path.glob('*.PRT'))
+    assert not list(tmp_path.glob('*.part'))
+
+
 def test_orcamento_compartilhado_recua_para_uma_thread(tmp_path,monkeypatch):
     path=artwork(tmp_path)
     monkeypatch.setattr(engine.os,'cpu_count',lambda:4)

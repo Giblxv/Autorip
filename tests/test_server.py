@@ -8,7 +8,7 @@ import threading
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -94,6 +94,84 @@ def test_shutdown_server_acorda_monitor_antes_de_parar_servidor(monkeypatch):
 def test_servidor_principal_nao_aguarda_threads_http_no_encerramento():
     assert server_module.AutoRIPHTTPServer.daemon_threads is True
     assert server_module.AutoRIPHTTPServer.block_on_close is False
+
+
+def test_limite_de_workers_rejeita_excesso_e_libera_vaga(monkeypatch):
+    monkeypatch.setattr(server_module, "MAX_HTTP_WORKERS", 1)
+    entered, release = threading.Event(), threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            if self.path == "/slow":
+                entered.set()
+                assert release.wait(10)
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    http = server_module.AutoRIPHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=http.serve_forever, daemon=True)
+    thread.start()
+    address = http.server_address
+
+    def send(path):
+        # Windows runners can pause briefly while starting/stopping socket workers.
+        client = socket.create_connection(address, timeout=5)
+        client.settimeout(5)
+        client.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode("ascii"))
+        return client
+
+    first = None
+    try:
+        first = send("/slow")
+        assert entered.wait(5)
+        with send("/busy") as overloaded:
+            rejected = b""
+            while True:
+                chunk = overloaded.recv(4096)
+                if not chunk:
+                    break
+                rejected += chunk
+        assert rejected.startswith(b"HTTP/1.1 503 Service Unavailable")
+        assert b"Retry-After: 1\r\n" in rejected
+
+        release.set()
+        response = b""
+        while True:
+            chunk = first.recv(4096)
+            if not chunk:
+                break
+            response += chunk
+        assert response.startswith(b"HTTP/1.1 200")
+
+        # EOF can reach the client before process_request_thread executes its
+        # finally block. Wait for the actual slot release before testing reuse.
+        assert http._worker_slots.acquire(timeout=5), "a vaga HTTP não foi liberada"
+        http._worker_slots.release()
+
+        with send("/after") as next_request:
+            response = b""
+            while True:
+                chunk = next_request.recv(4096)
+                if not chunk:
+                    break
+                response += chunk
+        assert response.startswith(b"HTTP/1.1 200")
+    finally:
+        release.set()
+        if first is not None:
+            first.close()
+        http.shutdown()
+        http.server_close()
+        thread.join(timeout=5)
 
 
 def test_shutdown_interrompe_polling_das_integracoes(monkeypatch):
