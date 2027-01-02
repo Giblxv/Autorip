@@ -106,7 +106,7 @@ def test_limite_de_workers_rejeita_excesso_e_libera_vaga(monkeypatch):
         def do_GET(self):
             if self.path == "/slow":
                 entered.set()
-                assert release.wait(3)
+                assert release.wait(10)
             body = b"ok"
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -123,15 +123,16 @@ def test_limite_de_workers_rejeita_excesso_e_libera_vaga(monkeypatch):
     address = http.server_address
 
     def send(path):
-        client = socket.create_connection(address, timeout=2)
-        client.settimeout(2)
+        # Windows runners can pause briefly while starting/stopping socket workers.
+        client = socket.create_connection(address, timeout=5)
+        client.settimeout(5)
         client.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode("ascii"))
         return client
 
     first = None
     try:
         first = send("/slow")
-        assert entered.wait(2)
+        assert entered.wait(5)
         with send("/busy") as overloaded:
             rejected = b""
             while True:
@@ -165,7 +166,7 @@ def test_limite_de_workers_rejeita_excesso_e_libera_vaga(monkeypatch):
             first.close()
         http.shutdown()
         http.server_close()
-        thread.join(timeout=2)
+        thread.join(timeout=5)
 
 
 def test_shutdown_interrompe_polling_das_integracoes(monkeypatch):
