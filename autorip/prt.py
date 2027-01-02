@@ -175,6 +175,7 @@ class PrtWriter:
         self._unsynced = 0
         self._sync_thread = None
         self._sync_error = None
+        self._close_error = None
         self._digest = hashlib.sha256() if hash_output else None
         self.output_sha256 = None
         self.f = patiently(open, path, "wb")
@@ -273,19 +274,30 @@ class PrtWriter:
             self.f.close()
 
     def close(self):
+        if self._close_error is not None:
+            raise self._close_error
         if self.f.closed:
             return
         expected_size = HEADER_SIZE + self.n_rows * self.n_channels * self.pb
-        actual_size = self.f.tell()
+        failure = None
         try:
+            actual_size = self.f.tell()
             self._wait_sync()
             self.f.flush()
             if self.written != self.n_rows or actual_size != expected_size:
                 raise RuntimeError(f"arquivo PRT incompleto: {self.written}/{self.n_rows} linhas, {actual_size}/{expected_size} bytes.")
             # Publicar o arquivo somente apos sincronizar seus bytes com o disco.
             os.fsync(self.f.fileno())
-        finally:
+        except BaseException as exc:
+            failure = exc
+        try:
             self.f.close()
+        except BaseException as exc:
+            if failure is None:
+                failure = exc
+        if failure is not None:
+            self._close_error = failure
+            raise failure
         if self._digest is not None:
             self.output_sha256 = self._digest.hexdigest()
             self._digest = None

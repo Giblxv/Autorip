@@ -83,6 +83,26 @@ def test_close_detecta_arquivo_incompleto(tmp_path):
         writer.close()
 
 
+def test_close_repropaga_falha_incompleta_em_chamadas_repetidas(tmp_path):
+    writer = PrtWriter(tmp_path / "curto-repetido.PRT", 300, 300, 3, 8)
+    writer.write_block([np.zeros((2, 8), dtype=np.uint8)] * 12)
+
+    with pytest.raises(RuntimeError, match="incompleto"):
+        writer.close()
+    with pytest.raises(RuntimeError, match="incompleto"):
+        writer.close()
+
+
+def test_close_concluido_continua_idempotente(tmp_path):
+    writer = PrtWriter(tmp_path / "completo-repetido.PRT", 300, 300, 1, 8)
+    writer.write_block([np.zeros((1, 8), dtype=np.uint8)] * 12)
+
+    writer.close()
+    writer.close()
+    assert writer.f.closed
+    assert read_header(tmp_path / "completo-repetido.PRT")["n_rows"] == 1
+
+
 def test_leitor_rejeita_cabecalho_e_corpo_truncados(tmp_path):
     path = tmp_path / "truncado.PRT"
     path.write_bytes(b"abc")
