@@ -152,6 +152,11 @@ def test_limite_de_workers_rejeita_excesso_e_libera_vaga(monkeypatch):
             response += chunk
         assert response.startswith(b"HTTP/1.1 200")
 
+        # EOF can reach the client before process_request_thread executes its
+        # finally block. Wait for the actual slot release before testing reuse.
+        assert http._worker_slots.acquire(timeout=5), "a vaga HTTP não foi liberada"
+        http._worker_slots.release()
+
         with send("/after") as next_request:
             response = b""
             while True:
