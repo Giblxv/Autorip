@@ -123,6 +123,7 @@ def _plane_with_zero_halo(height, width, start, stop):
 # tudo acima de 255 em branco, e a arte sumia. Reduz para 8 bits com arredondamento.
 _HIGH_BIT_GRAY = frozenset({"I;16", "I;16L", "I;16B", "I;16N", "I", "F"})
 _HIGH_BIT_ROWS = 1024
+_GRAY16_TO_8 = ((np.arange(65536, dtype=np.uint32) * 255 + 32767) // 65535).astype(np.uint8)
 
 
 def _high_bit_gray_to_8bit(image):
@@ -153,6 +154,11 @@ def _high_bit_gray_to_8bit(image):
         if image.mode == "F":
             scaled = np.nan_to_num(values.astype(np.float64), nan=0.0) * (255.0 if unit_float else 255.0 / 65535.0)
             out[rows] = np.clip(np.rint(scaled), 0, 255).astype(np.uint8)
+        elif (full_scale == 65535 and values.dtype.kind == "u"
+              and values.dtype.itemsize == 2):
+            # PNG/TIFF uint16 cobre todos os valores da faixa: uma LUT evita
+            # promover cada amostra a int64 e alocar buffers aritméticos largos.
+            out[rows] = _GRAY16_TO_8[values]
         else:
             wide = np.clip(values.astype(np.int64), 0, full_scale)
             out[rows] = ((wide * 255 + full_scale // 2) // full_scale).astype(np.uint8)
